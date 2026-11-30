@@ -13,12 +13,13 @@ import { fileURLToPath } from 'node:url';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CHILD_TIMEOUT_MS = 180000;
+// `named` is the line the entry's own lib-load catch prints (r30a i84 F6): the summary alone also prints when the crash is caught later.
 const ENTRIES = [
-  { file: 'verify.mjs', summary: /VERIFY: FAIL/ },
-  { file: 'consistency.mjs', summary: /CONSISTENCY: FAIL/ },
+  { file: 'verify.mjs', summary: /VERIFY: FAIL/, named: /FAIL\s+render\.mjs did not load/ },
+  { file: 'consistency.mjs', summary: /CONSISTENCY: FAIL/, named: /FAIL\s+consistency: lib consistency\.mjs did not load/ },
 ];
 
-for (const { file, summary } of ENTRIES) {
+for (const { file, summary, named } of ENTRIES) {
   test(`${file} run ALONE in an empty tree: non-zero exit, a FAIL line and its summary, no raw module error or stack frame`, (t) => {
     const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cm-cold-'));
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
@@ -29,6 +30,7 @@ for (const { file, summary } of ENTRIES) {
     assert.notEqual(r.status, 0, `an empty tree is a FAIL: ${out.slice(-1500)}`);
     assert.match(out, /^\s*FAIL\b/m, `at least one FAIL line: ${out.slice(-1500)}`);
     assert.match(out, summary, `the summary line is printed: ${out.slice(-1500)}`);
+    assert.match(out, named, `the missing lib is named by its own load line: ${out.slice(-1500)}`);
     assert.doesNotMatch(out, /ERR_MODULE_NOT_FOUND/, 'a missing lib is never a raw module error');
     assert.doesNotMatch(out, /^\s+at \S/m, 'no stack frame reaches the report');
   });

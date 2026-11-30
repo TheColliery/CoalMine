@@ -174,14 +174,14 @@ function resolveHooksDir(repoDir, gitDir) {
   // r30a A1: a git that was KILLED (a deadline, a signal) did not answer. It THROWS, so the caller's warning runs. It never falls
   // through to <gitDir>/hooks, which would install an inert gate where core.hooksPath is set.
   const r = spawnSync('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8', timeout: GIT_TIMEOUT_MS }); // R14-N1: the user's git config selection
-  if (gitDidNotAnswer(r)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(r)}), so the hooks were not installed`);
+  if (gitDidNotAnswer(r)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(r)}), so no git hook was touched`);
   const configured = r.status === 0 && r.stdout ? r.stdout.trim() : '';
   if (configured) return path.resolve(repoDir, configured);
   if (r.status !== 0 && r.status !== 1) {
     // A git too old for --type (or any other failure of the typed read): ask the untyped way, and
     // refuse to guess at a value git would expand -- a "~" left unexpanded is exactly the bug.
     const u = spawnSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
-    if (gitDidNotAnswer(u)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(u)}), so the hooks were not installed`);
+    if (gitDidNotAnswer(u)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(u)}), so no git hook was touched`);
     const raw = u.status === 0 && u.stdout ? u.stdout.trim() : '';
     if (raw && !raw.startsWith('~')) return path.resolve(repoDir, raw);
     if (raw) throw new Error('core.hooksPath starts with "~" and this git cannot expand it');

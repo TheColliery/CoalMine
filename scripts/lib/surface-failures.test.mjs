@@ -61,10 +61,11 @@ test('verify.mjs: a missing shared partial is one FAIL naming the cause, and no 
   fs.rmSync(path.join(tmp, 'skills', '_shared', 'orchestration.md'));
   const r = runVerify(tmp);
   const fails = (r.stdout + r.stderr).split('\n').filter((l) => /FAIL/.test(l));
-  const naming = fails.filter((l) => /_shared/.test(l));
-  assert.ok(naming.length >= 1, `the failure names the partial: ${fails.join('\n')}`);
-  const rawRead = fails.filter((l) => /skills\/[\w-]+\/SKILL\.md/.test(l) && /read path|rail|governed|config/i.test(l));
-  assert.deepEqual(rawRead, [], `no skill is checked raw in place of its rendered text: ${rawRead.join('\n')}`);
+  // r30a i84 F5: the one cause is named by its exact line (the loader's catch in verify.mjs). A line that merely mentions _shared does not count.
+  assert.ok(fails.some((l) => /FAIL skills\/_shared did not load, so no skill can be rendered for the read-path check/.test(l)), `the read-path check names the partial: ${fails.join('\n')}`);
+  // r30a i84 F5: no skill fails one by one in place of that cause. Nine "could not render skills/<x>/SKILL.md" lines are the regression.
+  const perSkill = fails.filter((l) => /skills\/[\w-]+\/SKILL\.md/.test(l) && !/skills\/_shared/.test(l) && /read path|rail|governed|config|could not render/i.test(l));
+  assert.deepEqual(perSkill, [], `no skill is read raw, or failed one by one, in place of the one cause: ${perSkill.join('\n')}`);
 });
 
 // A directory where the install manifest sits: the uninstall's manifest removal cannot succeed, so the run must say so and fail.
