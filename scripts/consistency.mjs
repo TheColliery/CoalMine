@@ -15,7 +15,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAll, resolveMirrorBase, hasRuleHome, MIRROR_ROOTS } from './lib/consistency.mjs';
+// r30a B (i81 class (ii)): the lib loads in a try. A static import links before any try, so an absent lib gave ERR_MODULE_NOT_FOUND and no FAIL line.
+let checkAll = null, resolveMirrorBase = null, hasRuleHome = null, MIRROR_ROOTS = [];
+let libError = null;
+try { ({ checkAll, resolveMirrorBase, hasRuleHome, MIRROR_ROOTS } = await import('./lib/consistency.mjs')); }
+catch (e) { libError = e.message; }
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -67,6 +71,11 @@ function main(argv) {
   // (an umbrella run), else null, which is today's default (the repo, or its parent, via resolveMirrorBase).
   // The NOT-this-repo half is load-bearing (INSPECT F1): CI and the hooks run bare from the repo root, and a
   // repo holding ONE stray rule tree must keep resolveMirrorBase's M2 widening to the parent, not compare itself.
+  if (libError !== null) {
+    console.log(`  FAIL  consistency: lib consistency.mjs did not load: ${libError}`);
+    console.log('\nCONSISTENCY: FAIL');
+    return 1;
+  }
   const cwd = process.cwd();
   const chosen = parsed.base !== null ? parsed.base : (!isInsideThisRepo(cwd) && hasRuleHome(cwd) ? cwd : null);
 

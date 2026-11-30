@@ -171,6 +171,8 @@ const TESTS = [
   'scripts/lib/git-deadline.test.mjs',
   // r30a A2 (i83 class (iv)): a read, a chmod or a removal that fails is reported where it is swallowed (no empty catch; the failure is named).
   'scripts/lib/surface-failures.test.mjs',
+  // r30a B (i81 class (ii)): each gate entry run alone in an empty tree exits non-zero with a FAIL line and its summary, never a raw module error.
+  'scripts/lib/gate-cold-start.test.mjs',
 ];
 
 // CWK-071: wrapped in main() so a missing/orphan check can `return` and skip the

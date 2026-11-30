@@ -11,21 +11,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadShared, renderSkillMd, listSkills, SHARED_REFERENCES } from './lib/render.mjs';
-import { TARGETS } from './lib/targets.mjs';
-import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
-import { stripJsonc } from './lib/jsonc.mjs';
-import { REGION_TARGETS, extractRegion } from './lib/shared-regions.mjs';
-import { checkTracked } from './lib/consistency.mjs';
-import { checkDistChangelog } from './lib/dist-changelog.mjs';
-import { checkConfigKeys, checkConfigReadPath } from './lib/config-keys.mjs';
-import { checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, collectSurfaces, applyCheckIgnoreProbe } from './lib/pointer-check.mjs';
-import { verifyAgainstManifest } from './lib/manifest.mjs';
-import { gitEnv } from './lib/git-env.mjs';
-import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded, readRepoBytesBounded } from './lib/repo-fs.mjs';
-import { descriptionCapCheck, DESC_CAP } from './lib/desc-cap.mjs';
+// r30a B (i81 class (ii)): NO lib is imported statically. A static import links before the first try, so one absent lib killed the gate
+// with ERR_MODULE_NOT_FOUND and no FAIL line. Each lib loads below in its own try (loadLib): a broken one is ONE named FAIL, and a check that
+// needs it fails by name (its call is undefined) while the other checks still run.
+let loadShared, renderSkillMd, listSkills, SHARED_REFERENCES, TARGETS, CONFIG_SCHEMA, validateValue, stripJsonc, REGION_TARGETS, extractRegion;
+let checkTracked, checkDistChangelog, checkConfigKeys, checkConfigReadPath, checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN;
+let collectSurfaces, applyCheckIgnoreProbe, verifyAgainstManifest, MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded, readRepoBytesBounded;
+let descriptionCapCheck, DESC_CAP;
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const libUrl = (file) => pathToFileURL(path.join(repo, 'scripts', 'lib', file)).href;
 // c36 item 3.2: every file this gate reads goes through the bounded reader (repo-fs.mjs), rooted at the repo. A refusal (missing,
 // a link, not a plain file inside the repo, over the bound) throws a named error where the old read threw, so each site keeps its failure path.
 const readText = (abs, root = repo, max = MAX_DOC_BYTES) => {
@@ -39,6 +34,25 @@ const BOM_RE = new RegExp('^' + String.fromCharCode(0xfeff));
 let ok = true;
 const pass = (m) => console.log('  ok   ' + m);
 const fail = (m) => { ok = false; console.log('  FAIL ' + m); };
+// Loads one lib; a failure is one named FAIL and null, so its bindings stay undefined and only the checks that call it fail.
+async function loadLib(file) {
+  try { return await import(libUrl(file)); }
+  catch (e) { fail(`${file} did not load: ${e.message}`); return null; }
+}
+({ loadShared, renderSkillMd, listSkills, SHARED_REFERENCES } = (await loadLib('render.mjs')) ?? {});
+({ TARGETS } = (await loadLib('targets.mjs')) ?? {});
+({ CONFIG_SCHEMA, validateValue } = (await loadLib('config-schema.mjs')) ?? {});
+({ stripJsonc } = (await loadLib('jsonc.mjs')) ?? {});
+({ REGION_TARGETS, extractRegion } = (await loadLib('shared-regions.mjs')) ?? {});
+({ checkTracked } = (await loadLib('consistency.mjs')) ?? {});
+({ checkDistChangelog } = (await loadLib('dist-changelog.mjs')) ?? {});
+({ checkConfigKeys, checkConfigReadPath } = (await loadLib('config-keys.mjs')) ?? {});
+({ checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, collectSurfaces, applyCheckIgnoreProbe } = (await loadLib('pointer-check.mjs')) ?? {});
+({ verifyAgainstManifest } = (await loadLib('manifest.mjs')) ?? {});
+// A literal specifier with a const destructure: the git-spawn census reads where gitEnv comes from only in this form.
+const { gitEnv } = await import('./lib/git-env.mjs').catch((e) => { fail(`git-env.mjs did not load: ${e.message}`); return {}; });
+({ MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded, readRepoBytesBounded } = (await loadLib('repo-fs.mjs')) ?? {});
+({ descriptionCapCheck, DESC_CAP } = (await loadLib('desc-cap.mjs')) ?? {});
 // r30a A1: every git child is bounded in code. A git that was killed (a deadline, a signal) did not answer, which is a FAIL that names it.
 const GIT_TIMEOUT_MS = 30000;
 
@@ -662,7 +676,8 @@ for (const h of ['hooks/rot-canary-touch.js', 'hooks/rot-canary-stop.js', 'hooks
 
 // 3.5 shared regions inside standalone hooks — must match their partial byte-for-byte
 console.log('shared regions:');
-for (const t of REGION_TARGETS) {
+if (!REGION_TARGETS || !SHARED_REFERENCES) fail('shared regions not checked: shared-regions.mjs or render.mjs did not load (named above)');
+for (const t of REGION_TARGETS ?? []) {
   try {
     const partial = readText(path.join(repo, t.partial), repo);
     const cur = readText(path.join(repo, t.file), repo);
@@ -679,7 +694,7 @@ for (const t of REGION_TARGETS) {
 // Basenames the build injects from skills/_shared/references/ into every skill's
 // references/ — they have no per-skill source, so compareAux must not treat them
 // as orphans; they are byte-checked against the shared source separately below.
-const SHARED_REF_NAMES = new Set(SHARED_REFERENCES.map((r) => r.name));
+const SHARED_REF_NAMES = new Set((SHARED_REFERENCES ?? []).map((r) => r.name));
 
 // Aux files (references/, skill-meta.json) ship verbatim — byte-compare both
 // directions so a hand-edited or orphaned dist file can never reach the marketplace.
