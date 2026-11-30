@@ -94,15 +94,18 @@ test('configure --global: a global config that is a link to a dotfile is rewritt
   assert.deepEqual(tempLeftovers(path.dirname(real)), [], 'no temp is left beside the dotfile');
 });
 
-// r30a c159 (F1, changed behaviour): a DANGLING link was written through before (creating its target). It is now refused by name.
-test('configure --global: a DANGLING link at the global config is refused by name, exit 1, and nothing is created at its target', (t) => {
+// r30a c159 (F1, changed behaviour) and c160 (the red fix): a DANGLING link is refused at the READ, before any write. configure.mjs's read
+// preflight (lexists by lstat, then seedOf, which returns null when the target cannot be resolved) refuses it with "not a readable regular
+// file", so the writer's own link refusal is never reached. The leg asserts that real path: exit 1, the message names the global config
+// file, and nothing is created at the link target. Skips visibly where this account cannot make a file symlink; ubuntu and macOS CI run it.
+test('configure --global: a DANGLING link at the global config is refused at the read, by name, exit 1, and nothing is created at its target', (t) => {
   const sb = sandbox(t);
   const missing = path.join(sb.home, 'not-there-coalmine.json');
   fs.mkdirSync(path.dirname(sb.globalCfg), { recursive: true });
   try { fs.symlinkSync(missing, sb.globalCfg, 'file'); } catch (e) { t.skip(`no file symlink on this volume (${e.code})`); return; }
   const r = runConfigure(sb, {});
   assert.equal(r.status, 1, `a dangling link is refused: ${r.stdout}${r.stderr}`);
-  assert.match(r.stderr, /is a symbolic link to/, r.stderr);
+  assert.match(r.stderr, /refused to use the config file .*\.coalmine\.json/, `the refusal names the global config file: ${r.stderr}`);
   assert.equal(fs.existsSync(missing), false, 'nothing is created at the link target');
 });
 
