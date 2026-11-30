@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// ponytail: 1025 lines on purpose -- one entry: main() runs every step and the helpers below it are private to that run, so moving them into lib would make a lib import back into the entry (coding-style: no upward dependency)
 // CoalMine installer — copy ALL skills/<name>/ into a target agent's skills dir.
 // Performs build-time injection of shared sections from skills/_shared/.
 // Generates platform-specific auto-trigger config files (idempotent append).

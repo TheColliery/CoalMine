@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// ponytail: 974 lines on purpose -- one gate: the section order is the report, and the libraries loaded once near the top are read by sections further down, so a per-section split would thread them through every seam
 // CoalMine verify — check repo integrity (skills, manifests, hooks), the committed
 // plugin/ dist (byte-sync vs source, no unresolved markers, no orphans), and,
 // optionally, an install target. Cross-platform. Exit 0 = PASS, 1 = FAIL.
