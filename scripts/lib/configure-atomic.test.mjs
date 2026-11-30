@@ -70,10 +70,40 @@ test('configure --global: a write torn mid-flight leaves no torn global .bak (th
   // CM_SPY_FD too: the .bak now goes through the temp writer, so its first write is a file descriptor; the spy tears the first write it sees.
   const r = runConfigure(sb, { CM_SPY_TARGET: bak, CM_SPY_FD: '1', CM_SPY_LOG: sb.log });
   assert.ok(spyTore(sb), `control: the spy tore the .bak write (log: ${fs.existsSync(sb.log) ? fs.readFileSync(sb.log, 'utf8') : 'absent'}; stderr: ${r.stderr})`);
+  // r30a c159 (F2): the failed backup is named on stderr, and the line does not promise a backup that was not made.
+  assert.match(r.stderr, /its backup .*\.coalmine\.json\.bak could not be written/, `the failed backup is named: ${r.stderr}`);
   if (fs.existsSync(bak)) {
     assert.equal(fs.readFileSync(bak, 'utf8'), RAW, `a torn .bak was left behind: ${fs.readFileSync(bak, 'utf8')}`);
   }
   assert.deepEqual(tempLeftovers(path.dirname(sb.globalCfg)), [], 'no temp is left in the global folder');
+});
+
+// r30a c159 (F1, HIGH): README:222 promises that --global writes THROUGH a link at ~/.claude/.coalmine.json (a dotfile manager links it).
+// The writer refuses a link at its target, so the run resolves the link once and writes the real file. Skips visibly where this
+// account cannot make a file symlink (Windows without privilege); ubuntu and macOS CI run it.
+test('configure --global: a global config that is a link to a dotfile is rewritten at its target, and the link stays a link (README)', (t) => {
+  const sb = sandbox(t);
+  const real = path.join(sb.home, 'dotfiles-coalmine.json');
+  fs.writeFileSync(real, OLD);
+  fs.mkdirSync(path.dirname(sb.globalCfg), { recursive: true });
+  try { fs.symlinkSync(real, sb.globalCfg, 'file'); } catch (e) { t.skip(`no file symlink on this volume (${e.code})`); return; }
+  const r = runConfigure(sb, {});
+  assert.equal(r.status, 0, `configure ran: ${r.stdout}${r.stderr}`);
+  assert.ok(fs.lstatSync(sb.globalCfg).isSymbolicLink(), 'the link stays a link');
+  assert.equal(JSON.parse(fs.readFileSync(real, 'utf8')).updateMode, 'remind', 'the dotfile holds the new value');
+  assert.deepEqual(tempLeftovers(path.dirname(real)), [], 'no temp is left beside the dotfile');
+});
+
+// r30a c159 (F1, changed behaviour): a DANGLING link was written through before (creating its target). It is now refused by name.
+test('configure --global: a DANGLING link at the global config is refused by name, exit 1, and nothing is created at its target', (t) => {
+  const sb = sandbox(t);
+  const missing = path.join(sb.home, 'not-there-coalmine.json');
+  fs.mkdirSync(path.dirname(sb.globalCfg), { recursive: true });
+  try { fs.symlinkSync(missing, sb.globalCfg, 'file'); } catch (e) { t.skip(`no file symlink on this volume (${e.code})`); return; }
+  const r = runConfigure(sb, {});
+  assert.equal(r.status, 1, `a dangling link is refused: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /is a symbolic link to/, r.stderr);
+  assert.equal(fs.existsSync(missing), false, 'nothing is created at the link target');
 });
 
 test('configure --global: with no tear the new global config is written (control: the write path itself works)', (t) => {

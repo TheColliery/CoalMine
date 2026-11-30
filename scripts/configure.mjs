@@ -278,7 +278,7 @@ function main() {
           console.warn(`Warning: existing config is malformed — backed it up to ${readPath}.bak and rebuilding.`);
         } catch (bakErr) {
           // r30a c158: the backup refusal is named, not hidden behind "Overwriting" -- the malformed bytes are not kept.
-          console.warn(`Warning: existing config is malformed, and its backup ${readPath}.bak could not be written (${bakErr.message}). Overwriting; the malformed bytes are not kept.`);
+          console.warn(`Warning: existing config is malformed, and its backup ${readPath}.bak could not be written (${bakErr.message}); continuing without a backup.`);
         }
       }
     }
@@ -312,8 +312,11 @@ function main() {
     const body = JSON.stringify(cfg, null, 2) + '\n';
     if (isGlobal) {
       fs.mkdirSync(path.dirname(writePath), { recursive: true });
-      // r30a c157 (v): temp (per pid, wx) then rename over the target, so a kill mid-write leaves the old global config whole, never half a file.
-      writeRepoFile(writePath, body, path.dirname(writePath));
+      // README:222: --global follows a link at ~/.claude/.coalmine.json on purpose (a dotfile manager links it). Resolve it once and write
+      // the real file by temp + rename in its own folder: the link stays a link, and a kill never tears the file.
+      let target = writePath;
+      try { if (fs.lstatSync(writePath).isSymbolicLink()) target = fs.realpathSync.native(writePath); } catch { /* absent or unresolvable: written where it is named, and refused there by name */ }
+      writeRepoFile(target, body, path.dirname(target));
     } else {
       writeRepoFile(writePath, body, projectRoot); // CWK-137: temp + rename, never through a link
     }
