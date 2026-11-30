@@ -167,6 +167,10 @@ const TESTS = [
   'scripts/lib/repo-fs-folderswap.test.mjs',
   // CWK-142 round 2 (29sg, c152 a): an uninstall catch that warns must also fail the run.
   'scripts/lib/install-uninstall-exit.test.mjs',
+  // r30a A1 (i81/i83 class (i)): every git spawn in the gate and installer is bounded in code; a killed git is a FAIL naming its cause.
+  'scripts/lib/git-deadline.test.mjs',
+  // r30a A2 (i83 class (iv)): a read, a chmod or a removal that fails is reported where it is swallowed (no empty catch; the failure is named).
+  'scripts/lib/surface-failures.test.mjs',
 ];
 
 // CWK-071: wrapped in main() so a missing/orphan check can `return` and skip the

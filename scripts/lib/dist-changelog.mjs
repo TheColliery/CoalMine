@@ -38,23 +38,47 @@ import { gitEnv } from './git-env.mjs';
 // written, even in the intermediate state before a rebuild has run).
 const DIST_PATHS = ['plugin/', '.claude-plugin/plugin.json'];
 
+// A git read gets a deadline (testing.md / runtime.md: an outbound child has a bound). Set in code, not left to the library default.
+const GIT_TIMEOUT_MS = 30000;
+
 function git(args, repo) {
-  return spawnSync('git', args, { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8' });
+  return spawnSync('git', args, { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
 }
 
-function isGitRepo(repo) {
-  const r = git(['rev-parse', '--is-inside-work-tree'], repo);
-  return r.status === 0 && r.stdout.trim() === 'true';
+// A spawn that was KILLED (a deadline, or a signal) never answered. That is a failure that names its cause, never a clean SKIP or a
+// false cause. A missing git binary (ENOENT) is not "did not answer": it keeps the visible "git is unavailable" SKIP.
+function unanswered(r) {
+  return Boolean(r.signal || (r.error && r.error.code !== 'ENOENT'));
+}
+
+function causeOf(r) {
+  if (r.signal) return `killed by ${r.signal}`;
+  if (r.error) return r.error.code || r.error.message;
+  return 'no answer';
+}
+
+// The text a failed read reports: git's own stderr, else the spawn's error, else the cause of the kill.
+function failureText(r) {
+  return (r.stderr || (r.error && r.error.message) || causeOf(r)).trim();
+}
+
+function isGitRepo(probe) {
+  return probe.status === 0 && probe.stdout.trim() === 'true';
 }
 
 // Exported for its own unit test — the empty-tags case (status 0, empty stdout) is not
-// an error and must not be confused with "git failed".
-export function resolveLastTag(repo) {
+// an error and must not be confused with "git failed". `cause` is set only when git did not answer at all.
+export function probeLastTag(repo) {
   // R14 / B-u2-10: only release-shaped tags (v*) that are reachable from HEAD, so a stray or other-branch tag cannot become the baseline.
   const r = git(['tag', '--merged', 'HEAD', '--list', 'v*', '--sort=-v:refname'], repo);
-  if (r.status !== 0) return null;
+  if (unanswered(r)) return { tag: null, cause: causeOf(r) };
+  if (r.status !== 0) return { tag: null, cause: null };
   const tags = r.stdout.split(/\r?\n/).filter(Boolean);
-  return tags[0] ?? null;
+  return { tag: tags[0] ?? null, cause: null };
+}
+
+export function resolveLastTag(repo) {
+  return probeLastTag(repo).tag;
 }
 
 // `git diff` (any form) is blind to files with no INDEX entry at all — a brand-new,
@@ -108,11 +132,19 @@ function formatPaths(paths, cap = 5) {
 }
 
 export function checkDistChangelog(repo) {
-  if (!isGitRepo(repo)) {
+  const probe = git(['rev-parse', '--is-inside-work-tree'], repo);
+  if (unanswered(probe)) {
+    return [{ level: 'FAIL', msg: `dist-changelog: git did not answer (${causeOf(probe)}) when asked whether this is a repository, so the CHANGELOG check did not run` }];
+  }
+  if (!isGitRepo(probe)) {
     return [{ level: 'SKIP', msg: 'dist-changelog: not a git repository (or git is unavailable) — cannot establish a tag baseline; skipped (a missed CHANGELOG entry, never a false clean bill)' }];
   }
 
-  const tag = resolveLastTag(repo);
+  const last = probeLastTag(repo);
+  if (last.cause) {
+    return [{ level: 'FAIL', msg: `dist-changelog: git did not answer (${last.cause}) when asked for the last tag, so the CHANGELOG check did not run` }];
+  }
+  const tag = last.tag;
   if (!tag) {
     return [{ level: 'SKIP', msg: 'dist-changelog: no version tag reachable (e.g. a shallow CI checkout with no tag history — actions/checkout fetches neither by default) — cannot establish a baseline; skipped (a missed CHANGELOG entry, never a false clean bill)' }];
   }
@@ -125,7 +157,7 @@ export function checkDistChangelog(repo) {
   // WHAT, or a real dist change and a stray editor-junk file read identically.
   const diff = git(['diff', '--name-only', tag, '--', ...DIST_PATHS], repo);
   if (diff.status !== 0) {
-    return [{ level: 'FAIL', msg: `dist-changelog: could not diff the dist against ${tag}: ${(diff.stderr || diff.error?.message || 'unknown git error').trim()}` }];
+    return [{ level: 'FAIL', msg: `dist-changelog: could not diff the dist against ${tag}: ${failureText(diff)}` }];
   }
   let changedPaths = diff.stdout.split(/\r?\n/).filter(Boolean);
 
@@ -135,7 +167,7 @@ export function checkDistChangelog(repo) {
   if (changedPaths.length === 0) {
     const untracked = checkUntracked(repo);
     if (untracked.status !== 0) {
-      return [{ level: 'FAIL', msg: `dist-changelog: could not check for untracked dist files: ${(untracked.stderr || untracked.error?.message || 'unknown git error').trim()}` }];
+      return [{ level: 'FAIL', msg: `dist-changelog: could not check for untracked dist files: ${failureText(untracked)}` }];
     }
     changedPaths = untracked.stdout.split(/\r?\n/).filter(Boolean);
   }

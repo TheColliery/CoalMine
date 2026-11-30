@@ -156,6 +156,11 @@ function resolveGitDir(repoDir) {
   return null;
 }
 
+// r30a A1: a git child is bounded in code. A killed or timed-out git (signal set, or a spawn error other than a missing binary) never answered.
+const GIT_TIMEOUT_MS = 30000;
+function gitDidNotAnswer(r) { return Boolean(r.signal || (r.error && r.error.code !== 'ENOENT')); }
+function gitCause(r) { return r.signal ? `killed by ${r.signal}` : (r.error && r.error.code) || 'no answer'; }
+
 // Where git will ACTUALLY look for hooks. `core.hooksPath` (husky v9+, lefthook,
 // the pre-commit framework, our own .githooks/) moves that directory, and writing
 // to <gitDir>/hooks anyway installs an inert gate under a success message.
@@ -163,23 +168,23 @@ function resolveGitDir(repoDir) {
 // hooks from (githooks(5)) and the one where we just found `.git`.
 // No git binary / not set / any failure → the historical <gitDir>/hooks.
 function resolveHooksDir(repoDir, gitDir) {
-  try {
-    // R13 / CWK-158 item 4 (B-u2-5a): read it as a PATH (`--type=path`), the way git itself does, so a
-    // leading `~` or `~user` expands. The untyped read returned the literal `~/hooks`, which
-    // path.resolve then joined under the project (<project>/~/hooks) while git ran $HOME/hooks.
-    const r = spawnSync('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8' }); // R14-N1: the user's git config selection
-    const configured = r.status === 0 && r.stdout ? r.stdout.trim() : '';
-    if (configured) return path.resolve(repoDir, configured);
-    if (r.status !== 0 && r.status !== 1) {
-      // A git too old for --type (or any other failure of the typed read): ask the untyped way, and
-      // refuse to guess at a value git would expand -- a "~" left unexpanded is exactly the bug.
-      const u = spawnSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8' });
-      const raw = u.status === 0 && u.stdout ? u.stdout.trim() : '';
-      if (raw && !raw.startsWith('~')) return path.resolve(repoDir, raw);
-      if (raw) throw new Error('core.hooksPath starts with "~" and this git cannot expand it');
-    }
-  } catch (e) {
-    if (/cannot expand it/.test(e.message)) throw e; // surfaces as the caller's "failed to install git hooks" warning
+  // R13 / CWK-158 item 4 (B-u2-5a): read it as a PATH (`--type=path`), the way git itself does, so a
+  // leading `~` or `~user` expands. The untyped read returned the literal `~/hooks`, which
+  // path.resolve then joined under the project (<project>/~/hooks) while git ran $HOME/hooks.
+  // r30a A1: a git that was KILLED (a deadline, a signal) did not answer. It THROWS, so the caller's warning runs. It never falls
+  // through to <gitDir>/hooks, which would install an inert gate where core.hooksPath is set.
+  const r = spawnSync('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8', timeout: GIT_TIMEOUT_MS }); // R14-N1: the user's git config selection
+  if (gitDidNotAnswer(r)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(r)}), so the hooks were not installed`);
+  const configured = r.status === 0 && r.stdout ? r.stdout.trim() : '';
+  if (configured) return path.resolve(repoDir, configured);
+  if (r.status !== 0 && r.status !== 1) {
+    // A git too old for --type (or any other failure of the typed read): ask the untyped way, and
+    // refuse to guess at a value git would expand -- a "~" left unexpanded is exactly the bug.
+    const u = spawnSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
+    if (gitDidNotAnswer(u)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(u)}), so the hooks were not installed`);
+    const raw = u.status === 0 && u.stdout ? u.stdout.trim() : '';
+    if (raw && !raw.startsWith('~')) return path.resolve(repoDir, raw);
+    if (raw) throw new Error('core.hooksPath starts with "~" and this git cannot expand it');
   }
   return path.join(gitDir, 'hooks');
 }
@@ -237,7 +242,7 @@ function genericHook(name, backupHash = '') {
 
 // The git blob id of a text: the value the wrapper's `git hash-object` gives for the same bytes (29q (a)). null when git cannot answer.
 function gitBlobHash(text) {
-  const r = spawnSync('git', ['hash-object', '--stdin'], { input: text, encoding: 'utf8', env: gitEnv(process.cwd()) });
+  const r = spawnSync('git', ['hash-object', '--stdin'], { input: text, encoding: 'utf8', env: gitEnv(process.cwd()), timeout: GIT_TIMEOUT_MS });
   if (r.error || r.status !== 0) return null;
   const h = String(r.stdout).trim();
   return /^[0-9a-f]{40,64}$/.test(h) ? h : null;
@@ -333,7 +338,8 @@ function installGitHooks() {
             continue;
           }
           writeRepoFile(backup, current, hooksRoot);
-          try { fs.chmodSync(backup, fs.lstatSync(hookPath).mode & 0o777); } catch {}
+          try { fs.chmodSync(backup, fs.lstatSync(hookPath).mode & 0o777); }
+          catch (e) { console.warn(`  [warn] could not keep the mode of the backup ${backup}: ${e.message}`); process.exitCode = 1; }
           backupHash = gitBlobHash(current);
           if (!backupHash) throw new Error(`could not record the hash of the backup at ${backup}, so the backup would not be trusted`);
           console.log(`  backed up existing ${hookName} → ${backup}`);
@@ -365,7 +371,8 @@ function installGitHooks() {
       writeRepoFile(hookPath, genericHook(hookName, backupHash), hooksRoot);
       // mode option only applies on file creation — set it explicitly so an
       // overwritten hook is executable on Unix too.
-      try { fs.chmodSync(hookPath, 0o755); } catch {}
+      try { fs.chmodSync(hookPath, 0o755); }
+      catch (e) { console.warn(`  [warn] could not make the git hook ${hookName} executable: ${e.message}`); process.exitCode = 1; }
       console.log(`  installed git hook: ${hookName} → ${hookPath}`);
     }
   } catch (e) {
@@ -988,7 +995,8 @@ if (isUninstall) {
       writeRepoFile(path.join(dest, MANIFEST_NAME), JSON.stringify(rest, null, 2) + '\n', uninstallRoot); // CWK-137
     } catch (e) { console.warn(`  [warn] could not keep the install manifest: ${e.message}`); process.exitCode = 1; }
   } else {
-    try { fs.rmSync(path.join(dest, MANIFEST_NAME), { force: true }); } catch {}
+    try { fs.rmSync(path.join(dest, MANIFEST_NAME), { force: true }); }
+    catch (e) { console.warn(`  [warn] could not remove the install manifest: ${e.message}`); process.exitCode = 1; }
   }
   uninstallConfig(targetKey);
   uninstallGitHooks();

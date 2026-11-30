@@ -39,6 +39,8 @@ const BOM_RE = new RegExp('^' + String.fromCharCode(0xfeff));
 let ok = true;
 const pass = (m) => console.log('  ok   ' + m);
 const fail = (m) => { ok = false; console.log('  FAIL ' + m); };
+// r30a A1: every git child is bounded in code. A git that was killed (a deadline, a signal) did not answer, which is a FAIL that names it.
+const GIT_TIMEOUT_MS = 30000;
 
 // 1. skills
 const skillsSrc = path.join(repo, 'skills');
@@ -272,14 +274,18 @@ console.log('config read path:');
 try {
   const surfaces = [];
   let sharedForRead = null;
-  try { sharedForRead = loadShared(path.join(skillsSrc, '_shared')); } catch {}
+  try { sharedForRead = loadShared(path.join(skillsSrc, '_shared')); }
+  catch (e) { fail(`skills/_shared did not load, so no skill can be rendered for the read-path check: ${e.message}`); }
+  // r30a A2: a skill is checked RENDERED or not at all. The raw text would fail every skill for the shared footer it inherits, so there is no raw fallback.
   for (const sk of skills) {
-    try { surfaces.push({ label: `skills/${sk}/SKILL.md`, text: sharedForRead ? renderSkillMd(path.join(skillsSrc, sk), sharedForRead) : readText(path.join(skillsSrc, sk, 'SKILL.md'), repo) }); }
+    if (!sharedForRead) break;
+    try { surfaces.push({ label: `skills/${sk}/SKILL.md`, text: renderSkillMd(path.join(skillsSrc, sk), sharedForRead) }); }
     catch (e) { fail(`could not render skills/${sk}/SKILL.md: ${e.message}`); }
   }
   const cmdDir = path.join(repo, 'commands');
   for (const f of (fs.existsSync(cmdDir) ? fs.readdirSync(cmdDir) : []).filter((x) => x.endsWith('.md'))) {
-    try { surfaces.push({ label: `commands/${f}`, text: readText(path.join(cmdDir, f), repo) }); } catch {}
+    try { surfaces.push({ label: `commands/${f}`, text: readText(path.join(cmdDir, f), repo) }); }
+    catch (e) { fail(`could not read commands/${f}: ${e.message}`); }
   }
   // platform-configs/*.template (INSPECT MEDIUM-1): a FOURTH surface class both sweeps missed
   // and the first cut of this gate was structurally blind to -- CoalLedger's own MED-1 shape
@@ -287,7 +293,8 @@ try {
   // a bare-read instruction here reaches an agent we never see. Walked, never enumerated.
   const pcDir = path.join(repo, 'platform-configs');
   for (const f of (fs.existsSync(pcDir) ? fs.readdirSync(pcDir) : []).filter((x) => x.endsWith('.template'))) {
-    try { surfaces.push({ label: `platform-configs/${f}`, text: readText(path.join(pcDir, f), repo) }); } catch {}
+    try { surfaces.push({ label: `platform-configs/${f}`, text: readText(path.join(pcDir, f), repo) }); }
+    catch (e) { fail(`could not read platform-configs/${f}: ${e.message}`); }
   }
   const findings = checkConfigReadPath({ surfaces });
   if (findings.length === 0) pass(`across ${surfaces.length} agent surfaces, every config mention is governed by a rail (universal, or the global tier on its own line)`);
@@ -316,8 +323,11 @@ try {
 //     to neither reddens the gate instead of going unread.
 console.log('pointers:');
 try {
-  const lsAll = spawnSync('git', ['ls-files', '-z'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8' }); // R14 / B-u2-L7: -z, so a newline or quote in a name cannot split or quote it
-  if (lsAll.error || lsAll.status !== 0) {
+  const lsAll = spawnSync('git', ['ls-files', '-z'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8', timeout: GIT_TIMEOUT_MS }); // R14 / B-u2-L7: -z, so a newline or quote in a name cannot split or quote it
+  if (lsAll.signal || (lsAll.error && lsAll.error.code !== 'ENOENT')) {
+    // r30a A1: a timeout or a signal is not an answer. Only a missing git binary keeps the visible skip below.
+    fail(`pointer check: git ls-files did not answer (${lsAll.signal ? 'killed by ' + lsAll.signal : lsAll.error.code}), so the pointer gate did not run`);
+  } else if (lsAll.error || lsAll.status !== 0) {
     // A VISIBLE skip, never a silent carve-out: no git means no durability answer.
     console.log('  --   pointer check: git unavailable — cannot tell a tracked path from an untracked one; skipped');
   } else {
@@ -591,7 +601,7 @@ try {
     // site consumes it, it does not own it.
     const ignoredRoots = applyCheckIgnoreProbe({
       toProbe, fail,
-      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8', input }),
+      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8', input, timeout: GIT_TIMEOUT_MS }),
     });
 
     const findings = checkPointers({

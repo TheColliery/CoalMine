@@ -359,3 +359,17 @@ test('read-path: the universal escape needs BOTH the global tier and the univers
   assert.equal(checkConfigReadPath({ surfaces: [{ label: 'b.md', text: halfB }] }).length, 1,
     'and the words alone, with no global tier, vouch for nothing');
 });
+
+// r30a R-036: the FAIL lines are ordered by code unit, not by locale. `aBetaKey` (U+0042 at index 1) sorts before `aalphaKey` (U+0061) by
+// code unit; a locale collation puts `aalphaKey` first. The set of findings is the same either way, so only this order check can see the difference.
+test('config-keys: unresolved tokens are ordered by code unit, so the gate prints the same order on every locale', () => {
+  const out = checkConfigKeys({
+    schemaKeys: BASE,
+    mdFiles: ['a.md'],
+    read: mem({ 'a.md': 'Set `aalphaKey` and `aBetaKey` here.' }),
+    ...NONE,
+  });
+  const hard = out.filter((f) => f.level === 'FAIL').map((f) => f.msg);
+  assert.equal(hard.length, 2, `both tokens are findings: ${JSON.stringify(hard)}`);
+  assert.match(hard[0], /aBetaKey/, `code-unit order puts aBetaKey (U+0042) before aalphaKey (U+0061): ${JSON.stringify(hard)}`);
+});
