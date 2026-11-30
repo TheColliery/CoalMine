@@ -175,6 +175,8 @@ const TESTS = [
   'scripts/lib/gate-cold-start.test.mjs',
   // r30a c157 item 1 (class v, rev-rulings (v)): a kill mid-write leaves the global config and its .bak whole (temp + rename, the spy tears one write).
   'scripts/lib/configure-atomic.test.mjs',
+  // r30a c157 item 2 (R-045, R-046; powershell/runtime.md): the shipped alt .ps1 files open with #Requires -Version 5.1 and hold ASCII bytes or a BOM.
+  'scripts/lib/alt-powershell.test.mjs',
 ];
 
 // CWK-071: wrapped in main() so a missing/orphan check can `return` and skip the

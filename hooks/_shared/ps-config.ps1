@@ -12,7 +12,7 @@ function Remove-JsoncComments {
   # Port of Node stripJsonc: strips // and /* */ comments OUTSIDE strings only.
   # The regex alternation matches either a quoted string (consuming \" or any non-quote/non-backslash
   # char, so a value ending in \\ terminates the string correctly instead of leaking escape state)
-  # or a // line comment, or a /* */ block comment — comments outside strings become empty string.
+  # or a // line comment, or a /* */ block comment - comments outside strings become empty string.
   param([string]$Text)
   $result = [System.Text.StringBuilder]::new($Text.Length)
   $i = 0
@@ -29,10 +29,10 @@ function Remove-JsoncComments {
         elseif ($sc -eq '"') { break }
       }
     } elseif ($c -eq '/' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '/') {
-      # // line comment — skip to end of line
+      # // line comment - skip to end of line
       while ($i -lt $len -and $Text[$i] -ne "`n") { $i++ }
     } elseif ($c -eq '/' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '*') {
-      # /* */ block comment — skip to */
+      # /* */ block comment - skip to */
       $i += 2
       while ($i -lt $len -and -not ($Text[$i] -eq '*' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '/')) { $i++ }
       if ($i -lt $len) { $i += 2 }
@@ -140,27 +140,27 @@ function Load-CoalmineConfig {
   # Two-level (Node twin parity): global ~/.claude/.coalmine.json overlaid per key
   # by the project <gitroot>/.coalmine.json (project wins). __proto__/constructor/
   # prototype keys dropped at merge for parity with the Node guard.
-  # SAFER-VALUE-WINS GUARD (corrected 2026-07-09 — the old blanket "no guard
+  # SAFER-VALUE-WINS GUARD (corrected 2026-07-09 - the old blanket "no guard
   # needed" verdict was HALF-WRONG): `updateMode` IS read by a hook (the Node
   # conductor) and drives a real consent escalation (an 'auto' check spends
-  # tokens + networks unsolicited) — an untrusted project config must not flip
-  # an explicit global 'off' up to 'auto'. Guarded below (Node≡PS parity),
+  # tokens + networks unsolicited) - an untrusted project config must not flip
+  # an explicit global 'off' up to 'auto'. Guarded below (Node-PS parity),
   # mirroring CoalWash's mergeSafety. `autoFixMode` joined at 16f (CWK2-044 row 17,
   # Node parity): the AGENT still reads it itself, so the merge clamps what the hooks
   # compute and the skill text applies the same rule to the agent's own read (a
   # mitigation, never "closed"). A project value may only LOWER it.
-  # TWO DEFECTS CLOSED (board #112, 2026-08-13, Node≡PS parity with `47b25bc`):
+  # TWO DEFECTS CLOSED (board #112, 2026-08-13, Node-PS parity with `47b25bc`):
   # (1) `if (-not $globalCfg) { return $projectCfg }` returned the RAW project
-  # config with ZERO merge/clamp applied — worse than the Node original, since
+  # config with ZERO merge/clamp applied - worse than the Node original, since
   # not even the shallow-merge loop ran. Both early returns removed; the merge
   # now always runs, and an absent global reads as the SAFER_ENUM key's schema
   # default, never "return project raw" or "anything goes". (2) `[array]::IndexOf`
-  # on .NET strings is ordinal (case-sensitive) — the same case-fold hole as the
+  # on .NET strings is ordinal (case-sensitive) - the same case-fold hole as the
   # Node CW-H5 shape, letting a project 'AUTO' miss the lookup and ride the
   # earlier shallow-merge unclamped. Both sides are now lowercased before the
   # lookup.
   # THREE MORE KEYS CLOSED (board #113, 2026-08-13, corrected in the same unit's
-  # findings-back after INSPECT) — `enableConductor`/`rotCanaryMode`/`disabledCanaries`
+  # findings-back after INSPECT) - `enableConductor`/`rotCanaryMode`/`disabledCanaries`
   # join the same clamp mechanism, PLUS their legacy aliases `conductor`/`mode`/`disable`
   # (found auditing the read sites: a project setting the CANONICAL key unconditionally
   # shadows a global set under the LEGACY name, bypassing a clamp that never looks at
@@ -200,11 +200,11 @@ function Load-CoalmineConfig {
       $merged[$prop.Name] = $prop.Value
     }
   }
-  # Constrain whenever the PROJECT sets the key (via either name) — an absent
+  # Constrain whenever the PROJECT sets the key (via either name) - an absent
   # global is its schema default, never "no preference to defend" (board #112).
   # Case-fold both sides before the ordered lookup so a differently-cased project
   # value cannot dodge the CLAMP DECISION (irrelevant to the STORED result on
-  # this platform — see the header note above).
+  # this platform - see the header note above).
   $saferEnum = @{
     updateMode = @{ order = @('off', 'remind', 'ask', 'auto'); default = 'ask' } # index 0 = safest; default = config-schema.mjs's declared factory default
     rotCanaryMode = @{ order = @('off', 'manual', 'auto'); default = 'auto'; legacy = 'mode' }
@@ -241,8 +241,8 @@ function Load-CoalmineConfig {
   }
   # Same effective-value resolution as $saferEnum above (via either the new or
   # legacy key name), but the safer direction for an array is UNION (dedup), not
-  # "pick one side" — either side may add. disabledCanaries: more entries = more
-  # disabled = quieter, the same QUIETEN-only direction hooks-safety.md §9 already
+  # "pick one side" - either side may add. disabledCanaries: more entries = more
+  # disabled = quieter, the same QUIETEN-only direction hooks-safety.md section 9 already
   # requires of scanExcludePaths on the Node side (scanExcludePaths itself has no
   # PS consumer -- not ported).
   $unionArrayKeys = @{ disabledCanaries = @{ default = @(); legacy = 'disable' } }
@@ -261,7 +261,7 @@ function Load-CoalmineConfig {
 }
 
 function Test-ValidSessionId {
-  # Phoenix #10 (sandbox): allowlist session_id — a traversal-shaped sid (e.g. ..\..\x)
+  # Phoenix #10 (sandbox): allowlist session_id - a traversal-shaped sid (e.g. ..\..\x)
   # must not escape $env:TEMP via Join-Path. Non-conforming -> fail-silent (Phoenix #4).
   param([string]$Sid)
   return ($Sid -and $Sid -match '^[A-Za-z0-9_-]+$')
