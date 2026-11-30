@@ -173,6 +173,8 @@ const TESTS = [
   'scripts/lib/surface-failures.test.mjs',
   // r30a B (i81 class (ii)): each gate entry run alone in an empty tree exits non-zero with a FAIL line and its summary, never a raw module error.
   'scripts/lib/gate-cold-start.test.mjs',
+  // r30a c157 item 1 (class v, rev-rulings (v)): a kill mid-write leaves the global config and its .bak whole (temp + rename, the spy tears one write).
+  'scripts/lib/configure-atomic.test.mjs',
 ];
 
 // CWK-071: wrapped in main() so a missing/orphan check can `return` and skip the

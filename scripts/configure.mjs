@@ -272,7 +272,8 @@ function main() {
         try {
           // CWK-137: the backup is written from the bytes already read (a bounded, regular,
           // contained file), through the contained writer -- a planted `.bak` link is refused.
-          if (isGlobal) fs.writeFileSync(readPath + '.bak', rawConfig, 'utf8');
+          // r30a c157 (v): the global .bak is written through the same temp-then-rename writer as the project one, so a kill mid-write never leaves a torn backup.
+          if (isGlobal) writeRepoFile(readPath + '.bak', rawConfig, path.dirname(readPath));
           else writeRepoFile(readPath + '.bak', rawConfig, projectRoot);
           console.warn(`Warning: existing config is malformed — backed it up to ${readPath}.bak and rebuilding.`);
         } catch {
@@ -310,7 +311,8 @@ function main() {
     const body = JSON.stringify(cfg, null, 2) + '\n';
     if (isGlobal) {
       fs.mkdirSync(path.dirname(writePath), { recursive: true });
-      fs.writeFileSync(writePath, body, 'utf8');
+      // r30a c157 (v): temp (per pid, wx) then rename over the target, so a kill mid-write leaves the old global config whole, never half a file.
+      writeRepoFile(writePath, body, path.dirname(writePath));
     } else {
       writeRepoFile(writePath, body, projectRoot); // CWK-137: temp + rename, never through a link
     }
