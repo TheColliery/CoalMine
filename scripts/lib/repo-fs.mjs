@@ -283,7 +283,10 @@ export function checkRepoWriteTarget(target, root, { movedAside = false } = {}) 
 
 // Write `content` to `target` inside `root`, or throw RepoWriteRefused. The temp sits in
 // the target's own directory (renameSync is same-device only -- guaranteed by construction).
-export function writeRepoFile(target, content, root) {
+// A rename that is refused over the target keeps the old file, removes the temp, and throws a named refusal (r30a c158, the head's ruling:
+// persisted state is never written in place). The in-place fallback below is OPT-IN, for the one caller whose measured case needs it: the
+// git-hook install, re-installing hooks from inside a running .githooks/pre-commit on Windows.
+export function writeRepoFile(target, content, root, { inPlaceFallback = false } = {}) {
   const why = checkRepoWriteTarget(target, root);
   if (why) throw new RepoWriteRefused(why);
   mkdirRepoParents(path.dirname(path.resolve(target)), path.resolve(root)); // 17a (CWK2-042): one component at a time, a link at any component refused
@@ -308,6 +311,9 @@ export function writeRepoFile(target, content, root) {
     fs.renameSync(tmp, target);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+    if (!inPlaceFallback) {
+      throw new RepoWriteRefused(`${target} could not be replaced (${e.code || e.message}): another process may hold it open. An existing file is kept as it was and nothing was written; close that process and re-run.`);
+    }
     // Windows refuses to rename over a file another process holds open without
     // FILE_SHARE_DELETE (EPERM/EBUSY/EACCES) -- measured: re-installing the git hooks
     // from inside a running `.githooks/pre-commit`. Fall back to an in-place write ONLY

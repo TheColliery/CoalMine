@@ -276,8 +276,9 @@ function main() {
           if (isGlobal) writeRepoFile(readPath + '.bak', rawConfig, path.dirname(readPath));
           else writeRepoFile(readPath + '.bak', rawConfig, projectRoot);
           console.warn(`Warning: existing config is malformed — backed it up to ${readPath}.bak and rebuilding.`);
-        } catch {
-          console.warn('Warning: existing config is malformed. Overwriting.');
+        } catch (bakErr) {
+          // r30a c158: the backup refusal is named, not hidden behind "Overwriting" -- the malformed bytes are not kept.
+          console.warn(`Warning: existing config is malformed, and its backup ${readPath}.bak could not be written (${bakErr.message}). Overwriting; the malformed bytes are not kept.`);
         }
       }
     }

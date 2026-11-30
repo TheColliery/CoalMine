@@ -20,6 +20,8 @@ import {
 } from './repo-fs.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+// r30a c158: the in-place fallback is opt-in; the fallback tests below pass this to reach it. The default (no option) refuses by name.
+const FALLBACK = { inPlaceFallback: true };
 
 function tmpDir(t, label) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `cm-repofs-${label}-`));
@@ -175,9 +177,21 @@ test('writeRepoFile falls back to an in-place write when the rename is refused (
   const target = path.join(root, 'pre-commit');
   fs.writeFileSync(target, 'OLD');
   withRenameFault(t, 'EPERM');
-  writeRepoFile(target, 'NEW', root);
+  writeRepoFile(target, 'NEW', root, FALLBACK);
   assert.equal(fs.readFileSync(target, 'utf8'), 'NEW');
   assert.deepEqual(fs.readdirSync(root), ['pre-commit'], 'the temp file is cleaned up');
+});
+
+// r30a c158 (the head's ruling): the DEFAULT keeps an existing file, removes its temp, and throws a named refusal. Only the opt-in
+// route writes in place. MUTANT: restore the in-place fallback for the default -- this test must go red.
+test('writeRepoFile DEFAULT: a rename refused over an existing file keeps it, leaves no temp, and throws a named refusal', (t) => {
+  const root = tmpDir(t, 'wedefault');
+  const target = path.join(root, 'pre-commit');
+  fs.writeFileSync(target, 'OLD');
+  withRenameFault(t, 'EPERM');
+  assert.throws(() => writeRepoFile(target, 'NEW', root), (e) => e instanceof RepoWriteRefused && e.code === 'COALMINE_WRITE_REFUSED' && e.message.includes(target) && /nothing was written/.test(e.message));
+  assert.equal(fs.readFileSync(target, 'utf8'), 'OLD', 'the old file is byte-identical');
+  assert.deepEqual(fs.readdirSync(root), ['pre-commit'], 'the temp file is removed');
 });
 
 // F12 (CoalLedger r12, LOW): the fallback truncates before it writes. A shorter replacement over a longer file must not keep the
@@ -187,7 +201,7 @@ test('writeRepoFile fallback truncates first: a shorter replacement leaves no st
   const target = path.join(root, 'config.json');
   fs.writeFileSync(target, '{"longer":"original content that is well past the replacement"}');
   withRenameFault(t, 'EPERM');
-  writeRepoFile(target, '{}', root);
+  writeRepoFile(target, '{}', root, FALLBACK);
   assert.equal(fs.readFileSync(target, 'utf8'), '{}', 'exact bytes: nothing of the longer original survives');
 });
 
@@ -198,7 +212,7 @@ test('writeRepoFile does NOT fall back when the refused target is hard-linked --
   const target = path.join(root, 'target.txt');
   try { fs.linkSync(other, target); } catch { t.skip('hard links unsupported on this volume'); return; }
   withRenameFault(t, 'EPERM');
-  assert.throws(() => writeRepoFile(target, 'NEW', root), /EPERM/);
+  assert.throws(() => writeRepoFile(target, 'NEW', root, FALLBACK), /EPERM/);
   assert.equal(fs.readFileSync(other, 'utf8'), 'KEEP');
 });
 
@@ -254,7 +268,7 @@ test('writeRepoFile EPERM fallback: a link swapped in right after the check neve
   const origRename = fs.renameSync; // withRenameFault already replaced it; arm inside it
   fs.renameSync = (...a) => { armed = true; return origRename(...a); };
   t.after(() => { fs.lstatSync = origLstat; fs.openSync = origOpen; });
-  try { writeRepoFile(target, 'PWNED', root); } catch { /* refusing is also safe */ }
+  try { writeRepoFile(target, 'PWNED', root, FALLBACK); } catch { /* refusing is also safe */ }
   assert.equal(fs.readFileSync(victim, 'utf8'), 'export SECRET_TOKEN=abc123\n', 'the victim behind the swapped-in link keeps its bytes');
 });
 
@@ -280,7 +294,7 @@ test('writeRepoFile EPERM fallback: a link planted BEFORE the fallback opens (in
     throw Object.assign(new Error('EPERM: simulated'), { code: 'EPERM' });
   };
   t.after(() => { fs.renameSync = orig; });
-  assert.throws(() => writeRepoFile(target, 'PWNED', root), (e) => e.code === 'EPERM', 'the refused rename is rethrown, not papered over');
+  assert.throws(() => writeRepoFile(target, 'PWNED', root, FALLBACK), (e) => e.code === 'EPERM', 'the refused rename is rethrown, not papered over');
   assert.equal(fs.readFileSync(victim, 'utf8'), 'export SECRET_TOKEN=abc123\n', 'the victim behind the pre-planted link keeps its bytes');
 });
 
@@ -305,7 +319,7 @@ test('writeRepoFile EPERM fallback: a FIFO planted before the fallback opens fai
     "  if (spawnSync('mkfifo', [target]).status !== 0) throw new Error('mkfifo failed');",
     "  throw Object.assign(new Error('EPERM: simulated'), { code: 'EPERM' });",
     '};',
-    "try { writeRepoFile(target, 'NEW', process.env.CM_ROOT); console.log('wrote'); }",
+    "try { writeRepoFile(target, 'NEW', process.env.CM_ROOT, { inPlaceFallback: true }); console.log('wrote'); }",
     "catch (e) { console.log('threw ' + e.code); }",
   ].join('\n');
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', child], {

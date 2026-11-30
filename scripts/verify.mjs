@@ -423,6 +423,7 @@ try {
       ['scripts/lib/fixtures/', 'c36 item 1: byte-exact captures of released CoalMine artefacts (the 35d6bc9 hook wrapper the adoption test reads); the bytes ARE the fixture, so they are never edited, and a pointer candidate in them could only be closed by editing the captured release'],
       ['scripts/lib/r12-open-spy.cjs','R12: a test-only --require preload (CJS by necessity: NODE_OPTIONS --require); scripts/ is not shipped and its comments cite only fixtures and a sibling test helper by bare name'],
       ['scripts/lib/write-spy.cjs','r30a c157 (v): a test-only --require preload that tears one write (CJS by necessity: NODE_OPTIONS --require); scripts/ is not shipped, and its comments cite no pointer candidate'],
+      ['scripts/lib/rename-spy.cjs','r30a c158: a test-only --require preload that refuses one rename with EPERM (CJS by necessity: NODE_OPTIONS --require); scripts/ is not shipped, and its comments cite no pointer candidate'],
       ['.coderabbit.yaml', 'CWK-120 (c): a fixed-schema YAML config; its comments cite hooks-safety.md/scripts-quality.md/DOC-PATTERN.md/SKILL-REPO-PATTERN.md by bare filename (no backticks, no /) and the vendor docs by URL, so pointerCandidates() -- which reads only backtick-wrapped, /-bearing tokens -- returns 0 over it; a plan row would be vacuous'],
     ];
     const declaredOut = (f) => DECLARED_OUT.some(([pre]) => f.startsWith(pre) || f.endsWith('/' + pre));

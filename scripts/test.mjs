@@ -177,6 +177,8 @@ const TESTS = [
   'scripts/lib/configure-atomic.test.mjs',
   // r30a c157 item 2 (R-045, R-046; powershell/runtime.md): the shipped alt .ps1 files open with #Requires -Version 5.1 and hold ASCII bytes or a BOM.
   'scripts/lib/alt-powershell.test.mjs',
+  // r30a c158 item 4 (the head's ruling): the in-place fallback is opt-in; a refused rename over a config is a named failure, and the git-hook install keeps its route.
+  'scripts/lib/write-refuse.test.mjs',
 ];
 
 // CWK-071: wrapped in main() so a missing/orphan check can `return` and skip the

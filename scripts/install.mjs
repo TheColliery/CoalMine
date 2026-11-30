@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ponytail: 1025 lines on purpose -- one entry: main() runs every step and the helpers below it are private to that run, so moving them into lib would make a lib import back into the entry (coding-style: no upward dependency)
+// ponytail: 1027 lines on purpose -- one entry: main() runs every step and the helpers below it are private to that run, so moving them into lib would make a lib import back into the entry (coding-style: no upward dependency)
 // CoalMine installer — copy ALL skills/<name>/ into a target agent's skills dir.
 // Performs build-time injection of shared sections from skills/_shared/.
 // Generates platform-specific auto-trigger config files (idempotent append).
@@ -369,7 +369,9 @@ function installGitHooks() {
         backupFailed = true;
       }
       if (backupFailed) continue;
-      writeRepoFile(hookPath, genericHook(hookName, backupHash), hooksRoot);
+      // r30a c158: the one caller that takes the in-place fallback. A running .githooks/pre-commit refuses a rename over itself on Windows; the measured
+      // re-install from inside that hook needs this route. Every other writeRepoFile caller takes the default (a refused rename is a named failure).
+      writeRepoFile(hookPath, genericHook(hookName, backupHash), hooksRoot, { inPlaceFallback: true });
       // mode option only applies on file creation — set it explicitly so an
       // overwritten hook is executable on Unix too.
       try { fs.chmodSync(hookPath, 0o755); }
