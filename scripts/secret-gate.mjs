@@ -9,7 +9,7 @@
 // whose value is a scheme and a token (Authorization: Bearer <key>, X-Api-Token: Bearer <key>) unless that token is provider-shaped,
 // or a key split across lines.
 //
-// TWO SCANS. (1) The STAGED tree, always: every blob in the index except a binary one (a blob whose every staged path has a binary-looking name AND whose bytes are binary is skipped, below, unless the scanner's wide-text rule reads it as UTF-16 or UTF-32: then it is decoded and scanned; or unless the scanner's search for a provider key in a wide spelling finds one: then it is read again and scanned whole, 21i), which is what a commit records and what a CI checkout
+// TWO SCANS. (1) The STAGED tree, always: every blob in the index except a binary one (a blob whose every staged path has a binary-looking name AND whose bytes are binary is skipped, below, unless the scanner's wide-text rule reads it as UTF-16 or UTF-32: then it is decoded and scanned; or unless the scanner's search for a provider key in a wide spelling finds one: then it is read again and scanned whole), which is what a commit records and what a CI checkout
 // holds (a staged edit is scanned even when the working file was changed back; an unstaged edit cannot be committed or
 // pushed and is not reported). A commit made with "git commit -a" or a partial commit reads the index that commit uses
 // (GIT_INDEX_FILE), one of the two GIT_* variables the gate keeps. (2) With --pre-push (the hook passes it,
@@ -26,7 +26,7 @@
 // ack only works if it travels in the push, where a reviewer sees it. A hit never prints its value.
 //
 // Usage:   node scripts/secret-gate.mjs [--pre-push [--remote=<name>]]
-//          node scripts/secret-gate.mjs --rename-odd=<path as hex>:<blob> --to=<new name>   (the rename a refusal prints, 21j)
+//          node scripts/secret-gate.mjs --rename-odd=<path as hex>:<blob> --to=<new name>   (the rename a refusal prints)
 // Example: node scripts/secret-gate.mjs
 // Exit:    0 clean · 1 a hit, or a scan that could not run · 64 usage error
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins only.
@@ -52,14 +52,14 @@ const known = (a) => a === '--pre-push' || a.startsWith('--remote=') || a.starts
 // text in a terminal is escaped BY CATEGORY (Cc, Cf, Zl, Zp), never by a list (CWE-117, log injection).
 const unit4 = (c) => `${BACKSLASH}u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
 const esc = (s) => JSON.stringify(String(s)).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => c.split('').map(unit4).join(''));
-// A path whose bytes are not UTF-8, printed (21a, 21c): every printed form of it is built BYTE BY BYTE by one helper whose output is printable ASCII only, so no byte
+// A path whose bytes are not UTF-8, printed: every printed form of it is built BYTE BY BYTE by one helper whose output is printable ASCII only, so no byte
 // of the path, nor any character it decodes to (a C1 control such as U+009B, a line separator, a bidi override), ever reaches the terminal raw (the CWE-117 rule above,
-// which the wildcard of 21b broke by keeping valid UTF-8 characters as they were; the 21b re-check's N1).
+// which an earlier wildcard broke by keeping valid UTF-8 characters as they were).
 const asciiOf = (b, keep, other) => [...b].map((x) => (keep(x) ? String.fromCharCode(x) : other(x))).join('');
 const PRINTABLE = (x) => x >= 0x20 && x <= 0x7e;
 // shown: printable ASCII as it is, every other byte, a backslash and a quote as \xNN
 const showBytes = (b) => asciiOf(b, (x) => PRINTABLE(x) && x !== 0x5c && x !== 0x22, (x) => `${BACKSLASH}x${x.toString(16).padStart(2, '0')}`);
-// as hex (21j): the rename a refusal prints names the path by its exact bytes, ASCII only, so it pastes in any shell; the wildcard of 21b to 21i also matched a valid name
+// as hex: the rename a refusal prints names the path by its exact bytes, ASCII only, so it pastes in any shell; a wildcard also matched a valid name
 // A hook runs with GIT_DIR, GIT_WORK_TREE, GIT_PREFIX and others that aim git at the repository the hook was started for.
 // Every git call here drops them (the gate runs from the repository root and finds its repository from there), except
 // GIT_INDEX_FILE, which names the index a commit is made from and is the thing commit mode must read, and GIT_CEILING_DIRECTORIES, which only NARROWS where git
@@ -75,20 +75,20 @@ if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath
 // sends. Every git call here reads objects as they are stored.
 const NO_REPLACE = '--no-replace-objects';
 // The scanner asks for one answer as bytes ({ buffer: true }: a commit's patch, to decode wide text in it); every other answer is a string.
-const gitIn = (a, o) => execFileSync('git', [NO_REPLACE, ...a], { encoding: o && o.buffer ? 'buffer' : 'utf8', maxBuffer: 256 << 20, timeout: 60000, stdio: [o && o.input ? 'pipe' : 'ignore', 'pipe', 'pipe'], input: o && o.input, env: gitEnv() }); // input: bytes for git's stdin (21j)
+const gitIn = (a, o) => execFileSync('git', [NO_REPLACE, ...a], { encoding: o && o.buffer ? 'buffer' : 'utf8', maxBuffer: 256 << 20, timeout: 60000, stdio: [o && o.input ? 'pipe' : 'ignore', 'pipe', 'pipe'], input: o && o.input, env: gitEnv() }); // input: bytes for git's stdin
 // Reads blobs in one STREAMED process: "<sha> <type> <size>\n<bytes>\n" per object, "<sha> missing\n" for one git does not have. Each distinct id
 // is asked for once, however many paths stage it. An id in `probe` (every path that stages it has a binary-looking name) is judged on its first
 // bytes as they arrive and, when they are binary, dropped as it streams past, never held: a binary blob of any size costs no memory. Every other
 // id is held whole, because it is scanned. Resolves a Map from id to its bytes, BINARY_BLOB for a dropped one, or null for a missing object.
 const BINARY_BLOB = Symbol('binary');
-// What the stream may hold at once (t342 F9, 2026-11-17): every blob that is scanned is held whole, so a very large staged text file (a dump, a data export) would fill the process's memory, and the
+// What the stream may hold at once: every blob that is scanned is held whole, so a very large staged text file (a dump, a data export) would fill the process's memory, and the
 // concat of its pieces would throw outside any try. The count includes a blob still being probed and is released when a probed blob is dropped as binary. Past the ceiling the gate stops with a
 // FAIL line that names the file, and the tree is NOT scanned (fail closed). The ceiling equals gitIn's own maxBuffer; SECRET_GATE_MAX_HELD_BYTES can only LOWER it (a test hook: a value that
 // is not a positive integer, or that is higher, is ignored), so no environment can weaken the gate.
 const HELD_CEILING = 256 << 20;
 const heldCeiling = () => { const n = Number(process.env.SECRET_GATE_MAX_HELD_BYTES); return Number.isSafeInteger(n) && n > 0 && n < HELD_CEILING ? n : HELD_CEILING; };
 const PROBE_BYTES = 8000; // the scanner's looksBinary reads this many first bytes
-// A probed blob dropped as binary by its first bytes is not final (t343 F5, 2026-11-18; the 18b bounce made it a whole-file verdict). The prefix cannot see wide text that starts later, and no single piece of the
+// A probed blob dropped as binary by its first bytes is not final. The prefix cannot see wide text that starts later, and no single piece of the
 // stream can be trusted alone either: the scanner's wide-text rule is a threshold on TOTALS (NULs by byte position mod 4: at least WIDE_MIN_NULS, and at least WIDE_SKEW times the others), so evidence split
 // across pieces, each under the threshold, reads wide only in sum. So every probed blob keeps four counters, NULs by ABSOLUTE offset mod 4, over every byte it streams (constant memory, whatever the chunk
 // sizes), and the rule is applied once to the totals when the blob ends: a dropped blob whose totals read wide is answered { rereadBytes: size } instead of BINARY_BLOB, and the caller reads that one blob again,
@@ -96,7 +96,7 @@ const PROBE_BYTES = 8000; // the scanner's looksBinary reads this many first byt
 // (the scanner's source repository, its own constants); a test compares this verdict with the scanner's on the whole buffer.
 const WIDE_MIN_NULS = 12;
 const WIDE_SKEW = 4;
-// 20f (the 7edf02c review's H1): a blob the totals do not read as wide text can still hold a key in a wide spelling (text of both byte orders, balancing each
+// A blob the totals do not read as wide text can still hold a key in a wide spelling (text of both byte orders, balancing each
 // other). The scanner's own search for those spellings (spelledProbe, passed in by the caller, never restated here) is fed every byte of the stream at its blob
 // offset beside the totals; a blob is read again only when it found a provider key, so an honest binary is never read twice or scanned as text.
 const newCounts = (newProbe) => ({ z: [0, 0, 0, 0], spelled: newProbe ? newProbe() : null });
@@ -139,7 +139,7 @@ function readBlobs(shas, probe, looksBinary, nameOf = new Map(), newProbe = null
       while (pos < data.length) {
         if (cur && cur.left > 0) {
           let take = Math.min(cur.left, data.length - pos);
-          // a blob still being probed takes no more than the prefix the probe reads, so its verdict never depends on how large a piece arrived (t346 F8):
+          // a blob still being probed takes no more than the prefix the probe reads, so its verdict never depends on how large a piece arrived:
           // the rest of the piece is read on the next turn of this loop, under the verdict
           if (cur.keep === null) take = Math.min(take, PROBE_BYTES - cur.have);
           const piece = data.subarray(pos, pos + take);
@@ -147,7 +147,7 @@ function readBlobs(shas, probe, looksBinary, nameOf = new Map(), newProbe = null
           cur.left -= take;
           if (cur.z) countNuls(cur.z, piece, cur.size - cur.left - take); // the piece's first byte sits at blob offset size - (left + take)
           if (cur.keep === false) continue;
-          // 21i (21h D20): a held blob is written into ONE buffer of its size, counted whole when it is made, so it is never joined from pieces (which held it twice)
+          // A held blob is written into ONE buffer of its size, counted whole when it is made, so it is never joined from pieces (which held it twice)
           if (cur.buf) { piece.copy(cur.buf, cur.have); cur.have += take; continue; }
           cur.parts.push(piece);
           cur.have += take;
@@ -206,7 +206,7 @@ async function main() {
   const remoteArg = (args.find((a) => a.startsWith('--remote=')) || '').slice('--remote='.length);
   const fails = [];
   let tracked;
-  // 21a (CodeRabbit on a carrier's pull request): the listing is split as BYTES, and a path that does not survive a round trip through UTF-8 is set aside and named, never
+  // The listing is split as BYTES, and a path that does not survive a round trip through UTF-8 is set aside and named, never
   // decoded to U+FFFD: two such paths would become one name, and their hits one fingerprint that one acknowledgment clears for both
   const oddPaths = [];
   try {
@@ -262,12 +262,12 @@ async function main() {
   };
   const hits = new Set();
   let acked = 0;
-  const tooLargeHits = new Set(); // classified by the hit's own pattern where it is kept (t342 F5): the line's text carries a file name, which a stranger chooses
+  const tooLargeHits = new Set(); // classified by the hit's own pattern where it is kept: the line's text carries a file name, which a stranger chooses
   const keep = (h, where, acks) => { if (acks.has(h.fp)) acked++; else (h.pattern === scan.WIDE_TOO_LARGE ? tooLargeHits : hits).add(`${where} ${h.pattern} (fp ${h.fp})`); };
   const headAcks = acksAt('HEAD');
 
   let scanned = 0;
-  const spelledOf = (b, name) => (typeof scan.spelledHits === 'function' ? scan.spelledHits(b, name) : []); // a scanner copy older than 20f has none
+  const spelledOf = (b, name) => (typeof scan.spelledHits === 'function' ? scan.spelledHits(b, name) : []); // a scanner copy from before the wide-spelling search has none
   const unreadable = [];
   const wanted = tracked.filter((e) => e.mode !== '160000'); // a gitlink is a submodule commit, not a file
   let blobs = null;
@@ -280,9 +280,9 @@ async function main() {
     try {
       const first = await readBlobs(wanted.map((e) => e.sha), probe, prefixBinary, nameOf, scan.spelledProbe);
       // A blob whose NUL totals read as wide text is read again, one at a time, and judged on its whole bytes. It is text by the gate's own rule, so the held-bytes
-      // ceiling binds it as it binds text: the first read's buffers and every earlier re-read's count against the same ceiling (t346 F19), and one that cannot be held is a
-      // FAIL line that names it, never a skip as binary (t346 F18: a wide file past the ceiling passed unscanned). The results are staged and become `blobs` only when every
-      // re-read has come back, so a re-read that fails leaves no half-read map behind (t345 #10): the tree is then reported NOT scanned and nothing of it is.
+      // ceiling binds it as it binds text: the first read's buffers and every earlier re-read's count against the same ceiling, and one that cannot be held is a
+      // FAIL line that names it, never a skip as binary (a wide file past the ceiling passed unscanned). The results are staged and become `blobs` only when every
+      // re-read has come back, so a re-read that fails leaves no half-read map behind: the tree is then reported NOT scanned and nothing of it is.
       const staged = new Map(first);
       let heldNow = 0;
       for (const v of first.values()) if (Buffer.isBuffer(v)) heldNow += v.length;
@@ -294,7 +294,7 @@ async function main() {
           continue;
         }
         let again;
-        try { again = (await readBlobs([id], new Set(), prefixBinary, nameOf)).get(id); } catch (e) { throw Object.assign(e ?? new Error('cat-file error'), { rereadOf: nameOf.get(id) || id }); } // the line names the file whose re-read failed (t352)
+        try { again = (await readBlobs([id], new Set(), prefixBinary, nameOf)).get(id); } catch (e) { throw Object.assign(e ?? new Error('cat-file error'), { rereadOf: nameOf.get(id) || id }); } // the line names the file whose re-read failed
         const kept = again && !scan.wideKinds(again).length && !spelledOf(again, nameOf.get(id) || '').length ? BINARY_BLOB : again;
         staged.set(id, kept);
         if (Buffer.isBuffer(kept)) heldNow += kept.length;
@@ -311,10 +311,10 @@ async function main() {
     const bytes = blobs.get(e.sha);
     if (bytes === null) { unreadable.push(esc(e.name)); return; }
     if (bytes === BINARY_BLOB) return; // binary-named at every path and binary by its first bytes, dropped while it streamed
-    // only a Buffer is bytes (19b L2): anything else (a marker that leaked, an undefined) fails by name and is never counted as scanned or read as text
+    // only a Buffer is bytes: anything else (a marker that leaked, an undefined) fails by name and is never counted as scanned or read as text
     if (!Buffer.isBuffer(bytes)) { fails.push(`${esc(e.name)} reached the scan as something other than its bytes (an internal error); it was NOT scanned`); return; }
     // a binary-looking name with NUL-bearing bytes is still text when the scanner's wide-text rule reads its first bytes as UTF-16 or UTF-32 (the bytes the stream probe judged)
-    // 20f: such a blob reached here only because it holds a key in a wide spelling; only that search runs on it, never the text rules, so its noise draws no hit
+    // Such a blob reached here only because it holds a key in a wide spelling; only that search runs on it, never the text rules, so its noise draws no hit
     if (BINARY.test(e.name) && scan.looksBinary(bytes) && !scan.wideKinds(bytes).length) {
       for (const h of spelledOf(bytes, e.name)) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
       return;
@@ -323,9 +323,9 @@ async function main() {
     for (const h of scan.scanBytes(bytes, e.name)) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
   });
   if (unreadable.length) fails.push(`${unreadable.length} tracked file(s) could not be read, so were NOT scanned: ${unreadable.slice(0, 3).join('; ')}`);
-  // 21b (the 21a review's L2): the refusal stands, and it says it is about the path, not a key, and how to rename such a path in the index. git mv cannot name it (its
+  // The refusal stands, and it says it is about the path, not a key, and how to rename such a path in the index. git mv cannot name it (its
   // quoted form is not unquoted, and a Windows command line cannot carry the byte), so the commands use the blob id and a wildcard, each checked on a real repository.
-  // 21j (the 21i INSPECT's HIGH): no wildcard. A wildcard of such a path also matched a valid name of the same byte shape, and the forced removal of 21i dropped that
+  // No wildcard. A wildcard of such a path also matched a valid name of the same byte shape, and the earlier forced removal dropped that
   // name's staged change; the gate's own --rename-odd (renameOdd, below) removes exactly the entry it named, by its bytes and its blob, in one index update.
   if (oddPaths.length) fails.push(`${oddPaths.length} staged path(s) are not valid UTF-8, so the gate cannot give their hits a fingerprint of their own and did NOT scan them. This refusal is about the path, not about a key in it. Rename each in the index with the command printed for it (git mv cannot name such a path, and a wildcard can also match a valid name): it removes exactly that entry, found by its bytes and its blob, and stages the same blob under the new name; the working tree is not touched: ${oddPaths.slice(0, 3).map((o) => `${o.shown}: node scripts/secret-gate.mjs --rename-odd=${o.hex}:${o.sha} --to="<new name>"`).join(' | ')}${oddPaths.length > 3 ? ' ...' : ''}`);
 
@@ -356,7 +356,7 @@ async function main() {
   const tooLarge = [...tooLargeHits];
   const matches = [...hits];
   if (tooLarge.length) fails.push(`${tooLarge.length} file(s) the scanner reads as UTF-16 or UTF-32 text are larger than ${scan.WIDE_DECODE_MAX_BYTES >> 20} MiB, so their wide text was NOT decoded or scanned. Check each for keys first: acknowledging its fingerprint in ${ACKS} lets those exact bytes pass without the wide-text scan: ${tooLarge.slice(0, 5).join('; ')}${tooLarge.length > 5 ? ' ...' : ''}`);
-  if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push (21i): ${matches.slice(0, 5).join('; ')}${matches.length > 5 ? ' ...' : ''}`);
+  if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push: ${matches.slice(0, 5).join('; ')}${matches.length > 5 ? ' ...' : ''}`);
   if (fails.length) {
     for (const f of fails) console.log(`FAIL SECRETS: ${f}`);
     process.exitCode = 1;
@@ -365,9 +365,9 @@ async function main() {
   console.log(`PASS SECRETS: tree scan of ${scanned} tracked text file(s) clean; ${rangeNote}${acked ? `, ${acked} acknowledged hit(s) via ${ACKS}` : ''}`);
 }
 
-// --rename-odd=<hex>:<blob> --to=<new name> (21j, reworked at 21k): the one staged entry whose path bytes are <hex>, which is not valid UTF-8, and whose blob is
-// <blob> is renamed in the index; the working tree is not touched. 21k (the 21i INSPECT's re-check: a name git refused dropped the entry with exit 0, and a file or
-// folder clash removed another entry): GIT judges the new state before anything is removed. (1) The new entry is ADDED first, with the same mode and blob, by git
+// --rename-odd=<hex>:<blob> --to=<new name>: the one staged entry whose path bytes are <hex>, which is not valid UTF-8, and whose blob is
+// <blob> is renamed in the index; the working tree is not touched. An earlier version let a name git refused drop the entry with exit 0, and a file or
+// folder clash remove another entry; now GIT judges the new state before anything is removed. (1) The new entry is ADDED first, with the same mode and blob, by git
 // update-index --add --cacheinfo, never --replace, so git refuses an invalid path (.., .git, an absolute or drive path, a backslash on Windows, a trailing slash) and
 // a file/folder clash, and its own reason is printed. (2) The whole index is read back: exactly that one entry must be new and nothing else changed. (3) Only then
 // is the old entry removed, by its exact bytes (mode 0 in --index-info), and the index read back again; the success line follows. A name already staged, or one that
@@ -387,15 +387,15 @@ function readIndexEntries() {
   }
   return out;
 }
-// The command that removes one staged entry, named by its exact bytes and blob, ASCII only so it pastes in any shell (21l).
-const dropTwinCmd = (drop, keep, sha) => `node scripts/secret-gate.mjs --drop-twin=${drop.toString('hex')}:${keep.toString('hex')}:${sha}`; // 21m: names both entries
-// What a rename stopped after its add leaves (21l): both names staged on one blob, nothing lost, and the two commands that settle it.
+// The command that removes one staged entry, named by its exact bytes and blob, ASCII only so it pastes in any shell.
+const dropTwinCmd = (drop, keep, sha) => `node scripts/secret-gate.mjs --drop-twin=${drop.toString('hex')}:${keep.toString('hex')}:${sha}`; // names both entries
+// What a rename stopped after its add leaves: both names staged on one blob, nothing lost, and the two commands that settle it.
 const bothStaged = (raw, toBytes, sha) => [
   `the index now holds ${esc(toBytes.toString('utf8'))} staged beside ${showBytes(raw)}, both on blob ${sha.slice(0, 12)}, so nothing is lost. Run one of these:`,
   `  Finish the rename (remove the old entry): ${dropTwinCmd(raw, toBytes, sha)}`,
   `  Undo it (remove the new entry): ${dropTwinCmd(toBytes, raw, sha)}`,
 ].join('\n');
-// 21n (a red on main's POSIX runners): a name any of the three platforms a carrier builds on refuses is refused on EVERY platform, as the letter-case twin is, because a
+// A name any of the three platforms a carrier builds on refuses is refused on EVERY platform, as the letter-case twin is, because a
 // carrier's CI runs Windows, macOS and Linux (C:/abs.txt is a legal path to git on Linux). The rules are Windows' own (node/runtime.md section 4, Microsoft Learn,
 // Naming Files, Paths, and Namespaces) applied to each segment: no reserved character (< > : " \ | ? * or codes 0-31), no reserved device name before the first period
 // in any case (CON PRN AUX NUL, COM1-COM9, LPT1-LPT9 and their superscript forms), and no segment ending in a space or a period. null when the name passes.
@@ -427,7 +427,7 @@ function renameOdd(spec, to) {
   const fold = to.toLowerCase();
   for (const e of before) {
     if (e.name.equals(toBytes)) {
-      // 21l: the new name already staged with this blob and mode beside the old entry is what a rename stopped after its add leaves behind
+      // The new name already staged with this blob and mode beside the old entry is what a rename stopped after its add leaves behind
       if (e.sha === m[2] && e.mode === target.mode && e.stage === '0') return fail(`${esc(to)} is already staged with this blob, beside ${showBytes(raw)}: a half-finished earlier run (stopped or failed after its add)`, bothStaged(raw, toBytes, m[2]));
       return fail(`${esc(to)} is already in the index: choose another name`);
     }
@@ -443,7 +443,7 @@ function renameOdd(spec, to) {
     const reason = String((e && e.stderr) || (e && e.message) || 'git error').split(/\r?\n/).filter(Boolean).slice(0, 2).join(' / ');
     return fail(`git refused the new name: ${esc(reason)}`);
   }
-  // From here the new entry is staged: no message may say nothing was changed (21l). A failure says what the index holds and how to settle it.
+  // From here the new entry is staged: no message may say nothing was changed. A failure says what the index holds and how to settle it.
   const halfDone = (why) => fail(why, bothStaged(raw, toBytes, m[2]));
   try {
     // (2) read back: exactly the one new entry, nothing else changed
@@ -467,10 +467,10 @@ function renameOdd(spec, to) {
 }
 // A name for a message: valid UTF-8 as a quoted string, anything else byte by byte.
 const showBytesOrName = (b) => (Buffer.from(b.toString('utf8'), 'utf8').equals(b) ? esc(b.toString('utf8')) : showBytes(b));
-// --drop-twin=<drop hex>:<keep hex>:<blob> (21l, both entries named since 21m): remove the stage-0 entry whose path bytes are <drop hex>, only while the stage-0 entry
+// --drop-twin=<drop hex>:<keep hex>:<blob>: remove the stage-0 entry whose path bytes are <drop hex>, only while the stage-0 entry
 // whose path bytes are <keep hex> is staged with the same <blob>, so the blob stays staged under that named entry and nothing is lost. The two must be different entries
 // and the rename's own pair: exactly one of them a path that is not valid UTF-8. Another file that happens to hold the same blob (every empty file shares one) is never
-// taken in place of the named entry (the 21i INSPECT's re-check of 21l: with any same-blob entry as the twin, the Finish and the Undo both ran and the rescued file was
+// taken in place of the named entry (with any same-blob entry as the twin, the Finish and the Undo both ran and the rescued file was
 // left under neither name). It finishes or undoes a rename stopped after its add: the Finish names (old, keep new), the Undo (new, keep old), so after either one the
 // other is refused, the entry it must keep being gone.
 function dropTwin(spec) {

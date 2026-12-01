@@ -34,9 +34,9 @@ test('extractChangelogEntry: version mismatch (tag cut without updating CHANGELO
   assert.throws(() => extractChangelogEntry(CL, '3.20.1'), (e) => e instanceof ChangelogShapeError && /pushed tag is v3\.20\.1/.test(e.message));
 });
 
-// 14h (item 14, courier 10; CoalLedger PR #20 #8): the standard `## [Unreleased]` heading carries no date, so it used to throw from the DATE check, whose message merely quotes the heading;
+// The standard `## [Unreleased]` heading carries no date, so it used to throw from the DATE check, whose message merely quotes the heading;
 // the test matched /Unreleased/, which that message holds, so it stayed green with the [Unreleased] branch deleted. The test now holds the branch's own message, for the standard and the dated heading.
-test('extractChangelogEntry: [Unreleased] top entry fails loud with the rule\'s own message, dated or not -- RED before 14h (10 #8)', () => {
+test('extractChangelogEntry: [Unreleased] top entry fails loud with the rule\'s own message, dated or not', () => {
   for (const heading of ['## [Unreleased]', '## [unreleased]', '## [Unreleased] - 2026-10-14', '##[Unreleased]']) {
     const cl = `${heading}\n\nsomething\n`;
     assert.throws(() => extractChangelogEntry(cl, '1.0.0'), (e) => e instanceof ChangelogShapeError && /top entry is still \[Unreleased\] -- the CHANGELOG entry is written and finalized BEFORE the tag/.test(e.message), heading);
@@ -53,7 +53,7 @@ test('extractChangelogEntry: malformed heading (missing date) fails loud, names 
   assert.throws(() => extractChangelogEntry('## [1.0.0]\n\nx\n', '1.0.0'), (e) => e instanceof ChangelogShapeError && e.message.includes('[1.0.0]'));
 });
 
-test('extractChangelogEntry: an entry with NO summary line (a bare "### " right after the heading) fails loud, RED before the summary rule -- this is the exact shape every pre-UMB-162 CHANGELOG entry has', () => {
+test('extractChangelogEntry: an entry with NO summary line (a bare "### " right after the heading) fails loud, RED before the summary rule -- this is the exact shape every older CHANGELOG entry has', () => {
   const cl = '## [1.0.0] - 2026-01-01\n\n### Added\n- x\n';
   assert.throws(() => extractChangelogEntry(cl, '1.0.0'), (e) => e instanceof ChangelogShapeError && /no one-line summary/.test(e.message));
 });
@@ -92,7 +92,7 @@ test('buildReleaseBody: no sections -- the Lead alone, still newline-terminated'
   assert.equal(buildReleaseBody('Just a summary, nothing else.', ''), 'Just a summary, nothing else.\n');
 });
 
-// UMB-182 / courier C-2: the byte re-read proves GitHub stored what was derived, never that what was derived was
+// The byte re-read proves GitHub stored what was derived, never that what was derived was
 // right. CoalFace's live exhibit: the doc-writer REPLACED the [0.11.0] heading instead of inserting above it, so
 // [0.12.0] swallowed v0.11.0's sections. The derive path now checks the entry is followed by the previous stable tag.
 const REPLACED = `## [0.12.0] - 2026-09-23
@@ -107,32 +107,32 @@ The sole-creator workflow.
 older.
 `;
 
-test('extractChangelogEntry (C-2): the released entry followed by the previous stable tag heading passes', () => {
+test('extractChangelogEntry: the released entry followed by the previous stable tag heading passes', () => {
   const e = extractChangelogEntry(CL, '3.20.0', { previousStable: '3.19.0' });
   assert.equal(e.version, '3.20.0');
 });
 
-test('extractChangelogEntry (C-2): a replaced heading (next stable heading is NOT the previous stable tag) throws -- RED before the check', () => {
+test('extractChangelogEntry: a replaced heading (next stable heading is NOT the previous stable tag) throws -- RED before the check', () => {
   assert.throws(() => extractChangelogEntry(REPLACED, '0.12.0', { previousStable: '0.11.0' }), (err) => err instanceof ChangelogShapeError && /\[0\.10\.0\].*v0\.11\.0|v0\.11\.0.*\[0\.10\.0\]/.test(err.message));
 });
 
-test('extractChangelogEntry (C-2): pre-release headings between the entry and the previous stable one are skipped, not compared', () => {
+test('extractChangelogEntry: pre-release headings between the entry and the previous stable one are skipped, not compared', () => {
   const text = '## [1.0.0] - 2026-09-25\n\nFirst stable.\n\n## [1.0.0-rc.1] - 2026-09-20\n\nrc.\n\n## [0.9.0] - 2026-09-01\n\nold.\n';
   assert.equal(extractChangelogEntry(text, '1.0.0', { previousStable: '0.9.0' }).version, '1.0.0');
 });
 
-test('extractChangelogEntry (C-2): a previous stable tag with no heading after the entry throws', () => {
+test('extractChangelogEntry: a previous stable tag with no heading after the entry throws', () => {
   const text = '## [1.1.0] - 2026-09-25\n\nOnly entry.\n';
   assert.throws(() => extractChangelogEntry(text, '1.1.0', { previousStable: '1.0.0' }), ChangelogShapeError);
 });
 
-test('extractChangelogEntry (C-2): no previous stable tag (a first stable release) skips the check', () => {
+test('extractChangelogEntry: no previous stable tag (a first stable release) skips the check', () => {
   assert.equal(extractChangelogEntry(REPLACED, '0.12.0').version, '0.12.0');
   assert.equal(extractChangelogEntry(REPLACED, '0.12.0', { previousStable: '' }).version, '0.12.0');
 });
 
-// UMB-182 default-Latest: a Release created with no --latest takes Latest (measured on CoalFace's rehearsal,
-// v0.0.2 over v0.11.0). A backfill for an OLD tag must pass make_latest false (UMB-189).
+// Default-Latest: a Release created with no --latest takes Latest (measured on CoalFace's rehearsal,
+// v0.0.2 over v0.11.0). A backfill for an OLD tag must pass make_latest false.
 test('makeLatestFlag: no current Latest, or a tag newer than or equal to it, is "true"; an older tag is "false" -- RED before the rule', () => {
   assert.equal(makeLatestFlag('1.0.0', ''), 'true');
   assert.equal(makeLatestFlag('1.2.0', 'v1.1.9'), 'true');
@@ -146,7 +146,7 @@ test('makeLatestFlag: a Latest tag that is not a bare vX.Y.Z throws a named erro
   assert.throws(() => makeLatestFlag('1.0.0', 'nightly'), ReleaseRefError);
 });
 
-// UMB-392 / BA-14 (the owner: fix it at the source of the river): the Release title is derived from the CHANGELOG summary line, so the
+// The Release title is derived from the CHANGELOG summary line, so the
 // length bound lives there. A SIGNAL with a band, never a hard cap: aim 60 characters, 45 to 75 passes clean, outside the band a named
 // warning. The numbers are the house's own (no formal standard sets one), declared in RELEASE-PATTERN.md.
 import { SUMMARY_AIM, SUMMARY_BAND, titleBandWarning, MIRROR_TITLE_CAP, mirroredTitle, mirroredTitleOverflow } from './release-shape.mjs';
@@ -191,9 +191,9 @@ test('buildReleaseBody: Lead, then the lead paragraph, then the sections, a blan
   assert.equal(buildReleaseBody('Short.', '### Fixed\n- x'), 'Short.\n\n### Fixed\n- x\n');
 });
 
-// UMB-417 (the CoalFace room's INSPECT, M-A): a first word with an INTERIOR capital is a product or identifier name, never an
+// A first word with an INTERIOR capital is a product or identifier name, never an
 // ordinary sentence opener, so it keeps its case. "CoalFace ..." used to become "coalFace ..." in the Release title.
-test('buildReleaseTitle: a CamelCase first word keeps its case (the product name), the cases the comment names are unchanged -- RED before UMB-417', () => {
+test('buildReleaseTitle: a CamelCase first word keeps its case (the product name), the cases the comment names are unchanged', () => {
   assert.equal(buildReleaseTitle('0.14.0', 'CoalFace now reads its config from both legacy paths'), 'v0.14.0 - CoalFace now reads its config from both legacy paths');
   assert.equal(buildReleaseTitle('0.14.0', "CoalFace's config walk names the file it read."), "v0.14.0 - CoalFace's config walk names the file it read");
   assert.equal(buildReleaseTitle('2.0.0', 'CoalBoard, CoalTipple and CoalHearth share one config walk'), 'v2.0.0 - CoalBoard, CoalTipple and CoalHearth share one config walk');
@@ -207,7 +207,7 @@ test('buildReleaseTitle: a CamelCase first word keeps its case (the product name
   assert.equal(buildReleaseTitle('1.0.0', 'A project config is now reported'), 'v1.0.0 - a project config is now reported');
 });
 
-// A-2 (pass 14): only a first word made of ONE capital followed by lower-case letters is an ordinary sentence opener and lower-cases;
+// Only a first word made of ONE capital followed by lower-case letters is an ordinary sentence opener and lower-cases;
 // every other opener is left as written ("V8 flags", "Node.js 22", "CoalFace", "SHA256SUMS.txt", "CI", "Python3").
 test('buildReleaseTitle: V8, Node.js and every other non-ordinary opener keeps its case; only One-capital-then-lowercase lowers -- RED before the pass 14 fix', () => {
   const t = (s) => buildReleaseTitle('1.0.0', s);
@@ -226,7 +226,7 @@ test('buildReleaseTitle: V8, Node.js and every other non-ordinary opener keeps i
   assert.equal(t('I moved the file'), 'v1.0.0 - i moved the file');
 });
 
-// UMB-433 (the owner on org discussion #23: "if it really overflows, re-compose it, never leave the text off"): the org announcement mirrors
+// The org announcement mirrors
 // "<Repo> <Release title>" as a discussion title, and GitHub's title ceiling is a hard 200 (it stored a 211-character title as 199, n = 1).
 // A title that fits posts whole; a real overflow is never cut by a machine and never posted bare, so the DRAFTER re-composes the summary
 // BEFORE the tag. One definition of the mirrored title and its ceiling, here, used by the announcer and by the pre-tag check.
@@ -238,9 +238,9 @@ test('mirroredTitle: "<Repo> <Release title>" when the title opens with its tag,
   assert.equal(mirroredTitle('CoalBoard', 'v2.7.0', '  v2.7.0 - padded  '), 'CoalBoard v2.7.0 - padded');
 });
 
-// UMB-456 (1) iv (CoalHearth t19 #2): a Release name that merely BEGINS with the tag's characters is not named by the tag. "v2.7.0" is a prefix of
+// A Release name that merely BEGINS with the tag's characters is not named by the tag. "v2.7.0" is a prefix of
 // "v2.7.01" and of "v2.7.0-rc1", and the old startsWith test dropped the real tag from the announcement title.
-test('mirroredTitle: the tag counts as the name\'s own prefix only at a boundary (end or whitespace) -- RED before UMB-456 (1) iv', () => {
+test('mirroredTitle: the tag counts as the name\'s own prefix only at a boundary (end or whitespace)', () => {
   assert.equal(mirroredTitle('R', 'v2.7.0', 'v2.7.01 - x'), 'R v2.7.0 - v2.7.01 - x');
   assert.equal(mirroredTitle('R', 'v2.7.0', 'v2.7.0-rc1 - x'), 'R v2.7.0 - v2.7.0-rc1 - x');
   assert.equal(mirroredTitle('R', 'v2.7.0', 'v2.7.0'), 'R v2.7.0');
@@ -248,7 +248,7 @@ test('mirroredTitle: the tag counts as the name\'s own prefix only at a boundary
   assert.equal(mirroredTitle('R', 'v2.7.0', 'v2.7.0\t- tabbed'), 'R v2.7.0\t- tabbed');
 });
 
-test('mirroredTitleOverflow: null at 200 characters and below, a named message at 201 and above; CoalBoard v2.7.0 (name 201) overflows -- RED before UMB-433', () => {
+test('mirroredTitleOverflow: null at 200 characters and below, a named message at 201 and above; CoalBoard v2.7.0 (name 201) overflows', () => {
   const nameOf = (total) => 'v1.0.0 - ' + 'a'.repeat(total - 'CoalBoard '.length - 'v1.0.0 - '.length);
   assert.equal(mirroredTitle('CoalBoard', 'v1.0.0', nameOf(200)).length, 200);
   assert.equal(mirroredTitleOverflow('CoalBoard', 'v1.0.0', nameOf(200)), null);
@@ -268,7 +268,7 @@ test('mirroredTitleOverflow counts UTF-16 units (the conservative count: an astr
   assert.ok(mirroredTitleOverflow('R', 'v1.0.0', name) !== null, '100 emoji are 200 units: held, never risked');
 });
 
-test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted -- RED before 2026-11-03a', () => {
+test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted', () => {
   // Built from code points so no escape travels through a tool: ESC (C0), a lone CR (C0), DEL, and CSI (C1).
   for (const cp of [0x1b, 0x0d, 0x7f, 0x9b]) {
     const bad = String.fromCharCode(cp);
@@ -282,11 +282,11 @@ test('extractChangelogEntry: a summary line carrying a control character is refu
   assert.equal(ok.summary, 'สรุป: a summary \u2014 fine.');
 });
 
-// UMB3-193 (2026-11-09): the multi-package form. A repository that ships more than one package on independent version lines tags each line
+// The multi-package form. A repository that ships more than one package on independent version lines tags each line
 // `<pkg>-vX.Y.Z` and heads each entry `## [<pkg> X.Y.Z] - YYYY-MM-DD`; the title carries the package. The single-package form is unchanged.
 const KOLWEN_SHAPED = '## [npm 0.0.2] - 2026-11-03\n\nThe npm package publishes its first client.\n\n### Added\n- n\n\n## [py 0.0.1] - 2026-11-02\n\nThe Python package publishes its first client.\n\n### Added\n- p\n\n## [npm 0.0.1] - 2026-11-01\n\nThe first npm shell.\n\n### Added\n- shell\n';
 
-test('parseReleaseTag: a bare vX.Y.Z tag has no package; <pkg>-vX.Y.Z names its package; a pre-release label rides on either; every other shape is null -- RED before UMB3-193', async () => {
+test('parseReleaseTag: a bare vX.Y.Z tag has no package; <pkg>-vX.Y.Z names its package; a pre-release label rides on either; every other shape is null', async () => {
   const { parseReleaseTag } = await import('./release-shape.mjs');
   assert.deepEqual(parseReleaseTag('v1.2.3'), { pkg: '', version: '1.2.3', pre: '' });
   assert.deepEqual(parseReleaseTag('v1.2.3-beta.1'), { pkg: '', version: '1.2.3', pre: '-beta.1' });
@@ -301,7 +301,7 @@ test('parseReleaseTag: a bare vX.Y.Z tag has no package; <pkg>-vX.Y.Z names its 
   }
 });
 
-test('extractChangelogEntry with a package: the entry is the FIRST heading of that package, other packages\' entries above it are skipped, and the label is "<pkg> X.Y.Z" -- RED before UMB3-193', () => {
+test('extractChangelogEntry with a package: the entry is the FIRST heading of that package, other packages\' entries above it are skipped, and the label is "<pkg> X.Y.Z"', () => {
   const py = extractChangelogEntry(KOLWEN_SHAPED, '0.0.1', { pkg: 'py' });
   assert.equal(py.version, '0.0.1');
   assert.equal(py.summary, 'The Python package publishes its first client.');
@@ -311,26 +311,26 @@ test('extractChangelogEntry with a package: the entry is the FIRST heading of th
   assert.match(npm.sectionsBody, /^### Added\n- n$/, 'the entry ends at the next heading of ANY package');
 });
 
-test('extractChangelogEntry with a package: no heading of that package is refused by name; the single-package read of a multi-package CHANGELOG is refused as before (the top label is not the version) -- RED before UMB3-193', () => {
+test('extractChangelogEntry with a package: no heading of that package is refused by name; the single-package read of a multi-package CHANGELOG is refused as before (the top label is not the version)', () => {
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '1.0.0', { pkg: 'rs' }), /CHANGELOG\.md has no \[rs X\.Y\.Z\] heading \("## \[rs X\.Y\.Z\] - YYYY-MM-DD"\)/);
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2', { pkg: 'py' }), /first \[py\] entry is \[py 0\.0\.1\] but the pushed tag is py-v0\.0\.2/);
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2'), /top entry is \[npm 0\.0\.2\] but the pushed tag is v0\.0\.2/);
   assert.throws(() => extractChangelogEntry('## [py Unreleased] - 2026-11-02\n\nx\n', '0.0.1', { pkg: 'py' }), /\[Unreleased\]/);
 });
 
-test('extractChangelogEntry with a package (C-2): the previous stable tag is matched against the next stable heading of the SAME package; another package\'s headings in between are skipped -- RED before UMB3-193', () => {
+test('extractChangelogEntry with a package: the previous stable tag is matched against the next stable heading of the SAME package; another package\'s headings in between are skipped', () => {
   assert.doesNotThrow(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2', { pkg: 'npm', previousStable: '0.0.1' }));
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2', { pkg: 'npm', previousStable: '0.0.0' }), /followed by \[npm 0\.0\.1\], but the previous stable tag is npm-v0\.0\.0/);
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.1', { pkg: 'py', previousStable: '0.0.0' }), /followed by no stable heading, but the previous stable tag is py-v0\.0\.0/);
 });
 
-test('buildReleaseTitle with a package: "<pkg> vX.Y.Z - <summary>"; without one the title is unchanged -- RED before UMB3-193', () => {
+test('buildReleaseTitle with a package: "<pkg> vX.Y.Z - <summary>"; without one the title is unchanged', () => {
   assert.equal(buildReleaseTitle('0.0.1', 'The Python package publishes its first client.', 'py'), 'py v0.0.1 - the Python package publishes its first client');
   assert.equal(buildReleaseTitle('0.0.1', 'A fix.'), 'v0.0.1 - a fix');
   assert.equal(buildReleaseTitle('0.0.1', 'A fix.', ''), 'v0.0.1 - a fix');
 });
 
-test('makeLatestFlag with a package: Latest moves only within the package line; a Latest on another line is left standing ("false"); a Latest that is no tag of the form still throws -- RED before UMB3-193', () => {
+test('makeLatestFlag with a package: Latest moves only within the package line; a Latest on another line is left standing ("false"); a Latest that is no tag of the form still throws', () => {
   assert.equal(makeLatestFlag('0.0.1', '', 'py'), 'true');
   assert.equal(makeLatestFlag('0.0.2', 'py-v0.0.1', 'py'), 'true');
   assert.equal(makeLatestFlag('0.0.1', 'py-v0.0.2', 'py'), 'false');
@@ -341,15 +341,15 @@ test('makeLatestFlag with a package: Latest moves only within the package line; 
   assert.throws(() => makeLatestFlag('1.0.0', 'py-v0.0.1'), /not a bare vX\.Y\.Z/, 'a single-package repo never guesses around a prefixed Latest');
 });
 
-test('mirroredTitle: a Release title that opens with its package and version ("py v0.0.1 - ...") is the name\'s own opening for the tag py-v0.0.1 -- RED before UMB3-193', () => {
+test('mirroredTitle: a Release title that opens with its package and version ("py v0.0.1 - ...") is the name\'s own opening for the tag py-v0.0.1', () => {
   assert.equal(mirroredTitle('Kolwen', 'py-v0.0.1', 'py v0.0.1 - the Python package publishes its first client'), 'Kolwen py v0.0.1 - the Python package publishes its first client');
   assert.equal(mirroredTitle('Kolwen', 'py-v0.0.1', 'odd name'), 'Kolwen py-v0.0.1 - odd name');
   assert.equal(mirroredTitle('Kolwen', 'py-v0.0.1', 'py v0.0.10 - x'), 'Kolwen py-v0.0.1 - py v0.0.10 - x', 'only at a boundary');
 });
 
-// UMB3-193 round 3 (2026-11-09): the back-fill of a tag cut BEFORE its CHANGELOG entry existed reads that version's entry from the default branch's CHANGELOG, which
+// The back-fill of a tag cut BEFORE its CHANGELOG entry existed reads that version's entry from the default branch's CHANGELOG, which
 // has newer entries above it, so the entry is found by its exact label, not as the first heading.
-test('hasEntryHeading: true only for the exact label of the version (and package), anywhere in the file -- RED before UMB3-193 round 3', async () => {
+test('hasEntryHeading: true only for the exact label of the version (and package), anywhere in the file', async () => {
   const { hasEntryHeading } = await import('./release-shape.mjs');
   assert.equal(hasEntryHeading('## [1.3.0] - 2026-10-02\n\nx\n\n## [1.2.0] - 2026-09-01\n\ny\n', '1.2.0'), true);
   assert.equal(hasEntryHeading('## [1.3.0] - 2026-10-02\n\nx\n', '1.2.0'), false);
@@ -360,7 +360,7 @@ test('hasEntryHeading: true only for the exact label of the version (and package
   assert.equal(hasEntryHeading('', '1.0.0'), false);
 });
 
-test('extractChangelogEntry exact: the entry of THAT version is read from below newer entries, for a bare tag and for a package; absent is a named refusal -- RED before UMB3-193 round 3', () => {
+test('extractChangelogEntry exact: the entry of THAT version is read from below newer entries, for a bare tag and for a package; absent is a named refusal', () => {
   const bare = '## [1.3.0] - 2026-10-02\n\nNewest.\n\n### Added\n- n\n\n## [1.2.0] - 2026-09-01\n\nThe one asked for.\n\n### Fixed\n- f\n\n## [1.1.0] - 2026-08-01\n\nOlder.\n';
   const e = extractChangelogEntry(bare, '1.2.0', { exact: true });
   assert.equal(e.summary, 'The one asked for.'); assert.equal(e.sectionsBody, '### Fixed\n- f');
@@ -371,4 +371,17 @@ test('extractChangelogEntry exact: the entry of THAT version is read from below 
   const two = '## [py 0.0.3] - 2026-11-05\n\nNewer py.\n\n## [npm 0.0.2] - 2026-11-03\n\nnpm.\n\n## [py 0.0.1] - 2026-11-02\n\nThe py one.\n';
   assert.equal(extractChangelogEntry(two, '0.0.1', { exact: true, pkg: 'py' }).summary, 'The py one.');
   assert.throws(() => extractChangelogEntry(two, '0.0.1', { pkg: 'py' }), /first \[py\] entry is \[py 0\.0\.3\] but the pushed tag is py-v0\.0\.1/);
+});
+
+// A heading inside a fenced example of a newer entry was read as a heading, so an exact lookup took the example as the
+// entry, and the example's own `##` line cut the newer entry short. A fence holds literal text: no heading inside one is read.
+test('a heading inside a fenced example is literal text: the exact lookup finds the real entry, hasEntryHeading ignores it, and the newer entry is read whole', async () => {
+  const { hasEntryHeading } = await import('./release-shape.mjs');
+  const fence = '`'.repeat(3);
+  const text = ['# Changelog', '', '## [1.3.0] - 2026-11-21', '', 'The newer entry, which shows an example.', '', '### Changed', '- A heading looks like this:', '', fence + 'markdown', '## [1.2.0] - 2026-01-01', '', 'Example summary.', '## [0.9.0] - 2026-01-01', fence, '- And the list goes on.', '', '## [1.2.0] - 2026-10-01', '', 'The real summary of 1.2.0.', '', '### Fixed', '- x', ''].join('\n');
+  assert.equal(extractChangelogEntry(text, '1.2.0', { exact: true }).summary, 'The real summary of 1.2.0.');
+  assert.equal(hasEntryHeading(text, '0.9.0'), false, 'a heading only inside a fence is no entry');
+  const top = extractChangelogEntry(text, '1.3.0', { previousStable: '1.2.0' });
+  assert.match(top.sectionsBody, /And the list goes on\./, 'the newer entry runs past its fenced example');
+  assert.ok(top.sectionsBody.includes(fence + 'markdown'), 'and keeps the example as written');
 });

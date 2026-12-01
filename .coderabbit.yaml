@@ -1,4 +1,4 @@
-# CodeRabbit configuration for the published-code repo kind (AR-46, owner-signed 2026-09-21).
+# CodeRabbit configuration for the published-code repo kind.
 #
 # It carries two things and only two:
 #   1. reviews.profile: assertive -- a MEASURED TRIAL against the organization's Chill profile, to be
@@ -7,7 +7,7 @@
 #   2. reviews.path_instructions that restate this org's written CONTRACTS. Each block names the
 #      document it restates. There is no tone_instructions key and no taste in any block: an
 #      instruction here may encode a contract, never a preference.
-#   3. knowledge_base: the Learnings posture (BB-82, owner 2026-10-08). Learnings stay repository-local and wait the
+#   3. knowledge_base: the Learnings posture. Learnings stay repository-local and wait the
 #      maximum approval delay, so the owner approves or rejects each one in the dashboard before it applies. The
 #      knowledge-base switch itself (data retention) is the organization's dashboard setting and the owner's click;
 #      this file never flips it, so opt_out is not set here (a private repository sets opt_out: true in its own file).
@@ -35,7 +35,7 @@ knowledge_base:
   code_guidelines:
     # Off, on the owner's law of 2026-10-08 (the header above): since 2026-10-05 CodeRabbit reads a SKILL.md at skills/<name>/
     # in the repository root as an Agent Skill code guideline, so the product under review becomes the reviewer's own rule
-    # (14 pull requests in the org list one, UMB3-066). filePatterns can only add patterns, never drop a default, so this
+    # (14 pull requests in the org list one). filePatterns can only add patterns, never drop a default, so this
     # switch is the only way to stop it (docs.coderabbit.ai/knowledge-base/code-guidelines, read 2026-10-21).
     enabled: false
 reviews:

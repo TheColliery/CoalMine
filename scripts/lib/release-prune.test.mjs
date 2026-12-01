@@ -31,8 +31,8 @@ test('selectAssetsToPrune: input order does not matter -- sorted by version, not
   assert.deepEqual(keptReleases, ['v3.0.0', 'v2.0.0']);
 });
 
-// CoalWash PR #18 thread 4167848017 (16j): a Release back-filled for an OLDER tag is published after the newer ones (RELEASE-PATTERN.md, "Back-filling a
-// missed Release"), so a publish-date order kept it and pruned the real newest. The order is the version's. RED before 16j.
+// CoalWash PR #18 thread 4167848017: a Release back-filled for an OLDER tag is published after the newer ones (RELEASE-PATTERN.md, "Back-filling a
+// missed Release"), so a publish-date order kept it and pruned the real newest. The order is the version's.
 test('selectAssetsToPrune: a back-filled older Release published last is still older -- the two highest versions are kept and its ZIPs are pruned', () => {
   const releases = [
     rel('v3.0.0', '2026-09-01T00:00:00Z'),

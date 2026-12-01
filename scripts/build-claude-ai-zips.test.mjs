@@ -1,4 +1,4 @@
-// build-claude-ai-zips.test.mjs -- 09g item 12 (c), CoalMine issue 42 M1-M3 (the room's record: CoalMine/scratchpad/r09a/issue42-inspect.md). Hermetic: the staging script is copied into a scratch
+// build-claude-ai-zips.test.mjs . Hermetic: the staging script is copied into a scratch
 // repository with stub libs, run as a child under a heap cap and a clock, and what it stages is read back. The workflow's zip step is held by its text, and by a real build twice where the
 // runner has `zip` (a visible skip where it does not: the zip FLAGS are cleared only on a runner).
 import { test } from 'node:test';
@@ -16,7 +16,7 @@ const EPOCH = 1700000000; // 2023-11-14T22:13:20Z
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'zips-test-'));
 test.after(() => fs.rmSync(SANDBOX, { recursive: true, force: true }));
 // Every child runs under named keys and a sandboxed HOME and temp: never the operator's own (a bare spawn inherits them whole) and never Node's
-// fallbacks to them when the keys are absent (os.homedir() reads the account's home, os.tmpdir() the system temp) (CoalFace t188, order 18c; the
+// fallbacks to them when the keys are absent (os.homedir() reads the account's home, os.tmpdir() the system temp) (the
 // front-door-links test's shape).
 const CHILD_HOME = path.join(SANDBOX, 'home');
 fs.mkdirSync(CHILD_HOME);
@@ -63,7 +63,7 @@ test('control: a plain skill stages SKILL.md and its references, exit 0', () => 
   assert.deepEqual(files, ['alpha/SKILL.md', 'alpha/references/a.md']);
 });
 
-test('M1: with SOURCE_DATE_EPOCH every staged file and folder carries that mtime, whenever it was built -- RED before 09g', async () => {
+test('M1: with SOURCE_DATE_EPOCH every staged file and folder carries that mtime, whenever it was built', async () => {
   const a = repo(['alpha', 'beta']);
   const r1 = stage(a, { SOURCE_DATE_EPOCH: String(EPOCH) });
   assert.equal(r1.status, 0, r1.stdout + r1.stderr);
@@ -90,7 +90,7 @@ test('M1: an epoch that is not whole seconds of 1980 or later is refused before 
   assert.ok(Math.floor(fs.statSync(path.join(root, 'dist-claude-ai', 'alpha', 'SKILL.md')).mtimeMs / 1000) > EPOCH, 'unset: the real time stays');
 });
 
-test('M3: a dotfile or a dot-folder is not staged at any depth -- RED before 09g', () => {
+test('M3: a dotfile or a dot-folder is not staged at any depth', () => {
   const root = repo(['alpha'], (dir) => {
     fs.writeFileSync(path.join(dir, '.hidden'), 'x');
     fs.writeFileSync(path.join(dir, 'references', '.DS_Store'), 'x');
@@ -104,7 +104,7 @@ test('M3: a dotfile or a dot-folder is not staged at any depth -- RED before 09g
   assert.ok(files.includes('alpha/references/a.md'), 'the plain file is still staged');
 });
 
-test('M2: a symlink (or junction) inside a skill is REFUSED, not followed: the skill fails, the others still stage, exit 1 -- RED before 09g', (t) => {
+test('M2: a symlink (or junction) inside a skill is REFUSED, not followed: the skill fails, the others still stage, exit 1', (t) => {
   const outside = path.join(SANDBOX, 'outside-secret.txt');
   fs.writeFileSync(outside, 'secret outside the tree\n');
   let made = true;
@@ -130,8 +130,8 @@ test('M2: a name with a control character is refused (probed: skipped visibly wh
   assert.match(r.stderr, /FAIL alpha: .*control character/);
 });
 
-// 29e (a), CoalLedger INSPECT r34 L1: the skills listing filtered on Dirent.isDirectory(), which is false for a junction, so a linked skill was dropped with exit 0 and no word.
-test('a junction or symlink directly under plugin/skills is REFUSED by name, exit 1, never skipped or followed -- RED before 29e (a)', (t) => {
+// The skills listing filtered on Dirent.isDirectory(), which is false for a junction, so a linked skill was dropped with exit 0 and no word.
+test('a junction or symlink directly under plugin/skills is REFUSED by name, exit 1, never skipped or followed', (t) => {
   const root = repo(['alpha']);
   try { fs.symlinkSync(path.join(root, 'plugin', 'skills', 'alpha'), path.join(root, 'plugin', 'skills', 'linked'), process.platform === 'win32' ? 'junction' : 'dir'); } catch { t.skip('this account cannot make a junction or symlink here'); return; }
   const r = stage(root);
@@ -142,7 +142,7 @@ test('a junction or symlink directly under plugin/skills is REFUSED by name, exi
   assert.ok(staged.includes('alpha/SKILL.md'), 'the real skill staged');
 });
 
-test('a dot folder directly under plugin/skills is not staged, as a dotfile is not at any depth -- RED before 29e (a)', () => {
+test('a dot folder directly under plugin/skills is not staged, as a dotfile is not at any depth', () => {
   const root = repo(['alpha']);
   fs.mkdirSync(path.join(root, 'plugin', 'skills', '.hidden'));
   fs.writeFileSync(path.join(root, 'plugin', 'skills', '.hidden', 'SKILL.md'), '---\nname: hidden\ndescription: "x"\n---\nbody\n');
@@ -163,7 +163,7 @@ const zipStep = () => {
   return lines.slice(at, end < 0 ? lines.length : end).join('\n');
 };
 
-test('M1/M3: the zip step zips a SORTED list with -X -D, under TZ=UTC, with the dotfile exclusion at every depth, and the staging step is handed the tag commit time -- RED before 09g', () => {
+test('M1/M3: the zip step zips a SORTED list with -X -D, under TZ=UTC, with the dotfile exclusion at every depth, and the staging step is handed the tag commit time', () => {
   const step = zipStep();
   assert.match(step, /TZ: UTC/);
   assert.match(step, /find "\$\{name\}" -type f \| LC_ALL=C sort \| zip -X -D -@ "\$\{name\}\.zip" -x '\*\/\.\*'/);
@@ -193,9 +193,9 @@ test('M1 on a runner: two builds of the same tree at different times give byte-i
   assert.deepEqual(entries, ['alpha/SKILL.md', 'alpha/references/a.md'], 'sorted by byte value, no folder entries, no dotfile');
 });
 
-// order 2026-11-03b, CoalLedger T-43: two of that room's fixes hold for every room and join the canon (its third, a main-module guard, guards an
+// Two of that room's fixes hold for every room and join the canon (its third, a main-module guard, guards an
 // import no room makes of this script, which exports nothing).
-test('an EMPTY plugin/skills is a failure, exit 1, never "Done: 0/0" with exit 0 -- RED before 2026-11-03b (CoalLedger T-43)', () => {
+test('an EMPTY plugin/skills is a failure, exit 1, never "Done: 0/0" with exit 0', () => {
   const root = repo([]);
   fs.mkdirSync(path.join(root, 'plugin', 'skills'), { recursive: true });
   const r = stage(root);
@@ -204,7 +204,7 @@ test('an EMPTY plugin/skills is a failure, exit 1, never "Done: 0/0" with exit 0
   assert.doesNotMatch(r.stdout, /Done: 0\/0/);
 });
 
-test('a block-scalar description with a blank line inside is replaced whole: no tail line is left in the staged frontmatter -- RED before 2026-11-03b (CoalLedger T-43)', () => {
+test('a block-scalar description with a blank line inside is replaced whole: no tail line is left in the staged frontmatter', () => {
   const root = repo(['alpha'], (dir) => fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: alpha\ndescription: >\n  first paragraph\n\n  orphaned tail\nlicense: Apache-2.0\n---\nbody\n'));
   const r = stage(root);
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -215,7 +215,7 @@ test('a block-scalar description with a blank line inside is replaced whole: no 
   assert.ok(front.includes('license: Apache-2.0') && front.includes('name: alpha'), 'the fields around it stay: ' + text);
 });
 
-// 2026-11-12a (CoalLedger's re-copy, its CW-054 row): the house entry guard. A script that is also a module runs only as the entry point, never on import, and the compare is on REAL paths:
+// The entry guard. A script that is also a module runs only as the entry point, never on import, and the compare is on REAL paths:
 // import.meta.url is the loader's realpath of the entry, process.argv[1] only path.resolve'd, so a lexical compare through a junction or a symlinked folder never matches and the guard fails OPEN
 // (the script silently does nothing). Both sides go through fs.realpathSync.native; where either cannot be resolved the PLAIN resolved paths are compared.
 const importProbe = (root) => {
@@ -224,7 +224,7 @@ const importProbe = (root) => {
   return probe;
 };
 
-test('importing the staging script runs nothing: no output of its own, no dist-claude-ai, the importer\'s exit code untouched -- RED before 2026-11-12a', () => {
+test('importing the staging script runs nothing: no output of its own, no dist-claude-ai, the importer\'s exit code untouched', () => {
   const root = repo(['alpha']);
   const r = spawnSync(process.execPath, ['--max-old-space-size=256', importProbe(root)], { cwd: root, encoding: 'utf8', timeout: 60000, env: childEnv() });
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -249,7 +249,7 @@ test('run through a junction or a symlinked folder the script is still the entry
 const NO_REALPATH = "import fs from 'node:fs';\nfs.realpathSync.native = () => { throw new Error('unresolvable'); };\n";
 // neither the real path nor the file identity can be read: only the plain compare is left, so this leg runs on a path that is its own real path (a symlinked temp folder, as on macOS, spells it two ways)
 const NO_REALPATH_NO_STAT = NO_REALPATH + "fs.statSync = () => { throw new Error('unreadable'); };\n";
-test('where neither the real path nor the file identity can be read the guard compares plain paths: a direct run still stages, an import still runs nothing -- RED before 2026-11-12a', () => {
+test('where neither the real path nor the file identity can be read the guard compares plain paths: a direct run still stages, an import still runs nothing', () => {
   const root = fs.realpathSync.native(repo(['alpha']));
   const pre = path.join(root, 'no-realpath.mjs');
   fs.writeFileSync(pre, NO_REALPATH_NO_STAT);
@@ -264,9 +264,9 @@ test('where neither the real path nor the file identity can be read the guard co
   assert.equal(fs.existsSync(path.join(other, 'dist-claude-ai')), false, 'an import never runs it, resolved or not');
 });
 
-// 2026-11-12b: the macOS red of 12a. A temp folder there is a symlink (/var -> /private/var): the loader hands import.meta.url the REAL path while process.argv[1] stays as typed, so where the real-path call
+// On macOS a temp folder there is a symlink (/var -> /private/var): the loader hands import.meta.url the REAL path while process.argv[1] stays as typed, so where the real-path call
 // fails, a compare of plain paths never matched and a direct run staged nothing. The fallback compares file IDENTITY (dev + ino through stat, which follows links) before it falls to plain paths.
-test('where the real path cannot be resolved a run through a symlinked or junctioned folder still stages: the fallback compares file identity, not spelling -- RED on macOS before 2026-11-12b', (t) => {
+test('where the real path cannot be resolved a run through a symlinked or junctioned folder still stages: the fallback compares file identity, not spelling', (t) => {
   const root = repo(['alpha']);
   const via = path.join(SANDBOX, 'via' + n++);
   fs.mkdirSync(via);
@@ -282,10 +282,10 @@ test('where the real path cannot be resolved a run through a symlinked or juncti
   assert.equal(fs.existsSync(path.join(other, 'dist-claude-ai')), false, 'an import never runs it on the identity compare either');
 });
 
-// 2026-11-12c (the umbrella auditor's F1 on 571ae22): a volume that gives no file id answers stat with dev 0 and ino 0, and the identity compare then calls ANY two files one, so an import ran the build. A
+// A volume that gives no file id answers stat with dev 0 and ino 0, and the identity compare then calls ANY two files one, so an import ran the build. A
 // zero ino is no identity at all: the guard falls on to the plain paths, so a direct run still stages and an import still runs nothing.
 const NO_REALPATH_ZERO_STAT = NO_REALPATH + "fs.statSync = () => ({ dev: 0n, ino: 0n });\n";
-test('where stat gives no file id (dev 0, ino 0) the identity compare is no answer: an import runs nothing and a direct run still stages -- RED before 2026-11-12c (auditor F1)', () => {
+test('where stat gives no file id (dev 0, ino 0) the identity compare is no answer: an import runs nothing and a direct run still stages', () => {
   const root = fs.realpathSync.native(repo(['alpha']));
   const pre = path.join(root, 'no-realpath.mjs');
   fs.writeFileSync(pre, NO_REALPATH_ZERO_STAT);
@@ -298,7 +298,7 @@ test('where stat gives no file id (dev 0, ino 0) the identity compare is no answ
   assert.ok(fs.existsSync(path.join(root, 'dist-claude-ai', 'alpha', 'SKILL.md')), 'the entry still ran on the plain paths');
 });
 
-test('imported from `node -e` (no argv[1] at all) the guard answers "not the entry" without throwing: nothing runs, exit 0 -- 2026-11-12a mutant Z6', () => {
+test('imported from `node -e` (no argv[1] at all) the guard answers "not the entry" without throwing: nothing runs, exit 0', () => {
   const root = repo(['alpha']);
   const code = `await import(${JSON.stringify(pathToFileURL(path.join(root, 'scripts', 'build-claude-ai-zips.mjs')).href)}); console.log('imported');`;
   const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { cwd: root, encoding: 'utf8', timeout: 60000, env: childEnv() });

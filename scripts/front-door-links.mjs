@@ -1,14 +1,18 @@
 #!/usr/bin/env node
-// front-door-links: every outward http(s) link of the named markdown files answers, at the page it names (UMB3-035 row C9, order 16i).
+// front-door-links: every outward http(s) link of the named markdown files answers, at the page it names.
 // The engine and its reasons: scripts/lib/front-door-links.mjs. Run by .github/workflows/front-door-links.yml on every change to a front door and
 // on a weekly clock, and by hand before a README ships a new link.
 //
 // Usage:   node scripts/front-door-links.mjs [--skip-host=<host>]... <file.md> [<file.md> ...]
 // Example: node scripts/front-door-links.mjs README.md SECURITY.md
-// Exit:    0 every link answers · 1 a finding, or a file that cannot be read · 64 usage error
-// Env:     FRONT_DOOR_LINKS_TIMEOUT_MS (per request, default 10000) · FRONT_DOOR_LINKS_RETRY_MS (the pause before the one retry, default 2000)
+// Exit:    0 every link answers, or only images warn · 1 a finding, or a file that cannot be read · 64 usage error
+// Env:     FRONT_DOOR_LINKS_TIMEOUT_MS (per request, default 10000) · FRONT_DOOR_LINKS_RETRY_MS (the pause before the one retry, default 2000); each a whole number of milliseconds from 1 to 2147483647, anything else is exit 64
 //          GITHUB_TOKEN (read by name, optional): a github.com repository, account or file (blob) link that still answers 5xx after the retry is asked once of the REST API with it
-// Output:  one `FAIL <file>:<line>: <url>: <why>` line per finding, then the summary line. Report a problem: the repository's issues.
+// Output:  one `FAIL <file>:<line>: <url>: <why>` line per finding, one `WARN ...` line per image whose host timed out, answered a 5xx or a 429 (a warning
+//          never fails the run: an image says nothing about the repository), then the summary line. Under GitHub Actions
+//          (GITHUB_ACTIONS=true) each WARN line is also printed as a `::warning file=<file>,line=<line>::` workflow command, so a warning shows on the
+//          run page and the pull request of a green run; before the warnings it prints ONE `::notice title=front-door-links-count::N finding(s),
+//          M warning(s)` with both numbers always, the count the weekly watcher reads. Report a problem: the repository's issues.
 // Node builtins only at the top level (node/runtime.md section 1): the engine is imported inside the try, so a missing engine is a FAIL line, never a stack.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const USAGE = 'usage: node scripts/front-door-links.mjs [--skip-host=<host>]... <file.md> [<file.md> ...] | -h\n'
   + '  fetches every http(s) link of the files (fenced and inline code excluded) and fails on one that does not answer at the page it names\n'
   + '  example: node scripts/front-door-links.mjs README.md SECURITY.md\n'
-  + '  exit 0 every link answers · 1 a finding or an unreadable file · 64 usage error';
+  + '  exit 0 every link answers, or only images warn · 1 a finding or an unreadable file · 64 usage error';
 
 const env = (k, d) => (Number(process.env[k]) > 0 ? Number(process.env[k]) : d);
 
@@ -55,10 +59,21 @@ function readBounded(f) {
 // A file name, a link or a server's redirect target can carry a control character (C0, DEL, C1, a line or paragraph separator). Each is written as
 // its code point, so no FAIL line can be forged, split or erased on the terminal or in a log that parses these lines (CWE-117).
 const BACKSLASH = String.fromCharCode(92);
+// The runner's older command parser reads `##[` ANYWHERE in a line (actions/runner, ActionCommand.cs TryParse), so a URL
+// holding it would turn a WARN or FAIL line into a legacy runner command; the second `#` is written as its code point, which leaves no `##[` behind.
+const LEGACY_MARK = '##[';
 const printable = (s) => Array.from(String(s), (ch) => {
   const c = ch.codePointAt(0);
   return c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029 ? `${BACKSLASH}u{${c.toString(16)}}` : ch;
-}).join('');
+}).join('').split(LEGACY_MARK).join(`#${BACKSLASH}u{23}[`);
+// A GitHub Actions workflow command carries its values escaped the way the runner's own toolkit escapes them (@actions/core command.ts): data
+// `%` CR LF, a property also `:` and `,`. So a file name or a URL can neither end the annotation early nor change its file or line.
+const escData = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+const escProp = (s) => escData(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
+// An annotation's file and data pass printable FIRST, so a control character is a
+// visible code point before the toolkit's escaping guards `%` (and, in a property, `:` and `,`). Exported so a unit test can hold the order.
+export const annotationFile = (f) => escProp(printable(f));
+export const annotationData = (s) => escData(printable(s));
 
 async function main(argv) {
   if (argv.includes('-h') || argv.includes('--help')) { console.log(USAGE); return 0; }
@@ -70,24 +85,66 @@ async function main(argv) {
     else files.push(a);
   }
   if (!files.length) { console.error(`front-door-links: no file given\n${USAGE}`); return 64; }
+  // AbortSignal.timeout takes an unsigned 32-bit integer, and the timer under it reads anything above 2147483647 as 1 ms (Node warns "TimeoutOverflowWarning", measured on 26.13.1): a fractional or larger value would fail every request as "no answer", so a bad setting is named here, before any link is fetched
+  for (const k of ['FRONT_DOOR_LINKS_TIMEOUT_MS', 'FRONT_DOOR_LINKS_RETRY_MS']) {
+    const v = process.env[k];
+    if (v !== undefined && v !== '' && !(/^[0-9]+$/.test(v) && Number(v) >= 1 && Number(v) <= 2147483647)) { console.error(`front-door-links: ${k} must be a whole number of milliseconds from 1 to 2147483647 (got ${JSON.stringify(v)})`); return 64; }
+  }
   let fails = 0;
   const texts = [];
   for (const f of files) {
     try { texts.push({ name: f, text: readBounded(f) }); } catch (e) { console.log(`FAIL ${printable(f)}: cannot be read (${printable(e.code || e.message)})`); fails++; }
   }
   let summary = '';
+  let warned = 0;
   try {
     const lib = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'front-door-links.mjs')).href);
     const r = await lib.checkFiles(texts, { timeoutMs: env('FRONT_DOOR_LINKS_TIMEOUT_MS', lib.DEFAULT_TIMEOUT_MS), retryMs: env('FRONT_DOOR_LINKS_RETRY_MS', lib.DEFAULT_RETRY_MS), skipHosts, token: process.env.GITHUB_TOKEN || '' });
+    // The count as ONE notice of its own, before any warning, both numbers always: the weekly watcher reads it from the run's annotations (a
+    // warning past the runner's ten per step never becomes an annotation; notices have their own ten)
+    if (process.env.GITHUB_ACTIONS === 'true') console.log(`::notice title=front-door-links-count::${fails + r.findings.length} finding(s), ${r.warnings.length} warning(s)`);
     for (const x of r.findings) console.log(`FAIL ${printable(x.file)}:${x.line}: ${printable(x.url)}: ${printable(x.message)}`);
     fails += r.findings.length;
+    const why = ' (an image: its host\'s answer says nothing about this repository, so it does not fail the run)';
+    for (const x of r.warnings) {
+      console.log(`WARN ${printable(x.file)}:${x.line}: ${printable(x.url)}: ${printable(x.message)}${why}`);
+      // The annotation passes the same printable rule as the plain lines first, then the toolkit's escaping
+      if (process.env.GITHUB_ACTIONS === 'true') console.log(`::warning file=${annotationFile(x.file)},line=${x.line},title=front-door-links::${annotationData(`${x.url}: ${x.message}${why}`)}`);
+    }
+    warned = r.warnings.length;
     summary = `${r.links} link(s) in ${texts.length} file(s), ${r.fetched} fetched${r.skipped.length ? `, ${r.skipped.length} skipped by host` : ''}`;
   } catch (e) {
     console.log(`FAIL front-door-links: the engine could not run (${printable(e && e.message ? e.message : e)})`);
     fails++;
   }
-  console.log(`${fails} finding(s)${summary ? `; ${summary}` : ''}`);
+  console.log(`${fails} finding(s)${warned ? `, ${warned} warning(s)` : ''}${summary ? `; ${summary}` : ''}`);
   return fails ? 1 : 0;
 }
 
-process.exitCode = await main(process.argv.slice(2));
+// Run only as the entry point, so a test can import the helpers above without running the check. The shape six scripts here already carry
+// (e0eba02; copied from templates/overlay-coal-skill/scripts/lib/machine-reading.mjs, isMainModule): Node realpaths the module, argv[1] keeps the caller's
+// spelling (a link's), so both sides go through one resolver; where a real path cannot be resolved, file identity (stat follows a link, so a symlinked
+// folder still matches; a zero inode is no identity); last, the plain resolved paths. A path that names no file matches nothing, so an import never runs
+// the check (an earlier `catch { return true; }` ran it on import, a shape since retired). Node's import.meta.main was weighed and not taken: it exists
+// only from 22.18.0 and 24.2.0 (Stability 1.0).
+// dev:ino of what a path names, or null where the volume gives none (stat fails, or answers ino 0: a zero id would make any two files one)
+function fileIdentity(p) {
+  try {
+    const s = fs.statSync(p, { bigint: true });
+    return s.ino === 0n ? null : `${s.dev}:${s.ino}`;
+  } catch {
+    return null;
+  }
+}
+function isMainModule(url) {
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(url);
+  try {
+    return fs.realpathSync.native(self) === fs.realpathSync.native(process.argv[1]);
+  } catch {
+    const a = fileIdentity(self);
+    const b = fileIdentity(process.argv[1]);
+    return a !== null && b !== null ? a === b : path.resolve(self) === path.resolve(process.argv[1]);
+  }
+}
+if (isMainModule(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

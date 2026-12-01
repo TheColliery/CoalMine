@@ -1,10 +1,12 @@
 name: front-door-links
 
-# UMB3-035 row C9 (order 16i): every outward link of a FRONT DOOR (the files a visitor reads before anything else) answers at the page it names.
+# Row C9: every outward link of a FRONT DOOR (the files a visitor reads before anything else) answers at the page it names.
 # link-check.yml checks the links INSIDE the repository; this one reads the links that LEAVE it, on every change to a front door and on a weekly
 # clock, because a docs page rots while the README stands still (six READMEs said "publishing soon" about pages that were live). The engine,
 # scripts/front-door-links.mjs, fails loud on a 404, a page that no longer answers, a redirect that drops the page a deep link names, and a
-# "publishing soon" note beside a page that is live. It is copied from the canon (TheColliery/.github, templates/published-code) by blob.
+# "publishing soon" note beside a page that is live. An image whose host times out, answers a server error or rate limits is a WARN line and a
+# ::warning annotation that does not fail the run; before any warning it prints one ::notice titled front-door-links-count with both counts,
+# which the org's weekly watcher reads. It is copied from the canon (TheColliery/.github, templates/published-code) by blob.
 on:
   push:
     branches: [main]
@@ -46,8 +48,8 @@ concurrency:
 
 jobs:
   # The job id is the status-check context GitHub reports. `check` is link-check.yml's job and a required check in the rooms' rulesets, so this
-  # job carries its own name: a required match must never be met by the wrong job (CoalHearth's INSPECT, order 17a). The name: equals the id, so the
-  # context stays the same and zizmor's anonymous-definition is answered (CoalFace's courier, order 18a).
+  # job carries its own name: a required match must never be met by the wrong job. The name: equals the id, so the
+  # context stays the same and zizmor's anonymous-definition is answered.
   front-door-links:
     name: front-door-links
     runs-on: ubuntu-latest

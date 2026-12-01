@@ -2,7 +2,7 @@ name: claude-ai-zips
 
 # claude.ai installs skills as a ZIP only. Its skills page (read 2026-10-02) states a 1,024-char
 # description limit, and this build trims to 200 as a CONSERVATIVE cap until one real upload at the
-# longer length is on record (UMB-333; build-claude-ai-zips.mjs says the same); our own
+# longer length is on record (build-claude-ai-zips.mjs says the same); our own
 # cross-platform cap is 1024 (desc-cap.mjs). For one tag: stage every
 # skill with its description deterministically trimmed to that conservative cap
 # (scripts/build-claude-ai-zips.mjs — a DERIVED artifact, source skills/*/SKILL.md is
@@ -10,7 +10,7 @@ name: claude-ai-zips
 # as assets. The user downloads a ZIP from the Release and uploads it to claude.ai
 # directly. Canonical exemplar: CoalMine (board #40 / C2-v2 design).
 #
-# TWO WAYS IN, ONE WRITER (UMB-182 posting path; RELEASE-PATTERN.md, "The posting path for a tag that already exists"):
+# TWO WAYS IN, ONE WRITER (RELEASE-PATTERN.md, "The posting path for a tag that already exists"):
 #   1. A stable tag push. The run is the tag's own: its CHANGELOG, its commit, its packaging scripts.
 #   2. A workflow_dispatch run FROM THE DEFAULT BRANCH with a `tag` input naming a tag that already exists. A
 #      dispatch run uses the workflow file as it stands on the branch it is run from, so this is the path for a
@@ -22,7 +22,7 @@ name: claude-ai-zips
 #      Release. A newer pre-release tag re-points that ONE Release (draft, empty its assets, move its tag) instead of staying tag-only.
 # A person never POSTs a Release by hand: a Release that is missing for an existing tag is posted by this machine.
 #
-# PUBLISH ORDER (common/git-workflow.md "Tags and Releases"; CWK-119; GitHub's immutable-releases rule): the Release is
+# PUBLISH ORDER (common/git-workflow.md "Tags and Releases"; GitHub's immutable-releases rule): the Release is
 # created as a DRAFT, every asset including SHA256SUMS.txt is attached, and only then is it published.
 on:
   push:
@@ -47,8 +47,8 @@ on:
 permissions:
   contents: read
 
-# cancel-in-progress: FALSE, deliberately (AGENTS.md's UMB-052 CANON CORRECTIONS exhibit is
-# THIS workflow's own class, cited not restated: CoalMine's prior v3.17.1 asset race, two
+# cancel-in-progress: FALSE, deliberately (the failure class is this workflow's own:
+# CoalMine's prior v3.17.1 asset race, two
 # overlapping claude-ai-zips runs uploading to the same tag). Serialising is the fix;
 # CANCELLING is not, because a run killed mid-upload can leave the Release carrying a
 # partial or missing ZIP with nothing to signal it -- a broken install path for a user,
@@ -85,7 +85,7 @@ jobs:
           repoint=''
           ver_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
           pkg_tag_re='^[a-z][a-z0-9]*-v'
-          # UMB3-193: a multi-package repository tags each package line `<pkg>-vX.Y.Z` (RELEASE-PATTERN.md, "The multi-package form"). `pkg` is the
+          # A multi-package repository tags each package line `<pkg>-vX.Y.Z` (RELEASE-PATTERN.md, "The multi-package form"). `pkg` is the
           # package ('' for a bare tag) and `ver` the vX.Y.Z part: stable against pre-release is read off `ver`, never off the whole tag.
           pkg=''
           if [[ "${EVENT}" == "push" ]]; then
@@ -128,8 +128,8 @@ jobs:
               others=0; stable=0; old=''; oldv=''
               while IFS= read -r rel; do
                 [[ -z "${rel}" || "${rel}" == "${tag}" ]] && continue
-                # UMB3-193: the launch form is judged per package line; a Release of another line is neither a stable close nor a re-point candidate. A bare tag skips every
-                # package-prefixed Release the same way (2026-11-12a, CoalLedger t330 #4): counted, it refused a first bare launch or re-pointed the wrong Release.
+                # The launch form is judged per package line; a Release of another line is neither a stable close nor a re-point candidate. A bare tag skips every
+                # package-prefixed Release the same way: counted, it refused a first bare launch or re-pointed the wrong Release.
                 relv="${rel}"
                 if [[ -n "${pkg}" ]]; then [[ "${rel}" == "${pkg}-v"* ]] || continue; relv="${rel#"${pkg}-"}"
                 elif [[ "${rel}" =~ ${pkg_tag_re} ]]; then continue; fi
@@ -154,7 +154,7 @@ jobs:
               echo "::error::launch_form is for a pre-release tag; ${tag} is stable"; exit 1
             fi
           fi
-          # UMB3-193 round 4: a Release is posted only for an ANNOTATED tag, on a push and on a dispatch alike. A lightweight tag is a bare pointer to a commit (no tagger,
+          # A Release is posted only for an ANNOTATED tag, on a push and on a dispatch alike. A lightweight tag is a bare pointer to a commit (no tagger,
           # no message, no signature of its own), and a registry that publishes only from a signed annotated tag could be outrun by a Release for one. The kind is
           # read from the API by the tag's EXACT ref name (a longer tag that only starts with the name is not it), and only for a name in the vX.Y.Z form, so the name is
           # safe in the URL; a pushed tag outside the form is left to the derive step, which refuses it by name. A kind that cannot be read stops the run.
@@ -212,14 +212,14 @@ jobs:
           node-version: 24
           package-manager-cache: false # a restored cache is a poisoning path into a job that can write contents (zizmor cache-poisoning)
 
-      # UMB-162 (a), "WRITE ONCE, DERIVE EVERYTHING" (owner-proposed, main-confirmed
-      # 2026-09-21): the CHANGELOG entry -- heading + a required one-line summary -- is the
+      # "WRITE ONCE, DERIVE EVERYTHING": the CHANGELOG
+      # entry -- heading + a required one-line summary -- is the
       # ONE thing a person writes. The Release title and body are DERIVED from it here, never
       # composed by hand at press time; see RELEASE-PATTERN.md's own section for the full
       # rule. scripts/release-notes.mjs fails loud (non-zero exit) on a missing/mismatched/
       # summary-less entry -- a malformed CHANGELOG must stop the release, never fall back to
-      # a bare-titled one (UMB-162's own root cause).
-      # UMB-182: the previous stable tag feeds the CHANGELOG heading-continuity check (courier C-2);
+      # a bare-titled one (the root cause of bare-titled Releases).
+      # The previous stable tag feeds the CHANGELOG heading-continuity check;
       # the current Latest decides make_latest, so a Release for an older tag never takes Latest.
       # A 404 on releases/latest means the repo has no Latest yet; any other failure stops the run,
       # never a guess that could move Latest. The launch form has no previous stable tag.
@@ -237,7 +237,7 @@ jobs:
           if [[ "${POST_LAUNCH}" != "true" ]]; then
             # The previous stable tag is the nearest tag reachable from this tag's parent that matches the STRICT stable grammar of its line
             # (`<pkg>-vX.Y.Z` in a multi-package repository, else bare `vX.Y.Z`; nothing after the patch), whatever other tags sit between: a pre-release,
-            # a `.dev1`, a lightweight test tag (UMB3-193 round 2). One topological walk, the tags of each commit, first match wins; no tag is ever retagged for it.
+            # a `.dev1`, a lightweight test tag. One topological walk, the tags of each commit, first match wins; no tag is ever retagged for it.
             stable_re="^${POST_PKG:+${POST_PKG}-}v[0-9]+\.[0-9]+\.[0-9]+$"
             while IFS= read -r decorations; do
               [[ -z "${decorations}" ]] && continue # a commit with no tag prints an empty line
@@ -258,7 +258,7 @@ jobs:
           echo "LATEST_TAG=${latest}" >> "$GITHUB_ENV"
           echo "previous stable tag: ${prev:-none} · current Latest: ${latest:-none}"
 
-      # UMB3-193 round 3: the tag's own CHANGELOG is read first. A tag cut BEFORE its entry existed has no heading for its version, and on a DISPATCH only the script
+      # The tag's own CHANGELOG is read first. A tag cut BEFORE its entry existed has no heading for its version, and on a DISPATCH only the script
       # then reads that version's entry from the default branch's CHANGELOG (`canon` is the dispatch's own commit) and says so in the log; a push has no fallback.
       # Assets and the tree are the tag's own either way.
       - name: Derive the canon Release title + body from CHANGELOG.md
@@ -306,10 +306,10 @@ jobs:
       - name: Stage trimmed-description skill directories
         if: steps.pkg.outputs.package == 'true'
         working-directory: tag-src
-        # SOURCE_DATE_EPOCH = the tag commit's time: the staged files carry it as their mtime, so the ZIPs are reproducible (09g, M1)
+        # SOURCE_DATE_EPOCH = the tag commit's time: the staged files carry it as their mtime, so the ZIPs are reproducible
         run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node scripts/build-claude-ai-zips.mjs
 
-      # Reproducible (09g, M1): TZ=UTC because zip stores a local DOS time; the file list is SORTED by byte value; -X drops the extra
+      # Reproducible: TZ=UTC because zip stores a local DOS time; the file list is SORTED by byte value; -X drops the extra
       # attributes and -D the folder entries; the dotfile exclusion '*/.*' reaches every depth. Rerun on a runner with the same zip, the bytes match.
       - name: Zip each staged skill directory
         if: steps.pkg.outputs.package == 'true'
@@ -360,14 +360,14 @@ jobs:
           sha256sum -- *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      # BB-112 (a), CoalLedger issue 25: the launch-form Release is the repository's ONE pre-release Release, and a newer
+      # The launch-form Release is the repository's ONE pre-release Release, and a newer
       # pre-release tag takes it over, so a repository whose only Release is the launch form can carry the newer tag's
       # ZIPs. The gate found the old tag and proved the new one ahead of it. Order: back to a DRAFT, its assets deleted
       # (the new tag's ZIPs and SHA256SUMS.txt are attached as on a first run, and an old checksum file would make the
       # upload decision refuse), THEN the tag moved. Each call is safe to repeat, so a run that died part-way converges
       # when it is run again. It sits after every build and check above, so a failed build leaves the old Release as it
       # was, and it never publishes: the publish step stays last. This edits a PUBLISHED Release, a path that Immutable Releases
-      # closes once the owner switches it on (AR-71 (a1), unsigned today): the launch form is re-decided before that switch.
+      # closes once the owner switches it on (not switched on today): the launch form is re-decided before that switch.
       - name: Re-point the launch-form Release to this tag (draft it, empty its assets, move its tag), while no stable Release exists
         if: steps.gate.outputs.post == 'true' && steps.gate.outputs.repoint != ''
         working-directory: tag-src
@@ -385,7 +385,7 @@ jobs:
           gh release edit "${OLD_TAG}" --tag "${RELEASE_TAG}" --verify-tag || { echo "::error::could not move the launch-form Release from ${OLD_TAG} to ${RELEASE_TAG}"; exit 1; }
           echo "the launch-form Release now carries ${RELEASE_TAG} (a draft until the publish step)"
 
-      # This workflow is now the SOLE Release creator (UMB-162 (a)) -- a head no longer POSTs
+      # This workflow is now the SOLE Release creator -- a head no longer POSTs
       # a Release by hand, so the race this step used to guard against (a separate REST call
       # racing this trigger) is retired by construction. The one race that remains is a
       # re-run of THIS SAME workflow for a tag it already created a Release for
@@ -426,9 +426,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release view "${RELEASE_TAG}" --json name,body | node ../canon/scripts/verify-release-shape.mjs
 
-      # UMB-163's named divergence, closed here: `--clobber` used to run unconditionally on
+      # A named divergence, closed here: `--clobber` used to run unconditionally on
       # every invocation of this workflow, silently overwriting whatever a prior run had
-      # already published. 14h (CoalFace #1 = CoalLedger #4, Major): the check used to end in `|| true`, which turned an API or
+      # already published. The check used to end in `|| true`, which turned an API or
       # network failure into "no prior sums", and the decision then said upload-clobber over published assets, the safe direction
       # reversed. The Release's assets are LISTED first: a failed listing fails the step, a Release without SHA256SUMS.txt is a first
       # run, and a listed SHA256SUMS.txt that cannot be downloaded fails the step too.
@@ -447,8 +447,8 @@ jobs:
             echo "no SHA256SUMS.txt on the Release of ${RELEASE_TAG}: a first run for this tag"
           fi
 
-      # UMB-182 M1, measured: zip stores mtimes, so a re-run of a tag whose assets are already
-      # published ended RED here. Since 09g the staged files carry the tag commit's time and the list is
+      # Measured: zip stores mtimes, so a re-run of a tag whose assets are already
+      # published ended RED here. Now the staged files carry the tag commit's time and the list is
       # sorted, so the same zip program rebuilds the same bytes and the decision is `skip`; a different
       # zip program can still differ, and that red stays the safe outcome (nothing is overwritten; a fully
       # published tag has nothing left to do). A run that died before SHA256SUMS.txt was uploaded
@@ -481,7 +481,7 @@ jobs:
           state=$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)
           [[ "${state}" == "false" ]] || { echo "::error::${RELEASE_TAG} is still a draft after the publish step" >&2; exit 1; }
 
-      # UMB-163 step 2 (design), step 3 signed 2026-09-21 ("ใช่ เก็บ 2 ล็อกเลย", N=2): keeps
+      # Keeps
       # the ZIP assets of the newest stable Release plus ONE previous, prunes the ZIPs (never
       # the Release record, never the tag) off everything older. OFF by default -- a room's
       # head opts in per repo via the `PRUNE_OLD_RELEASE_ZIPS` Actions variable (Settings ->

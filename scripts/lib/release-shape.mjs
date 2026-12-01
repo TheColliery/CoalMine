@@ -1,4 +1,4 @@
-// UMB-162 (a) — "WRITE ONCE, DERIVE EVERYTHING" (owner-proposed, main-confirmed 2026-09-21).
+// "WRITE ONCE, DERIVE EVERYTHING".
 // Parses a CHANGELOG.md's version entry (the top one; with a package, that package's first; with `exact`, the heading of one named version) into the pieces a GitHub Release's title and body
 // are DERIVED from, per RELEASE-PATTERN.md "The title" / "The body": the entry's own ONE-LINE
 // SUMMARY -- the line immediately below the version heading, before any Keep-a-Changelog
@@ -6,7 +6,7 @@
 // Lead; the Keep-a-Changelog subsections become the body's Part 2, verbatim. This is the ONE
 // place that text is composed; the tag-push workflow is the only Release creator from here on
 // (a head no longer POSTs a Release by hand -- the race that produced bare-titled Releases,
-// UMB-162's own root cause, disappears by construction, not by discipline).
+// the root cause of bare-titled Releases, disappears by construction, not by discipline).
 //
 // Pure text in, structured data out -- no network, no filesystem, no side effects, so the
 // derivation rules are unit-testable without touching the GitHub API (node/runtime.md's own
@@ -22,7 +22,7 @@ export class ReleaseRefError extends Error {}
 
 const BARE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 
-// UMB3-193 (2026-11-09): the multi-package form (RELEASE-PATTERN.md, "The multi-package form"). A repository that ships more than one package on
+// The multi-package form (RELEASE-PATTERN.md, "The multi-package form"). A repository that ships more than one package on
 // independent version lines tags each line `<pkg>-vX.Y.Z` and heads each entry `## [<pkg> X.Y.Z] - YYYY-MM-DD`. The package name is lower-case letters
 // and digits opening with a letter: a hyphen inside it would read as the pre-release marker (the gate's `*-*`, the previous-stable walk's strict grammar), a capital,
 // a dot or an underscore would let one package be spelled two ways between its tag and its heading. A single-package repository's tags are bare, pkg ''.
@@ -36,11 +36,11 @@ export function parseReleaseTag(tag) {
 export const tagOf = (pkg, version) => `${pkg ? pkg + '-' : ''}v${version}`;
 const labelOf = (pkg, version) => (pkg ? `${pkg} ${version}` : version);
 
-// UMB-182 default-Latest. GitHub marks a new Release "Latest" unless the create call says otherwise
+// Default-Latest. GitHub marks a new Release "Latest" unless the create call says otherwise
 // (measured on CoalFace's rehearsal: a throw-away v0.0.2 took Latest from v0.11.0). A Release for a
-// version OLDER than the current Latest -- a patch on an older line, or a back-fill (UMB-189) -- must be created with
+// version OLDER than the current Latest -- a patch on an older line, or a back-fill -- must be created with
 // make_latest "false". Returns the string the workflow hands to `gh release create/edit --latest=`.
-// `latestTag` is '' when the repo has no Latest yet. With a package (UMB3-193), Latest moves only within the package line: a Latest on another
+// `latestTag` is '' when the repo has no Latest yet. With a package, Latest moves only within the package line: a Latest on another
 // line (another package's, or a bare tag) is left standing with "false", never compared, so a back-fill on one line never displaces another line's badge.
 export function makeLatestFlag(tagVersion, latestTag, pkg = '') {
   if (!latestTag) return 'true';
@@ -67,35 +67,47 @@ export function makeLatestFlag(tagVersion, latestTag, pkg = '') {
 // per the fail-loud CLI discipline (scripts-quality.md sec 1): a malformed or stale CHANGELOG
 // must stop the release, not ship a Release titled from a fallback.
 //
-// UMB-182 / courier C-2: `previousStable` ('X.Y.Z', or '' for a first stable release) is the version
+// `previousStable` ('X.Y.Z', or '' for a first stable release) is the version
 // of the previous stable tag (the nearest reachable tag in the strict stable grammar of the line, found by the workflow's walk). When given, the first STABLE
 // `## [X.Y.Z]` heading after the released entry must be that version -- pre-release headings in
 // between are skipped. This catches the class the byte re-read cannot see: a heading REPLACED instead
 // of inserted above, which silently publishes the older entry's sections as the new release's notes.
 //
-// UMB3-193: with `pkg` (the multi-package form) the entry is the FIRST heading of THAT package (`## [<pkg> ...]`), other packages' entries above it are
+// With `pkg` (the multi-package form) the entry is the FIRST heading of THAT package (`## [<pkg> ...]`), other packages' entries above it are
 // skipped, the label compared is `<pkg> X.Y.Z`, and the continuity check reads the next stable heading of the same package only.
-// UMB3-193 round 3: with `exact` the entry is found by its own label wherever it sits (the back-fill of a tag cut before its entry reads the default
+// With `exact` the entry is found by its own label wherever it sits (the back-fill of a tag cut before its entry reads the default
 // branch's CHANGELOG, which has newer entries above that version); without it the top (or the package's first) entry must be the one.
 const headingLabel = (line) => line.match(/^##\s*\[([^\]]+)\]/)?.[1];
+// The lines with every fenced code block blanked, the fence lines too (CommonMark: a fence of 3 or more backticks or tildes, indented up to 3 spaces, closed
+// by a fence of the same character at least as long with nothing after it). Every heading search reads these; the entry's text is still cut from the lines as written.
+function maskFences(lines) {
+  let open = null;
+  return lines.map((l) => {
+    const m = l.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) { if (m && m[1][0] === open[0] && m[1].length >= open.length && /^ {0,3}(`+|~+)\s*$/.test(l)) open = null; return ''; }
+    if (m) { open = m[1]; return ''; }
+    return l;
+  });
+}
 
 // true when the file has a heading for exactly this version (and package): the test that decides whether the tag's own tree can be read.
 export function hasEntryHeading(changelogText, tagVersion, pkg = '') {
   const label = labelOf(pkg, tagVersion);
-  return String(changelogText).split(/\r?\n/).some((l) => headingLabel(l) === label);
+  return maskFences(String(changelogText).split(/\r?\n/)).some((l) => headingLabel(l) === label);
 }
 
 export function extractChangelogEntry(changelogText, tagVersion, { previousStable = '', pkg = '', exact = false } = {}) {
   const lines = changelogText.split(/\r?\n/);
+  const bare = maskFences(lines); // heading searches only
   const label = labelOf(pkg, tagVersion);
   const headingRe = pkg ? new RegExp(`^##\\s*\\[${pkg} `) : /^##\s*\[/;
-  const headingIdx = exact ? lines.findIndex((l) => headingLabel(l) === label) : lines.findIndex((l) => headingRe.test(l));
+  const headingIdx = exact ? bare.findIndex((l) => headingLabel(l) === label) : bare.findIndex((l) => headingRe.test(l));
   if (headingIdx === -1) {
     if (exact) throw new ChangelogShapeError(`CHANGELOG.md has no [${label}] heading ("## [${label}] - YYYY-MM-DD")`);
     throw new ChangelogShapeError(pkg ? `CHANGELOG.md has no [${pkg} X.Y.Z] heading ("## [${pkg} X.Y.Z] - YYYY-MM-DD")` : 'CHANGELOG.md has no version heading ("## [X.Y.Z] - YYYY-MM-DD")');
   }
 
-  // the unfinished entry is named before the date is read: the standard `## [Unreleased]` carries no date, so reaching the date check first reported it as a malformed heading (14h, CoalLedger #8)
+  // the unfinished entry is named before the date is read: the standard `## [Unreleased]` carries no date, so reaching the date check first reported it as a malformed heading
   if ((pkg ? new RegExp(`^##\\s*\\[${pkg}\\s+unreleased\\s*\\]`, 'i') : /^##\s*\[\s*unreleased\s*\]/i).test(lines[headingIdx])) {
     throw new ChangelogShapeError('top entry is still [Unreleased] -- the CHANGELOG entry is written and finalized BEFORE the tag (RELEASE-PATTERN.md "The chain around the press", step 1)');
   }
@@ -108,14 +120,15 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
   const version = tagVersion;
 
   const rest = lines.slice(headingIdx + 1);
+  const restBare = bare.slice(headingIdx + 1);
   if (previousStable) {
     const stableRe = pkg ? new RegExp(`^##\\s*\\[${pkg} (\\d+\\.\\d+\\.\\d+)\\]`) : /^##\s*\[(\d+\.\d+\.\d+)\]/;
-    const nextStable = rest.map((l) => l.match(stableRe)).find(Boolean)?.[1];
+    const nextStable = restBare.map((l) => l.match(stableRe)).find(Boolean)?.[1];
     if (nextStable !== previousStable) {
       throw new ChangelogShapeError(`the [${label}] entry is followed by ${nextStable ? `[${labelOf(pkg, nextStable)}]` : 'no stable heading'}, but the previous stable tag is ${tagOf(pkg, previousStable)} -- an entry heading was replaced instead of inserted above, or the previous release's entry is missing`);
     }
   }
-  const nextHeadingIdx = rest.findIndex((l) => /^##\s/.test(l));
+  const nextHeadingIdx = restBare.findIndex((l) => /^##\s/.test(l));
   const body = nextHeadingIdx === -1 ? rest : rest.slice(0, nextHeadingIdx);
 
   const firstContentIdx = body.findIndex((l) => l.trim() !== '');
@@ -132,7 +145,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
   }
 
   const afterSummary = body.slice(firstContentIdx + 1);
-  const sectionsStart = afterSummary.findIndex((l) => /^###\s/.test(l));
+  const sectionsStart = restBare.slice(firstContentIdx + 1, body.length).findIndex((l) => /^###\s/.test(l));
   const sectionsBody = sectionsStart === -1 ? '' : afterSummary.slice(sectionsStart).join('\n').trim();
   // The lead paragraph: whatever sits between the summary line and the first "### " heading. It is where a longer explanation goes, so the
   // summary (the title) can stay short; it rides into the body right after the Lead.
@@ -141,7 +154,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
   return { version, date, summary, lead, sectionsBody };
 }
 
-// The title's summary length is a SIGNAL with a band, never a hard cap (RELEASE-PATTERN.md "The title", BA-14): aim 60 characters, 45 to 75
+// The title's summary length is a SIGNAL with a band, never a hard cap (RELEASE-PATTERN.md "The title"): aim 60 characters, 45 to 75
 // passes clean, outside the band a named warning that passes. The numbers are the house's own; no formal standard sets one.
 export const SUMMARY_AIM = 60;
 export const SUMMARY_BAND = [45, 75];
@@ -155,7 +168,7 @@ export function titleBandWarning(title) {
   return `release-title-band: the summary in the title is ${n} characters, outside the band ${SUMMARY_BAND[0]} to ${SUMMARY_BAND[1]} (aim ${SUMMARY_AIM}). Shorten the CHANGELOG summary line and put the longer explanation in a lead paragraph under it (it rides into the body), or keep it and state the reason in the checker's return.`;
 }
 
-// UMB-433: the organisation's Announcements discussion mirrors a Release as "<Repo> <Release title>", and GitHub's discussion-title
+// The organisation's Announcements discussion mirrors a Release as "<Repo> <Release title>", and GitHub's discussion-title
 // ceiling is a hard 200 (it stored a 211-character title as 199, n = 1). A title that fits is mirrored whole; one that does not is never cut
 // by a machine and never posted bare: the DRAFTER re-composes the summary BEFORE the tag (release-notes.mjs --check fails it by name), and
 // the announcer holds a post that still overflows. One definition here, used by both. Counted in UTF-16 units, the conservative count.
@@ -163,8 +176,8 @@ export const MIRROR_TITLE_CAP = 200;
 
 export function mirroredTitle(repo, tag, releaseName) {
   const name = String(releaseName || '').trim();
-  // The tag is the name's own prefix only at a boundary: "v2.7.0" is not the prefix of "v2.7.01" or "v2.7.0-rc1" (UMB-456 (1) iv). A multi-package
-  // tag `py-v0.0.1` opens its title as `py v0.0.1` (UMB3-193), so that spelling is the one looked for.
+  // The tag is the name's own prefix only at a boundary: "v2.7.0" is not the prefix of "v2.7.01" or "v2.7.0-rc1". A multi-package
+  // tag `py-v0.0.1` opens its title as `py v0.0.1`, so that spelling is the one looked for.
   const opening = tag.replace(/^([a-z][a-z0-9]*)-v/, '$1 v');
   const named = name.startsWith(opening) && /^(\s|$)/.test(name.slice(opening.length));
   return name ? (named ? `${repo} ${name}` : `${repo} ${tag} - ${name}`) : `${repo} ${tag}`;
@@ -181,14 +194,14 @@ export function mirroredTitleOverflow(repo, tag, releaseName) {
 // lower-case sentence style, no trailing period. The summary text itself is the CHANGELOG
 // author's own words, used near-verbatim (only the leading letter is case-adjusted, and only
 // when it looks like an ordinary sentence start rather than an acronym/identifier) -- a
-// machine composes the SHAPE, never the WORDING. With a package (UMB3-193) the title opens `<pkg> vX.Y.Z - <summary>`.
+// machine composes the SHAPE, never the WORDING. With a package the title opens `<pkg> vX.Y.Z - <summary>`.
 export function buildReleaseTitle(version, summary, pkg = '') {
   let s = summary.replace(/\.\s*$/, '');
   // Lower-case the leading letter of an ordinary sentence opener ("A project..." -> "a project..."). Only an ORDINARY opener lowers:
   // ONE capital followed by lower-case letters (with an optional contraction, hyphenated lower-case compound or closing punctuation:
   // "Fixed,", "It's", "Two-phase"). Every other opener is left as written: "CoalFace", "McKinsey", "SHA256SUMS.txt", "CI", "V8",
-  // "Node.js", "Python3" (UMB-417, pass 14 A-2).
-  // THE CEILING, named (pass 15 A-2): a proper noun with ONE leading capital ("Windows", "Linux", "Cloudflare", "Thai") has the shape of an
+  // "Node.js", "Python3".
+  // THE CEILING, named: a proper noun with ONE leading capital ("Windows", "Linux", "Cloudflare", "Thai") has the shape of an
   // ordinary word, and no shape test can tell it from "Fixed", so it lowers ("windows paths ..."). The DRAFTER words such a summary verb
   // first, or accepts the lowered name; the CHECKER looks for it (RELEASE-PATTERN.md, "The title", Summary row).
   const firstWord = s.match(/^\S+/)?.[0] ?? '';

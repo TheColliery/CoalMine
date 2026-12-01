@@ -19,10 +19,10 @@ test('decideUpload: a DIFFERENT rebuild of a tag that already published assets f
   assert.match(d.reason, /must never change/);
 });
 
-// UMB-182 M1 (CoalFace rehearsal leg c+, run 35760645457) said a re-run always lands here because `zip -r` stores entry mtimes; since 09g the ZIPs are
+// A CoalFace rehearsal (leg c+, run 35760645457) said a re-run always lands here because `zip -r` stores entry mtimes; now the ZIPs are
 // reproducible (file times from the tag commit, a fixed file order), so `skip` is the re-run's outcome and `fail` means a different zip program or a
-// changed tree (16j, the courier: the fail text contradicted its comment). The reason says so, and still says nothing was overwritten.
-test('decideUpload: the fail reason names the reproducible rebuild, what a difference means, and that nothing was overwritten -- RED before 16j', () => {
+// changed tree. The reason says so, and still says nothing was overwritten.
+test('decideUpload: the fail reason names the reproducible rebuild, what a difference means, and that nothing was overwritten', () => {
   const d = decideUpload('abc  CoalMine.zip\n', 'zzz  CoalMine.zip\n');
   assert.match(d.reason, /same runner image reproduces/);
   assert.match(d.reason, /different zip program or a changed tree/);

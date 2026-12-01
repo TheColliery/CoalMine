@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// wave-run.mjs -- run a room's enumerated test files in waves admitted by the LIVE machine reading (BB-87, owner 2026-10-08).
+// wave-run.mjs -- run a room's enumerated test files in waves admitted by the LIVE machine reading.
 //
 //   node scripts/lib/wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] -- <test files...>
 //   (--file-timeout-ms is the clock of one TEST, passed to node --test as --test-timeout; --file-clock-ms is the wall clock of one FILE)
@@ -12,7 +12,7 @@
 // reaches, ends that file alone and the rest of the roster still runs. The reading is CoalFace's machine-reading.mjs, adopted byte for byte beside this file and called as a child:
 // it is the one core, `decide()` included, and an improvement to it belongs to CoalFace (its blob id is held by wave-run.test.mjs).
 //
-// A FORCE-EXITED FILE MUST NOT LOSE ITS TAIL (08d D2, 2026-10-09): --test-force-exit ends the file process with process.exit(), and on a POSIX pipe whatever the kernel buffer had not
+// A FORCE-EXITED FILE MUST NOT LOSE ITS TAIL: --test-force-exit ends the file process with process.exit(), and on a POSIX pipe whatever the kernel buffer had not
 // taken yet is discarded, so the reader counts fewer tests than ran and the file reads VACUOUS or, worse, a lost `not ok` reads green. Windows pipes are blocking, so the defect was
 // invisible on the machine that wrote this. Every child gets stdout-sync.mjs as a preload (withStdoutSync), which makes the pipes blocking.
 //
@@ -75,7 +75,7 @@ function namesFile(name, file) {
 
 // One finished child to one status. `killedBy` is a reason the runner itself ended the child.
 export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
-  // `skipped` names every top-level test the file skipped, so a skipped leg is named, never only counted (order 2026-11-07b: a room's link legs read CANNOT-TELL).
+  // `skipped` names every top-level test the file skipped, so a skipped leg is named, never only counted.
   const out = (status, reason, parsed, failing = []) => ({ file, status, reason, counts: parsed ? parsed.counts : null, failing, skipped: parsed ? parsed.results.filter((r) => r.directive === 'SKIP').map((r) => r.name) : [] });
   if (killedBy) return out(STATUS.FAIL, killedBy, null);
   if (signal) return out(STATUS.FAIL, `died by signal ${signal}`, null);
@@ -100,7 +100,7 @@ export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
 // One `SKIPPED <file>: <test name>` line per skipped test, in roster order. The test name is the file's own text, so it goes out through JSON.stringify (CWE-117): a
 // newline in it cannot forge a line a reader of this output would parse. A room that calls runWaves itself prints these lines before its summary, as main() does.
 // One `TIME <file>: <seconds> s` line per file that ran, in roster order, on EVERY run (green included): the wall time from its start to its exit, so a room sizes its
-// per-file clock from a measured file and not a guess (20a, c176). A file that never started (missing, not run) has none.
+// per-file clock from a measured file and not a guess. A file that never started (missing, not run) has none.
 export const timeLines = (results) => results.filter((r) => Number.isFinite(r.ms)).map((r) => `TIME ${r.name ?? r.file}: ${(r.ms / 1000).toFixed(1)} s`);
 export const skippedLines = (results) => results.flatMap((r) => (r.skipped ?? []).map((t) => `SKIPPED ${r.name ?? r.file}: ${JSON.stringify(t)}`));
 
@@ -131,7 +131,7 @@ export function nodeOptionsWithHeap(caller, heapMb) {
 
 // ---- the reading: the byte-equal core, called as a child -------------------------------------------------------------------------------
 // Exit 0 BREATHE, 1 WAIT, 2 or anything unreadable UNMEASURED (never blocks, counted), 64 the core refused its arguments (a bug of ours, thrown).
-// env: the reader child's environment (a test hands it the sandbox's, t345 #4); with none the child inherits the runner's, as it always did
+// env: the reader child's environment (a test hands it the sandbox's); with none the child inherits the runner's, as it always did
 export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'), timeoutMs, cpuMax, memMin, env } = {}) {
   return ({ running }) => new Promise((resolve, reject) => {
     const args = [readerPath, '--json', '--running', String(running)];
@@ -157,8 +157,8 @@ function killTree(child) {
 const posInt = (n) => Number.isInteger(n) && n > 0;
 
 export async function runWaves(opts) {
-  // timers: the setTimeout/clearTimeout pair the FILE clock runs on (19c, UMB4-048): a test hands its own, fired by the run's events, so the clock's policy is tested with no wall time;
-  // timers.now (default Date.now) times each file (20a)
+  // timers: the setTimeout/clearTimeout pair the FILE clock runs on: a test hands its own, fired by the run's events, so the clock's policy is tested with no wall time;
+  // timers.now times each file; its default is performance.now, an interval clock, so a time of day stepped back never prints a negative TIME
   const { files, cwd = process.cwd(), env = process.env, heapMb, fileTimeoutMs, deadlineMs, fileClockMs, serial = false, onEvent = () => {}, timers = { setTimeout, clearTimeout } } = opts;
   if (!Array.isArray(files) || files.length === 0) throw new UsageError('no test files were given');
   for (const [k, v] of [['heapMb', heapMb], ['fileTimeoutMs', fileTimeoutMs], ['deadlineMs', deadlineMs]]) {
@@ -180,7 +180,7 @@ export async function runWaves(opts) {
     if (realCwd === null) return f;
     let rel;
     try { rel = path.relative(realCwd, fs.realpathSync.native(path.resolve(cwd, f))); } catch { return f; }
-    // a relative path leaves the root when its FIRST SEGMENT is `..`; a lexical startsWith('..') also read a real folder named `..cfg` as outside (CWK2-050, the exemplar's escapesRoot)
+    // a relative path leaves the root when its FIRST SEGMENT is `..`; a lexical startsWith('..') also read a real folder named `..cfg` as outside (the exemplar's escapesRoot)
     const escapes = rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
     return rel && !escapes ? rel.split(path.sep).join('/') : f;
   };
@@ -200,7 +200,7 @@ export async function runWaves(opts) {
   let deadlineHit = false;
 
   const start = (file) => {
-    const t0 = (timers.now ?? Date.now)();
+    const t0 = (timers.now ?? (() => performance.now()))();
     const child = spawn(process.execPath, ['--test', '--test-reporter=tap', `--test-timeout=${fileTimeoutMs}`, '--test-force-exit', file], {
       cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
     });
@@ -227,7 +227,7 @@ export async function runWaves(opts) {
           ? { file, status: STATUS.FAIL, reason: `could not start: ${startError}`, counts: null, failing: [] }
           : classifyFile({ file, code, signal, stdout: out, killedBy: entry.killed });
         r.name = display(file);
-        r.ms = (timers.now ?? Date.now)() - t0;
+        r.ms = Math.round((timers.now ?? (() => performance.now()))() - t0);
         if (r.status === STATUS.FAIL || r.status === STATUS.VACUOUS) { r.stdout = out; r.stderr = err; }
         results.set(file, r);
         onEvent({ type: 'exit', file, status: r.status, running: running.size });
@@ -240,12 +240,12 @@ export async function runWaves(opts) {
   };
 
   const admission = async () => {
-    const t0 = Date.now();
+    const t0 = performance.now();
     try {
       const r = await read({ running: running.size });
       if (r.verdict === 'UNMEASURED') { readings.unmeasured++; return true; }
       return r.verdict === 'BREATHE';
-    } finally { readings.n++; readings.ms.push(Date.now() - t0); }
+    } finally { readings.n++; readings.ms.push(Math.round(performance.now() - t0)); }
   };
 
   const timer = setTimeout(() => {

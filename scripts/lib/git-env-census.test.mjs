@@ -1,4 +1,4 @@
-// git-env-census.test.mjs -- the canon git-spawn census against the WITNESS LIST (08d, merged 2026-10-09): one leg per vector, each fixture run through scanGitSpawns with NO pins.
+// git-env-census.test.mjs -- the canon git-spawn census against the WITNESS LIST : one leg per vector, each fixture run through scanGitSpawns with NO pins.
 // A refused fixture must also be a COUNTED spawn, so a vector that hides the spawn itself cannot read as clean; a passing fixture must read clean with no pin and be counted
 // safe. Hermetic: the fixtures are strings in git-env-census.vectors.mjs, written nowhere. Portable: a room that adopts the census by blob id adopts this file with it and adds
 // its own pins and its own spawns in a test of its own (this file names no path outside scripts/lib/).
@@ -79,7 +79,7 @@ test('censusGitSpawns is the findings-only view, and collectScriptsMjs walks scr
 
 // Teardown of a tree git children just used: on Windows a git.exe that outlives its launcher by a few seconds still holds the tree, and one plain rmSync
 // answers EBUSY, EPERM or ENOTEMPTY, failing the test for a reason that is not the test's (CoalWash e63, measured: a loop of fresh calls clears it, the
-// retry options of one call do not; order 16i item 6). A tree still held past the budget throws: a real leak stays loud.
+// retry options of one call do not). A tree still held past the budget throws: a real leak stays loud.
 function removeTree(dir, budgetMs = 30000) {
   const until = Date.now() + budgetMs;
   for (;;) {
@@ -97,11 +97,11 @@ test('the lexer reads a quote inside a regex and a backtick inside a template wi
   assert.ok(!toks.some((t) => t.v === 'usr'), 'the shebang line is skipped');
 });
 
-// ---- 2026-11-02a (a): the four Deep Scan classes of 2026-11-01, each with a witness that was red before its fix ---------------------------------------------
+// ---- the four Deep Scan classes, each with a witness that was red before its fix ---------------------------------------------
 // (1) Work grows with the file, not its square: three scans walked the whole file again for each reference (the assignment-target test and the enclosing-
 // bracket test walked back over every earlier statement; a regex candidate that found no closing slash searched to the end of its line again for every later
 // slash). The counter is the census's own (CENSUS_WORK); the bound is per character and on the doubling, never a clock.
-test('the census does linear work on the five shapes that made it quadratic: repeated reads of a declared name, a spawner named many times, a line of unclosed regex candidates, and two for heads -- RED before 2026-11-02a', async () => {
+test('the census does linear work on the five shapes that made it quadratic: repeated reads of a declared name, a spawner named many times, a line of unclosed regex candidates, and two for heads', async () => {
   const { CENSUS_WORK } = await import('./git-env-census.mjs');
   const shapes = {
     reads: (n) => 'const a = 1;\n' + 'a;\n'.repeat(n),
@@ -121,7 +121,7 @@ test('the census does linear work on the five shapes that made it quadratic: rep
   }
 });
 
-// Counts the bytes fs.readSync hands back while `body` runs (F4 of t342, 2026-11-17): a fixture ONE byte over the budget is read to its last byte by a reader that stops at the budget plus one and by one that
+// Counts the bytes fs.readSync hands back while `body` runs: a fixture ONE byte over the budget is read to its last byte by a reader that stops at the budget plus one and by one that
 // reads on to the end, so a bound test needs a file well past the budget and a count of what was actually read.
 function countRead(body) {
   const real = fs.readSync; const o = { bytes: 0 };
@@ -132,7 +132,7 @@ function countRead(body) {
 
 // (2) The collector reads only regular files, within a byte budget: a .mjs symlink (or a link to a directory) under scripts/ is refused by name, never
 // followed and never skipped, and a file past the budget is refused by name before it is read.
-test('collectScriptsMjs refuses a .mjs past the byte budget by name, before reading it -- RED before 2026-11-02a', async () => {
+test('collectScriptsMjs refuses a .mjs past the byte budget by name, before reading it', async () => {
   const { MAX_SOURCE_BYTES } = await import('./git-env-census.mjs');
   assert.ok(Number.isInteger(MAX_SOURCE_BYTES) && MAX_SOURCE_BYTES > 0, 'the budget is a named number');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
@@ -145,7 +145,7 @@ test('collectScriptsMjs refuses a .mjs past the byte budget by name, before read
 });
 
 // The link leg on its own, so where the account cannot make a link only this leg is skipped (one skippable leg per test).
-test('collectScriptsMjs refuses a symlink or junction under scripts/ by name, instead of following it -- RED before 2026-11-02a', async (t) => {
+test('collectScriptsMjs refuses a symlink or junction under scripts/ by name, instead of following it', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
   try {
     fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
@@ -162,7 +162,7 @@ const SP = 'spawn' + 'Sync';
 const EF = 'execFile' + 'Sync';
 
 // (3) The env must sit in the argument Node reads as the options: the second argument when it is an object, else the third. An env in any other argument is a decoy.
-test('an env in an argument Node does not read as the options is not counted: a decoy after an options object, or after the options position -- RED before 2026-11-02a', () => {
+test('an env in an argument Node does not read as the options is not counted: a decoy after an options object, or after the options position', () => {
   const head = "import { spawnSync, execFileSync } from 'node:child_process';\n";
   for (const call of [
     `${SP}('git', { cwd: '.' }, { env: gitEnv() });`,
@@ -177,20 +177,20 @@ test('an env in an argument Node does not read as the options is not counted: a 
 
 // (4) A helper is safe only when every way out of it returns a safe value: a bare return, or a body that can end without a return, hands the child undefined, and Node then
 // gives it the parent's whole environment.
-test('a helper with a bare return, or one whose body can end without returning, is not a safe env -- RED before 2026-11-02a', () => {
+test('a helper with a bare return, or one whose body can end without returning, is not a safe env', () => {
   const head = "import { spawnSync } from 'node:child_process';\n";
   const call = `${SP}('git', ['status'], { env: mk() });\n`;
   for (const fn of [
     'function mk() { if (process.argv[2]) return gitEnv(); }',
     'function mk() { if (process.argv[2]) return; return gitEnv(); }',
     'const mk = () => { if (process.argv[2]) return gitEnv(); };',
-    'function mk() {\n  return\n  gitEnv();\n}', // t346 F15: a line break after return ends the statement (ASI), so mk returns undefined
+    'function mk() {\n  return\n  gitEnv();\n}', // a line break after return ends the statement (ASI), so mk returns undefined
     'const mk = () => {\n  return\n  {};\n};',
-    // 19c (the courier 29ja, F1): every line terminator ends a return, not only LF: a lone CR, U+2028 and U+2029 (ECMA-262 LineTerminator)
+    // Every line terminator ends a return, not only LF: a lone CR, U+2028 and U+2029 (ECMA-262 LineTerminator)
     'function mk() { return\r  gitEnv(); }',
     'function mk() { return\u2028  gitEnv(); }',
     'function mk() { return\u2029  gitEnv(); }',
-    'function mk() { /* a\r comment */ return\r  gitEnv(); }',
+    'function mk() { return /* a\r comment */  gitEnv(); }', // the CR is inside the comment only, so only the comment can end the return
   ]) assert.ok(scan(head + fn + '\n' + call).findings.length >= 1, `passed: ${fn}`);
   for (const fn of ['function mk() { return gitEnv(); }', 'function mk() { if (process.argv[2]) return gitEnv(); return gitEnv(); }', 'const mk = () => gitEnv();', 'function mk() {\n  return gitEnv(\n  );\n}', 'function mk() {\r\n  return gitEnv();\r\n}', 'function mk() {\r\n  const s = \'a\\\r\nb\';\r\n  return gitEnv();\r\n}']) {
     const r = scan(head + fn + '\n' + call);
@@ -247,9 +247,9 @@ test('collectScriptsMjs refuses a .mjs whose open lands on another file than its
   } finally { fs.openSync = origOpen; removeTree(dir); }
 });
 
-// 19c (the courier 29ja F1): a finding names the line a reader of the file sees, so every ECMA-262 line terminator counts once, in code and inside a block comment: LF, CRLF (as one), a lone CR,
+// A finding names the line a reader of the file sees, so every ECMA-262 line terminator counts once, in code and inside a block comment: LF, CRLF (as one), a lone CR,
 // U+2028 and U+2029. The unsandboxed spawn below sits on line 7 whichever terminator the lines before it end with.
-test('a finding names its line counting every line terminator once: LF, CRLF, a lone CR, U+2028 and U+2029, in code and in a block comment -- RED before 19c', () => {
+test('a finding names its line counting every line terminator once: LF, CRLF, a lone CR, U+2028 and U+2029, in code and in a block comment', () => {
   const head = "import { spawnSync } from 'node:child_process';";
   for (const [label, nl] of [['LF', '\n'], ['CRLF', '\r\n'], ['lone CR', '\r'], ['U+2028', String.fromCharCode(0x2028)], ['U+2029', String.fromCharCode(0x2029)]]) {
     const fixture = [head, 'const a = 1;', '/* one', 'two */ const b = 2;', 'const c = 3;', '', SP + "('git', ['status']);"].join(nl) + nl;
@@ -257,11 +257,25 @@ test('a finding names its line counting every line terminator once: LF, CRLF, a 
     assert.equal(r.findings.length, 1, label + ': ' + JSON.stringify(r.findings));
     assert.match(r.findings[0], /^fixture\.mjs:7 /, label + ': ' + r.findings[0]);
   }
-  // 19d (the a00b4d8 review's L1): inside a template literal too: a lone CR, and a backslash continuation over CRLF, each start a line, so the spawn after the template sits on line 6
+  // Inside a template literal too: a lone CR, and a backslash continuation over CRLF, each start a line, so the spawn after the template sits on line 6
   for (const [label, tpl] of [['a lone CR inside a template', 'const t = `one\rtwo`;'], ['a backslash and a lone CR inside a template', 'const t = `one' + String.fromCharCode(92) + String.fromCharCode(13) + 'two`;'], ['a backslash and CRLF inside a template', 'const t = `one' + String.fromCharCode(92) + '\r\ntwo`;']]) {
     const fixture = [head, tpl, 'const c = 3;', '', SP + "('git', ['status']);"].join('\n') + '\n';
     const r = scan(fixture);
     assert.equal(r.findings.length, 1, label + ': ' + JSON.stringify(r.findings));
     assert.match(r.findings[0], /^fixture\.mjs:6 /, label + ': ' + r.findings[0]);
+  }
+});
+
+// U+2028 and U+2029 may stand raw inside a quoted string and still start a line for a reader, but the string loop passed over them
+// without counting, so a finding after such a string named a line one short. A raw separator counts once; a backslash before it (a continuation) counts once too.
+test('a raw U+2028 or U+2029 inside a quoted string counts as a line, once, raw or after a backslash', () => {
+  const head = "import { spawnSync } from 'node:child_process';";
+  for (const cp of [0x2028, 0x2029]) {
+    const sep = String.fromCharCode(cp);
+    for (const [label, str] of [['raw', "const s = 'one" + sep + "two';"], ['after a backslash', "const s = 'one" + String.fromCharCode(92) + sep + "two';"]]) {
+      const r = scan([head, str, SP + "('git', ['status']);"].join('\n') + '\n');
+      assert.equal(r.findings.length, 1, `U+${cp.toString(16)} ${label}: ` + JSON.stringify(r.findings));
+      assert.match(r.findings[0], /^fixture\.mjs:4 /, `U+${cp.toString(16)} ${label}: ` + r.findings[0]);
+    }
   }
 });

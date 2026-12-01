@@ -72,7 +72,7 @@ function repo(commits, { withLib = true } = {}) {
 
 // The environment of the gate under test, a NODE child and not a git call: the sandbox environment, NODE_OPTIONS by name (a heap cap and a preload of the runner must reach it), a
 // HOME of its own, and whatever the test plants on top (a GIT_DIR a hook inherited).
-// TEMP, TMP and TMPDIR are written out (the values gitEnv() already gives), so the canon's child-env census reads the sandbox by name (21i).
+// TEMP, TMP and TMPDIR are written out (the values gitEnv() already gives), so the canon's child-env census reads the sandbox by name.
 const gateEnv = (dir, extraEnv = {}) => ({ ...gitEnv(), NODE_OPTIONS: process.env.NODE_OPTIONS, HOME: dir, USERPROFILE: dir, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX, ...extraEnv });
 
 function run(dir, args = [], input = '', extraEnv = {}, timeout = 60000) {
@@ -482,10 +482,10 @@ test('git\'s own diagnostic is escaped in the report: a path in it that carries 
 });
 
 // A node child this file starts is capped like any harness child: a heap cap and a kill-timeout, so one runaway cannot take the machine.
-// 21i (21h D19): the word `timeout` anywhere in the call (a comment) passed; the option is read now: `timeout:` with a value other than 0, or the shorthand `timeout`,
+// The word `timeout` anywhere in the call (a comment) passed; the option is read now: `timeout:` with a value other than 0, or the shorthand `timeout`,
 // in the call with its comments removed.
 const hasKillTimeout = (call) => /(?:[{,]\s*)timeout\s*(?::\s*(?!0\b)[\w.]|[,}])/.test(call.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, ''));
-test('the kill-timeout check reads the option, not the word -- RED before 21i', () => {
+test('the kill-timeout check reads the option, not the word', () => {
   assert.equal(hasKillTimeout("{ encoding: 'utf8', timeout: 60000 })"), true);
   assert.equal(hasKillTimeout('{ cwd: dir, input, timeout,\n env })'), true);
   assert.equal(hasKillTimeout("{ encoding: 'utf8' /* timeout */ })"), false, 'a comment is not the option');
@@ -525,7 +525,7 @@ fs.writeFileSync(FAKE_CATFILE, [
   "if (mode === 'nonl') out = Buffer.concat([real.subarray(0, firstEnd - 1), real.subarray(firstEnd)]);",
   // huge: the first header declares 300,000,000 bytes (past the 256 MiB ceiling) and the stream then ends: only the header check can answer it by name
   "if (mode === 'huge') out = Buffer.concat([Buffer.from(head[0] + ' blob 300000000' + String.fromCharCode(10), 'latin1'), Buffer.from('xx')]);",
-  // rechunk: the whole, correct answer, handed over in pieces of FAKE_CHUNK bytes, each written when the last was accepted (no timer: a 1 ms timer is about 15 ms on Windows), so the gate sees pieces of a size git does not choose (18b: the verdict must not depend on them)
+  // rechunk: the whole, correct answer, handed over in pieces of FAKE_CHUNK bytes, each written when the last was accepted (no timer: a 1 ms timer is about 15 ms on Windows), so the gate sees pieces of a size git does not choose (the verdict must not depend on them)
   "if (process.env.FAKE_SPAWN_LOG) fs.appendFileSync(process.env.FAKE_SPAWN_LOG, 'cat-file' + String.fromCharCode(10));",
   // second-exit1: the first run answers whole and right; every later run (a re-read) answers whole and exits 1, so the gate's re-read fails (needs FAKE_SPAWN_LOG)
   "if (mode === 'second-exit1' && fs.readFileSync(process.env.FAKE_SPAWN_LOG, 'utf8').split(String.fromCharCode(10)).filter(Boolean).length > 1) { process.stdout.write(out, () => { process.exitCode = 1; }); }",
@@ -550,7 +550,7 @@ test('a cat-file answer that ends early, gives a bad size, drops a newline or ex
   }
 });
 
-// t342 F9 (17b): SECRET_GATE_MAX_HELD_BYTES can only LOWER the ceiling. The reviewer's mutant (a ceiling taken from any positive value) survived the 17a tests, which ran a LOWER value and a huge one only
+// SECRET_GATE_MAX_HELD_BYTES can only LOWER the ceiling. The reviewer's mutant (a ceiling taken from any positive value) survived the earlier tests, which ran a LOWER value and a huge one only
 // on a small tree. Here a cat-file that declares a 300,000,000-byte blob (past the 256 MiB ceiling) is run with the variable raised far past it: the gate must still refuse the header by name with the
 // DEFAULT ceiling in the message, where a gate that obeyed the raised value would read on and end with "cat-file output ended early". A lowered value and an invalid one are checked beside it.
 test('SECRET_GATE_MAX_HELD_BYTES cannot raise the held-bytes ceiling: a blob declared past 256 MiB is refused by name whatever the variable says -- RED against a gate that takes any positive value', () => {
@@ -765,7 +765,7 @@ test('a stray NUL inside a key-shaped token of bytes the rule does not read as w
   assert.strictEqual(p.code, 0, p.out + p.err);
 });
 
-// 15i V2: a whole blob is decoded at every alignment too. One stray UTF-8 byte before UTF-16LE text shifts every unit, and reading the other byte
+// A whole blob is decoded at every alignment too. One stray UTF-8 byte before UTF-16LE text shifts every unit, and reading the other byte
 // order is not the same as shifting back: the shifted ใ (43 0E) glues its low byte onto the unit before it.
 test('UTF-16LE text after one stray byte still has its glued key refused in the tree', () => {
   const r = run(repo([{ 'stray16.txt': Buffer.concat([Buffer.from('x'), Buffer.from(`a\nid ${KEY}${TH(0x0e43, 0x0e0a, 0x0e49)}\n`, 'utf16le')]) }]));
@@ -773,7 +773,7 @@ test('UTF-16LE text after one stray byte still has its glued key refused in the 
   assert.ok(r.out.includes('tree "stray16.txt":2 aws-access-key-id'), r.out);
 });
 
-// 15i V4: the rule reads a file of mostly UTF-32 text as UTF-32 only, so a UTF-16 key in it is never decoded; the NUL-removed reading of the run
+// The rule reads a file of mostly UTF-32 text as UTF-32 only, so a UTF-16 key in it is never decoded; the NUL-removed reading of the run
 // finds it. One pushed commit adds the file and a later one deletes it, so only the pushed range can see it.
 test('a UTF-16 key inside a mostly UTF-32 file, added then deleted inside a pushed range, is refused', () => {
   const bytes = Buffer.concat([utf32le(`${'x'.repeat(200)}\n`), Buffer.from(`id ${KEY}\n`, 'utf16le')]);
@@ -786,16 +786,16 @@ test('a UTF-16 key inside a mostly UTF-32 file, added then deleted inside a push
 });
 
 // A line of 4 KiB, not 64 bytes: the scan costs per line, and 131,000 short lines made each 8 MiB scan in the bound tests take about a second for
-// nothing they prove (16j, measured: 949 ms against 178 ms per scan).
+// nothing they prove (measured: 949 ms against 178 ms per scan).
 const LINE_BYTES = 4096;
-// 15i V1: the cost of decoding is bounded. A file of 16-bit samples, which the rule reads as UTF-16 (each sample's high byte is NUL), was decoded
+// The cost of decoding is bounded. A file of 16-bit samples, which the rule reads as UTF-16 (each sample's high byte is NUL), was decoded
 // whole: a 32 MiB one took 8.1 s and 1.19 GB (the reviewer's measure). Past WIDE_DECODE_MAX_BYTES it is not decoded: the scan fails by name with a hit
 // of its own whose fingerprint the acks file can carry, and the gate's peak memory grows by a few times the file, never by the dozens decoding costs.
-// 16j: the file is 9 MiB, one MiB past the 8 MiB bound, not 32: past the bound its size changes nothing the test proves, and each gate run over it
+// The file is 9 MiB, one MiB past the 8 MiB bound, not 32: past the bound its size changes nothing the test proves, and each gate run over it
 // costs seconds. The peak assertion below is six times the file (54 MiB): the gate's peak grows by about 27 MiB over a tiny repo with the bound and by about
 // 82 MiB without it (measured 2026-11-16 on this file's shape, gate and scanner as shipped against the scanner with the bound disabled; Windows 11, Node 26, n = 1 each). The 54 MiB is a
 // midpoint between 27 and 82, not a derived number, and it was measured on Windows only: macOS and Linux account a process's peak differently, so the three-OS CI result of the push is read
-// before any room copies this file. The 16j wording of
+// before any room copies this file. An earlier wording of
 // this comment, a decode cost of about 240 MiB against a bound of ten times the file (90 MiB), was wrong: 240 MiB was a peak, on a file with short lines, and 82
 // MiB sits under 90, so that bound told nothing apart; the exit code and the message below were what caught a scanner without the bound.
 const SAMPLES_BYTES = 9 << 20;
@@ -861,12 +861,12 @@ test('the decode bound gives wide text past it one hit that follows its bytes, n
   assert.notStrictEqual(scanBytes(wide(0x61), 'v.bin')[0].fp, one[0].fp, 'the same bytes at another path ask again');
   const plain = Buffer.alloc(WIDE_DECODE_MAX_BYTES + 2, 0x61);
   for (let i = 0; i < plain.length; i += LINE_BYTES) plain[i] = 0x0a;
-  Buffer.from('\nid ' + KEY + '\n', 'latin1').copy(plain, plain.length - 40); // t346 F7: a key near the end, so a scan that skips ordinary text past the bound cannot pass as clean
+  Buffer.from('\nid ' + KEY + '\n', 'latin1').copy(plain, plain.length - 40); // a key near the end, so a scan that skips ordinary text past the bound cannot pass as clean
   assert.deepStrictEqual(scanBytes(plain, 'a.txt').map((h) => h.pattern), ['aws-access-key-id'], 'ordinary text past the decode bound is still scanned whole, with no too-large hit');
   assert.strictEqual(wideTexts(utf32le('x'.repeat(200000)))[0], 'x'.repeat(200000));
 });
 
-// 16a (15i NIT-2, the c175 item): the bound itself. Wide text of exactly WIDE_DECODE_MAX_BYTES is still decoded and scanned; one byte more is not
+// The bound itself. Wide text of exactly WIDE_DECODE_MAX_BYTES is still decoded and scanned; one byte more is not
 // (the bound unit test above). This file is exactly 8 MiB, AT the bound on purpose, the largest one still decoded; the unit test above holds the file that is over it. The key at the end is found, and no too-large hit is given.
 test('wide text of exactly the decode bound is still scanned, with no too-large hit', async () => {
   const { scanBytes, WIDE_DECODE_MAX_BYTES } = await import(pathToFileURL(LIB).href);
@@ -877,7 +877,7 @@ test('wide text of exactly the decode bound is still scanned, with no too-large 
   assert.deepStrictEqual(scanBytes(b, 'edge.bin').map((h) => h.pattern), ['aws-access-key-id']);
 });
 
-// t342 F5 (2026-11-17): the too-large guidance is chosen by the hit's own pattern, not by searching the text of the formatted line, which carries a file name a stranger chooses. A file NAMED like the
+// The too-large guidance is chosen by the hit's own pattern, not by searching the text of the formatted line, which carries a file name a stranger chooses. A file NAMED like the
 // marker that holds a real key is a secret-shaped match, never "not decoded or scanned" (whose guidance points at acknowledging the fingerprint).
 test('a file named like the too-large marker that holds a real key is reported as a match, not as a skipped file -- RED before 2026-11-17', () => {
   const name = 'a wide-text-too-large-to-decode (fp x.txt';
@@ -888,27 +888,27 @@ test('a file named like the too-large marker that holds a real key is reported a
   assert.ok(!r.out.includes(KEY), 'the value is never printed');
 });
 
-// t342 F9 (2026-11-17): what the stream holds is bounded and a breach is a named FAIL line, never a stack trace. The ceiling is lowered by SECRET_GATE_MAX_HELD_BYTES (it can only be lowered), so no
+// What the stream holds is bounded and a breach is a named FAIL line, never a stack trace. The ceiling is lowered by SECRET_GATE_MAX_HELD_BYTES (it can only be lowered), so no
 // multi-gigabyte fixture is needed. A binary-named blob dropped as it streams is released and does not count.
 test('the bytes held for staged text are bounded: a text blob past the ceiling is a named FAIL line and the tree is not scanned; a dropped binary blob counts for nothing; the variable can only lower the ceiling -- RED before 2026-11-17', () => {
   const big = 'x'.repeat(300000) + '\n';
   const dir = repo([{ 'dump.sql': big, 'README.md': 'hello\n' }]);
   const lowered = run(dir, [], '', { SECRET_GATE_MAX_HELD_BYTES: '100000' });
   assert.strictEqual(lowered.code, 1, lowered.out + lowered.err);
-  assert.match(lowered.out, /FAIL SECRETS: "dump\.sql" is too large to hold: more than 100000 bytes of staged text would be held in memory at once; the tree was NOT scanned\. Keep the file out of the repository, or track it with Git LFS$/m, 'the line names the next step (19b L3)');
+  assert.match(lowered.out, /FAIL SECRETS: "dump\.sql" is too large to hold: more than 100000 bytes of staged text would be held in memory at once; the tree was NOT scanned\. Keep the file out of the repository, or track it with Git LFS$/m, 'the line names the next step');
   assert.doesNotMatch(lowered.out + lowered.err, /\n\s+at |RangeError|ERR_/, 'no stack trace');
   assert.strictEqual(run(dir).code, 0, 'with no variable the same tree passes');
   assert.strictEqual(run(dir, [], '', { SECRET_GATE_MAX_HELD_BYTES: '999999999999' }).code, 0, 'a higher value is ignored: it cannot weaken the ceiling');
   const binary = repo([{ 'logo.png': Buffer.concat([Buffer.from([0, 1, 2, 3]), Buffer.alloc(300000, 7)]).toString('latin1'), 'README.md': 'hello\n' }]);
-  // 21a: the ceiling is the tree's own text (the gate and the scanner this fixture commits, and README.md) plus the 8,000-byte probe, as in the held-bytes test below,
-  // never a fixed number the canon files can outgrow (100000 fell under them at 21a); a binary blob held whole would still cross it by 300 KB
+  // The ceiling is the tree's own text (the gate and the scanner this fixture commits, and README.md) plus the 8,000-byte probe, as in the held-bytes test below,
+  // never a fixed number the canon files can outgrow (100000 once fell under them); a binary blob held whole would still cross it by 300 KB
   const textOnly = fs.statSync(GATE).size + fs.statSync(LIB).size + 'hello\n'.length + 8000;
   assert.strictEqual(run(binary, [], '', { SECRET_GATE_MAX_HELD_BYTES: String(textOnly) }).code, 0, 'a binary-named binary blob is dropped as it streams and holds nothing');
 });
 
-// t343 F5 (2026-11-18): a binary-looking NAME and a first 8,000 bytes without a NUL pattern read as wide were enough to skip a UTF-16 file whose wide text starts later: one ASCII character, then CJK text with no
+// A binary-looking NAME and a first 8,000 bytes without a NUL pattern read as wide were enough to skip a UTF-16 file whose wide text starts later: one ASCII character, then CJK text with no
 // NUL byte, then a key. The same bytes under a text name were scanned. Now a blob dropped by its prefix is still asked, chunk by chunk as it streams, whether any later chunk reads as wide text; if one does it is read
-// again and judged on its whole bytes. A real binary (NULs on both parities) is still skipped, however large; one that reads wide but cannot be held is a FAIL line (19a, below).
+// again and judged on its whole bytes. A real binary (NULs on both parities) is still skipped, however large; one that reads wide but cannot be held is a FAIL line (below).
 test('a UTF-16 file under a binary-looking name whose wide text starts after the first 8,000 bytes is scanned like its text-named twin; a real binary is still skipped -- RED before 2026-11-18', () => {
   const body = 'x' + '\u4e4e'.repeat(5000) + '\nid ' + KEY + '\n';
   const wide = Buffer.from(body, 'utf16le');
@@ -921,9 +921,9 @@ test('a UTF-16 file under a binary-looking name whose wide text starts after the
   assert.ok(!r.out.includes(KEY) && !r.err.includes(KEY), 'the value is never printed');
 });
 
-// t343 F5, the 18a reviewer's surviving mutants (2026-11-18): the first test above fits in ONE chunk, so a gate that never asked the chunks after the drop (nochunk) or never read a flagged blob again
+// The reviewer's surviving mutants: the first test above fits in ONE chunk, so a gate that never asked the chunks after the drop (nochunk) or never read a flagged blob again
 // (noreread) passed it. Two files past 64 KiB, each of which only one path can find: LATE has its only wide-reading bytes after the first chunk, FIRST has them from byte 8,000, inside the first chunk, then
-// 80 KB of NUL-free CJK (a first-chunk decision judged on its first 8,000 bytes alone, "prefix", misses it). The 18b bounce replaced the per-chunk check by totals over the whole blob; the tests below it
+// 80 KB of NUL-free CJK (a first-chunk decision judged on its first 8,000 bytes alone, "prefix", misses it). A later change replaced the per-chunk check by totals over the whole blob; the tests below it
 // (the TAIL and SPLIT witnesses, the oracle, the chunk sizes) pin that. Each file here is named .bin and holds the key on line 2.
 test('a binary-named UTF-16 file past 64 KiB is scanned whether its wide-reading bytes sit in a later chunk or in the first chunk past the prefix -- RED against the nochunk, noreread and prefix mutants', () => {
   const utf16 = (s) => Buffer.from(s, 'utf16le');
@@ -938,8 +938,8 @@ test('a binary-named UTF-16 file past 64 KiB is scanned whether its wide-reading
   assert.ok(!r.out.includes(KEY) && !r.err.includes(KEY), 'the value is never printed');
 });
 
-// 18b (HIGH): the verdict on a binary-named blob must equal judging the WHOLE file, whatever the chunk sizes. The two reviewer witnesses, rebuilt here with this file's KEY, each defeat every per-piece form of the
-// check: TAIL has 12 NULs on even positions and 4 on odd ones in its first 8,000 bytes (binary, and not wide on its own: the probe judges exactly those bytes since 19a) and the key line (25 odd NULs) in the first chunk past them, then one weak odd NUL every 6,200 bytes, so no piece reads wide and the whole file
+// The verdict on a binary-named blob must equal judging the WHOLE file, whatever the chunk sizes. The two reviewer witnesses, rebuilt here with this file's KEY, each defeat every per-piece form of the
+// check: TAIL has 12 NULs on even positions and 4 on odd ones in its first 8,000 bytes (binary, and not wide on its own: the probe judges exactly those bytes) and the key line (25 odd NULs) in the first chunk past them, then one weak odd NUL every 6,200 bytes, so no piece reads wide and the whole file
 // does; SPLIT has the key line cut across the 128 KiB chunk edge with each half weakened (a few NULs on each side), again wide only in total. The third test is the oracle: blobs around the rule's thresholds,
 // the gate's verdict compared with scanning the whole buffer (looksBinary and wideKinds, then scanBytes), so a clever per-piece rule cannot pass by matching two shapes.
 const WIT_SIZE = 400000;
@@ -951,7 +951,7 @@ const witTail = () => {
   for (let p = 70000; p + 1 < WIT_SIZE; p += 6200) { b[p] = 0x7a; b[p + 1] = 0; }
   return b;
 };
-// PREDROP (18c, reshaped in 19a when the probe came to judge exactly the first 8,000 bytes): evidence that sits BEFORE the drop is needed for the verdict. The prefix holds 11 NULs on odd positions (binary, under the
+// PREDROP (the probe judges exactly the first 8,000 bytes): evidence that sits BEFORE the drop is needed for the verdict. The prefix holds 11 NULs on odd positions (binary, under the
 // floor of 12, so dropped); the second 64 KiB piece holds the key line (25 on odd positions) and 8 on even positions beside it (25 is under 4 times 8, so it is not wide on its own). Only the totals read wide
 // (36 odd against 8 even), so a gate that counts only after the drop misses it. `secret` stands in for the key in a twin that holds none.
 const witPredrop = (secret = KEY) => {
@@ -969,7 +969,7 @@ const witSplit = () => {
   for (let p = 196608; p + 1 < 393216; p += 6000) { b[p] = 0x7a; b[p + 1] = 0; }
   return b;
 };
-test('a binary-named blob whose wide-text evidence is split across pieces, each piece reading as binary, is judged on the whole file: the reviewer\'s TAIL and SPLIT witnesses are found -- RED before 18b', async () => {
+test('a binary-named blob whose wide-text evidence is split across pieces, each piece reading as binary, is judged on the whole file: the reviewer\'s TAIL and SPLIT witnesses are found', async () => {
   const { wideKinds, looksBinary } = await import(pathToFileURL(LIB).href);
   for (const [name, blob] of [['tail.bin', witTail()], ['split.bin', witSplit()], ['predrop.bin', witPredrop()]]) {
     assert.ok(looksBinary(blob) && wideKinds(blob).length > 0, name + ': the whole file reads as wide text (the premise)');
@@ -981,7 +981,7 @@ test('a binary-named blob whose wide-text evidence is split across pieces, each 
   }
 });
 
-test('the gate\'s verdict on a binary-named blob equals the whole-buffer verdict across the wide-text rule\'s thresholds and chunk edges (the oracle) -- RED before 18b', async () => {
+test('the gate\'s verdict on a binary-named blob equals the whole-buffer verdict across the wide-text rule\'s thresholds and chunk edges (the oracle)', async () => {
   const { wideKinds, looksBinary, scanBytes, spelledHits } = await import(pathToFileURL(LIB).href);
   const make = (opposing, keyAt, later, secret = KEY) => {
     const b = Buffer.alloc(300000, 0x41);
@@ -993,7 +993,7 @@ test('the gate\'s verdict on a binary-named blob equals the whole-buffer verdict
   };
   const files = {};
   for (const opposing of [0, 7, 11, 12]) for (const keyAt of [8000, 131048]) for (const later of [0, 37]) files[`b-${opposing}-${keyAt}-${later}.bin`] = make(opposing, keyAt, later);
-  // 20f: a binary-named blob that is binary and not wide text is still searched for keys in their wide spellings, so every keyed blob above is found; keyless
+  // A binary-named blob that is binary and not wide text is still searched for keys in their wide spellings, so every keyed blob above is found; keyless
   // twins (the same bytes with a non-key in the key's place) keep the grid's other outcome
   for (const opposing of [0, 7, 11, 12]) for (const keyAt of [8000, 131048]) files[`n-${opposing}-${keyAt}.bin`] = make(opposing, keyAt, 0, 'x'.repeat(KEY.length));
   const verdict = (b) => (looksBinary(b) && !wideKinds(b).length ? spelledHits(b, 'x').length > 0 : scanBytes(b, 'x').length > 0);
@@ -1013,7 +1013,7 @@ test('the gate\'s verdict on a binary-named blob equals the whole-buffer verdict
   assert.ok(flagged > 0 && flagged < Object.keys(files).length, 'the grid has both outcomes, so the comparison tests something: ' + flagged);
 });
 
-// 18b: the verdict must not depend on the size of the pieces the stream arrives in. The same two witnesses, with the cat-file answer handed over in pieces of 1,001 and 4,093 bytes (neither a multiple of
+// The verdict must not depend on the size of the pieces the stream arrives in. The same two witnesses, with the cat-file answer handed over in pieces of 1,001 and 4,093 bytes (neither a multiple of
 // four, so a piece starts at a different position mod 4 each time): a gate that counted NULs by position inside each piece instead of by absolute offset would split the evidence between the two parities and miss it.
 test('the two witnesses are found whatever size the cat-file pieces arrive in (absolute offsets, not per-piece positions) -- RED against a per-piece position count', () => {
   for (const chunk of [1001, 4093]) {
@@ -1025,7 +1025,7 @@ test('the two witnesses are found whatever size the cat-file pieces arrive in (a
   }
 });
 
-// 18c (LOW): how many blobs are read AGAIN is pinned, so a rule that flags too much (a skew of 1) costs a test and not just time. Each gate run's cat-file children are counted through the fake's log: a tree of a
+// How many blobs are read AGAIN is pinned, so a rule that flags too much (a skew of 1) costs a test and not just time. Each gate run's cat-file children are counted through the fake's log: a tree of a
 // real binary (NULs on both parities) is read once; a tree holding the wide-in-sum witness is read twice (the stream, then that one blob again).
 test('a real binary is never read twice and a blob wide only in sum is read exactly twice (the re-read count) -- RED against a rule that flags too much', () => {
   const countReads = (files) => {
@@ -1048,8 +1048,8 @@ test('a real binary is never read twice and a blob wide only in sum is read exac
   assert.strictEqual(wide.n, 2, 'a blob wide only in sum is read twice');
 });
 
-// t340 (CodeRabbit, on CoalWash's copy): the NUL-removed reading de-duplicated each hit by scanning every hit before it, so one line of many distinct key-shaped tokens with NULs between their characters cost
-// the square of their count (20,000 tokens: 11.8 s on one machine; 40,000: 41.6 s). With a Set it is linear. NO CLOCK decides it (t342 F6, then t344 F2, 2026-11-18: a kill-timeout passed a quadratic scan on a
+// The NUL-removed reading de-duplicated each hit by scanning every hit before it, so one line of many distinct key-shaped tokens with NULs between their characters cost
+// the square of their count (20,000 tokens: 11.8 s on one machine; 40,000: 41.6 s). With a Set it is linear. NO CLOCK decides it (a kill-timeout passed a quadratic scan on a
 // machine 1.4 times faster than the one that measured it): the child counts the ELEMENTS VISITED by Array's searching methods (some, find, findIndex, includes, indexOf, filter, every and their kin) while it scans,
 // and the visits must stay under 20 per token. A Set costs none (0 at 4,000 tokens); the quadratic de-duplication costs n(n-1)/2 (7,998,000 at 4,000), 100 times the bound, on any machine. The timeout stays only as
 // the process-safety limit. The count sees searches through those methods, not a hand-written loop: a quadratic written as a loop would pass this test and is the limit of it.
@@ -1067,7 +1067,7 @@ test('one line of 4,000 distinct key-shaped tokens with NULs between their chara
     "const hits = scanText(line, 'f.txt');",
     "console.log(JSON.stringify({ n: hits.length, distinct: new Set(hits.map((h) => h.fp)).size, visited }));",
   ].join('\n');
-  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, cwd: SANDBOX, env: gitEnv() }); // 21i (21h D16): the sandbox, not PATH alone
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, cwd: SANDBOX, env: gitEnv() }); // the sandbox, not PATH alone
   assert.strictEqual(r.signal, null, 'the child was killed by the safety timeout: ' + (r.error ? r.error.code : r.signal));
   assert.strictEqual(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -1078,31 +1078,31 @@ test('one line of 4,000 distinct key-shaped tokens with NULs between their chara
   assert.strictEqual(scanText(`${spaced(KEY)} ${spaced(KEY)}`, 'f.txt').length, 1, 'the same token twice on one line is one hit');
 });
 
-// 19a (CodeRabbit E1 t345 #5, #6, #7, #10 and t346 F8, F18, F19): what the held-bytes ceiling lets through. A binary-named blob whose NUL totals read as wide text is text by the gate's own rule, so one
+// What the held-bytes ceiling lets through. A binary-named blob whose NUL totals read as wide text is text by the gate's own rule, so one
 // that cannot be held (alone past the ceiling, or past what the first read and earlier re-reads already hold) fails by name, as a text-named blob past the ceiling does; it is never dropped as binary
 // unscanned. A failed re-read leaves no half-read map behind: the tree is reported NOT scanned and nothing of it is. A probed blob is charged only its 8,000-byte prefix before the probe decides, so
 // its verdict does not depend on how large the first piece of the stream was.
 const witPlain = () => witPredrop('q'.repeat(KEY.length));
-test('a binary-named blob that reads as wide text but is larger than the held-bytes ceiling fails by name, never passes unscanned; a real binary of the same size still passes -- RED before 19a (t346 F18, t345 #6)', () => {
+test('a binary-named blob that reads as wide text but is larger than the held-bytes ceiling fails by name, never passes unscanned; a real binary of the same size still passes', () => {
   const realBin = Buffer.alloc(WIT_SIZE, 0); // NULs on every position: binary, never wide
   realBin[1] = 7;
   const r = run(repo([{ 'predrop.bin': witPredrop(), 'real.png': realBin }]), [], '', { SECRET_GATE_MAX_HELD_BYTES: '300000' }, 120000);
   assert.strictEqual(r.code, 1, r.out + r.err);
-  assert.match(r.out, /FAIL SECRETS: "predrop\.bin" reads as UTF-16 or UTF-32 text by its NUL counts, but holding its 400000 bytes would put more than 300000 bytes of staged text in memory at once, so it was NOT scanned; keep the file out of the repository, or track it with Git LFS$/m, 'the line names the next step (19b L3)');
+  assert.match(r.out, /FAIL SECRETS: "predrop\.bin" reads as UTF-16 or UTF-32 text by its NUL counts, but holding its 400000 bytes would put more than 300000 bytes of staged text in memory at once, so it was NOT scanned; keep the file out of the repository, or track it with Git LFS$/m, 'the line names the next step');
   assert.doesNotMatch(r.out, /real\.png/, 'a real binary is still skipped');
-  assert.doesNotMatch(r.out, /reached the scan as something other than its bytes/, 'the blob that cannot be held is set aside before the scan loop, never handed to it (19b)');
+  assert.doesNotMatch(r.out, /reached the scan as something other than its bytes/, 'the blob that cannot be held is set aside before the scan loop, never handed to it');
   assert.ok(!r.out.includes(KEY) && !r.err.includes(KEY), 'the value is never printed');
   const binOnly = run(repo([{ 'real.png': realBin }]), [], '', { SECRET_GATE_MAX_HELD_BYTES: '300000' }, 120000);
   assert.strictEqual(binOnly.code, 0, 'a real binary past the ceiling holds nothing and passes: ' + binOnly.out + binOnly.err);
 });
 
-test('the held-bytes ceiling bounds the first read and every re-read together: a wide blob that fits alone but not beside the text already held fails by name -- RED before 19a (t346 F19, t345 #5)', () => {
+test('the held-bytes ceiling bounds the first read and every re-read together: a wide blob that fits alone but not beside the text already held fails by name', () => {
   const text = ('x'.repeat(99) + '\n').repeat(2000); // 200,000 bytes of ordinary text, held by the first read
   const dir = repo([{ 'data.txt': text, 'wide.bin': witPlain() }]);
   const tight = run(dir, [], '', { SECRET_GATE_MAX_HELD_BYTES: '500000' }, 120000);
   assert.strictEqual(tight.code, 1, tight.out + tight.err);
   assert.match(tight.out, /FAIL SECRETS: "wide\.bin" reads as UTF-16 or UTF-32 text by its NUL counts, but holding its 400000 bytes would put more than 500000 bytes of staged text in memory at once/);
-  // 19b (L6 and the boundary): the ceilings below are derived from the fixture's own text (the gate and its scanner are tracked in it, beside data.txt), so a file that grows moves them;
+  // The ceilings below are derived from the fixture's own text (the gate and its scanner are tracked in it, beside data.txt), so a file that grows moves them;
   // `exact` is the first read's text plus the one wide blob, the budget to the byte: it passes, and one byte less fails (a `>=` for `>` on the budget is caught).
   const exact = fs.statSync(GATE).size + fs.statSync(LIB).size + text.length + WIT_SIZE;
   const roomy = run(dir, [], '', { SECRET_GATE_MAX_HELD_BYTES: String(exact) }, 120000);
@@ -1117,22 +1117,22 @@ test('the held-bytes ceiling bounds the first read and every re-read together: a
   assert.ok(keyed.out.includes('tree "wide.bin":2 aws-access-key-id'), 'the wide blob is scanned when it fits: ' + keyed.out);
 });
 
-test('a re-read that fails leaves nothing half read: the tree is reported NOT scanned and no file of it is reported as scanned or matched -- RED before 19a (t345 #10)', () => {
+test('a re-read that fails leaves nothing half read: the tree is reported NOT scanned and no file of it is reported as scanned or matched', () => {
   const log = path.join(SANDBOX, 'spawn-' + Math.random().toString(36).slice(2) + '.log');
   const r = run(repo([{ 'wide.bin': witPlain(), 'other.txt': 'id ' + KEY + '\n' }]), [], '', { NODE_OPTIONS: `--import ${pathToFileURL(FAKE_PRELOAD).href}`, FAKE_CATFILE_MODE: 'second-exit1', FAKE_SPAWN_LOG: log }, 120000);
   assert.strictEqual(r.code, 1, r.out + r.err);
-  // 20a (t352): the line names the file whose re-read failed; the gate still refuses the whole tree (exit 1, nothing reported as scanned), as it did before
+  // The line names the file whose re-read failed; the gate still refuses the whole tree (exit 1, nothing reported as scanned), as it did before
   assert.match(r.out, /FAIL SECRETS: git could not re-read "wide\.bin" \(exit 1\); the tree was NOT scanned/);
   assert.doesNotMatch(r.out, /tree "/, 'no file of a tree reported NOT scanned is reported as scanned or matched: ' + r.out);
   assert.doesNotMatch(r.out + r.err, /\n\s+at |TypeError/, 'no stack trace');
   assert.strictEqual(fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length, 2, 'the stream ran, then the one re-read that failed');
 });
 
-test('a probed blob is charged only its 8,000-byte prefix before the probe decides: a real binary under a lowered ceiling passes whatever size its first piece arrives in -- RED before 19a (t346 F8, t345 #7)', () => {
+test('a probed blob is charged only its 8,000-byte prefix before the probe decides: a real binary under a lowered ceiling passes whatever size its first piece arrives in', () => {
   const realBin = Buffer.alloc(100000, 0);
   realBin[1] = 7;
   const dir = repo([{ 'zz.png': realBin, 'README.md': 'hello\n' }]);
-  // zz.png sorts after the scripts, so it streams after the fixture's own text is held (cat-file answers in path order). The ceiling leaves room for that text (the gate and its scanner are tracked in it) plus EXACTLY the 8,000-byte prefix (19b L1: with any more slack, a limit that forgot the bytes the blob already holds passed), and not for a 32 KiB first piece
+  // zz.png sorts after the scripts, so it streams after the fixture's own text is held (cat-file answers in path order). The ceiling leaves room for that text (the gate and its scanner are tracked in it) plus EXACTLY the 8,000-byte prefix (with any more slack, a limit that forgot the bytes the blob already holds passed), and not for a 32 KiB first piece
   const PROBE_BYTES = 8000; // the gate's own constant: the scanner's looksBinary reads this many first bytes
   const ceiling = fs.statSync(GATE).size + fs.statSync(LIB).size + 'hello\n'.length + PROBE_BYTES;
   assert.strictEqual(run(dir, [], '', { SECRET_GATE_MAX_HELD_BYTES: String(ceiling) }, 120000).code, 0, 'pieces as git hands them');
@@ -1142,7 +1142,7 @@ test('a probed blob is charged only its 8,000-byte prefix before the probe decid
   }
 });
 
-// 19b (L2): the scan loop treats only a Buffer as bytes. Before, a value that was neither null nor the binary marker was scanned as the text "[object Object]" and counted as a clean file;
+// The scan loop treats only a Buffer as bytes. Before, a value that was neither null nor the binary marker was scanned as the text "[object Object]" and counted as a clean file;
 // the F18 branch's own marker replacement was the only wall. A preload stands in for a future path that stores some other value: Map.prototype.get hands back an object in place of the one
 // blob whose size is FAKE_NONBUFFER_SIZE.
 const NONBUFFER_PRELOAD = path.join(SANDBOX, 'nonbuffer.preload.mjs');
@@ -1151,7 +1151,7 @@ fs.writeFileSync(NONBUFFER_PRELOAD, [
   'const get = Map.prototype.get;',
   'Map.prototype.get = function (k) { const v = get.call(this, k); return Buffer.isBuffer(v) && v.length === n ? { notBytes: true } : v; };',
 ].join('\n'));
-test('a staged entry whose value reaches the scan as anything but its bytes fails by name and is never counted as scanned -- RED before 19b (L2)', () => {
+test('a staged entry whose value reaches the scan as anything but its bytes fails by name and is never counted as scanned', () => {
   const odd = 'x'.repeat(776) + '\n'; // 777 bytes, a size no other file in the fixture has
   const r = run(repo([{ 'odd.txt': odd, 'README.md': 'hello\n' }]), [], '', { NODE_OPTIONS: `--import ${pathToFileURL(NONBUFFER_PRELOAD).href}`, FAKE_NONBUFFER_SIZE: String(odd.length) });
   assert.strictEqual(r.code, 1, r.out + r.err);
@@ -1159,10 +1159,10 @@ test('a staged entry whose value reaches the scan as anything but its bytes fail
   assert.doesNotMatch(r.out, /PASS SECRETS/);
 });
 
-// 20a (t352, the CoalWash reviewer's witness): the raw reading and a decoded reading can find one key a different number of times. In UTF-16LE text that opens with U+4161, the raw
+// The raw reading and a decoded reading can find one key a different number of times. In UTF-16LE text that opens with U+4161, the raw
 // reading with its NULs removed glues "aA" to the first token, which then fails its boundary: the raw reading finds only the SECOND occurrence, on line 2, and the decoded reading finds
 // both. Matching by ordinal gave that one raw hit the decoded FIRST occurrence's line, 1. A raw hit now takes a decoded line only when both readings found the key equally often.
-test('a raw hit keeps its own line when the decoded reading found the key a different number of times; equal counts still take the decoded lines -- RED before 20a (t352)', async () => {
+test('a raw hit keeps its own line when the decoded reading found the key a different number of times; equal counts still take the decoded lines', async () => {
   const { scanBytes } = await import(pathToFileURL(LIB).href);
   const T = 'gh' + 'p_' + 'A'.repeat(36);
   const uneven = scanBytes(Buffer.from(String.fromCharCode(0x4161) + T + '\n' + T, 'utf16le'), 'w.txt');
@@ -1172,11 +1172,11 @@ test('a raw hit keeps its own line when the decoded reading found the key a diff
   assert.deepStrictEqual(even.map((h) => [h.line, h.pattern]), [[1, 'github-token']], 'equal counts still take the decoded line');
 });
 
-// 20b (the da5b7e9 review's M1): the equal-count rule of 20a kept a RAW line wherever the counts differed, and the raw reading counts a 0x0A byte inside a wide character as a line break,
+// The old equal-count rule kept a RAW line wherever the counts differed, and the raw reading counts a 0x0A byte inside a wide character as a line break,
 // so a key after such a character was named one line too low. A reported line is now the line in the DECODED text where that occurrence's bytes sit, by position: every decoded newline
 // holds a 0x0A byte the raw reading also breaks on, so each raw line lies inside one decoded line, and the merge maps a raw hit's line to it. The reviewer's two cases (U+0A41, the bytes
-// 41 0A, on line 1), the t352 case and the equal-count control above stay green. A FAKE token, built in code.
-test('a reported line is the decoded line where the occurrence sits, whatever the two readings count -- the da5b7e9 review\'s two cases, RED before 20b', async () => {
+// 41 0A, on line 1), the earlier case and the equal-count control above stay green. A FAKE token, built in code.
+test('a reported line is the decoded line where the occurrence sits, whatever the two readings count', async () => {
   const { scanBytes } = await import(pathToFileURL(LIB).href);
   const TOK = 'g' + 'hp_' + 'Zx9Q'.repeat(9);
   const BOM = Buffer.from([0xff, 0xfe]);
@@ -1192,7 +1192,7 @@ test('a reported line is the decoded line where the occurrence sits, whatever th
   assert.deepStrictEqual(lines(Buffer.concat([BOM, w('x' + String.fromCharCode(0x410a) + 'y\nreal ' + TOK + '\n')])), [[2, 'github-token']]);
   // a 0A 00 pair that straddles two units (U+0A41 then U+4100, the bytes 41 0A 00 41) is no decoded newline: only an aligned unit counts
   assert.deepStrictEqual(lines(Buffer.concat([BOM, w('x' + String.fromCharCode(0x0a41, 0x4100) + 'y\nreal ' + TOK + '\n')])), [[2, 'github-token']]);
-  // 20c (the re-check's N1): a key no decoded reading holds (token-shaped bytes that decode as CJK) is mapped through the reading that fits the file: its byte-order mark's, so a
+  // A key no decoded reading holds (token-shaped bytes that decode as CJK) is mapped through the reading that fits the file: its byte-order mark's, so a
   // UTF-16BE file names line 3 where the bytes sit (A7; reading 0, little-endian, saw no newline and named line 1); the same shape in UTF-16LE stays on line 3 (A6)
   assert.deepStrictEqual(lines(Buffer.concat([BOM, w('x' + NL + 'y\nm\n '), fakeFromBytes, w('\nend')])), [[3, 'github-token']], 'A6, little-endian');
   assert.deepStrictEqual(lines(Buffer.concat([Buffer.from([0xfe, 0xff]), w('x' + String.fromCharCode(0x410a) + 'y\nm\n ').swap16(), fakeFromBytes, w('\nend').swap16()])), [[3, 'github-token']], 'A7, big-endian');
@@ -1201,7 +1201,7 @@ test('a reported line is the decoded line where the occurrence sits, whatever th
   assert.deepStrictEqual(lines(Buffer.concat([Buffer.from([0xfe, 0xff]), w('x' + String.fromCharCode(0x0a00).repeat(4) + 'y\nm\n ').swap16(), fakeFromBytes, w('\nend').swap16()])), [[3, 'github-token']], 'the mark decides');
   // (sixteen more letters on line 2, so the rule reads it as wide text by its NULs alone; the readings at offset 1 would count the 0x0A inside U+410A as a newline)
   assert.deepStrictEqual(lines(Buffer.concat([w('x' + String.fromCharCode(0x410a) + 'y\n' + 'm'.repeat(17) + '\n ').swap16(), fakeFromBytes, w('\nend').swap16()])), [[3, 'github-token']], 'A7 without a mark');
-  // 20d (CodeRabbit on Kolwen PR 197, thread 4642988514): a key held by a reading that does NOT fit the file (little-endian bytes appended to a big-endian file, which the
+  // A key held by a reading that does NOT fit the file (little-endian bytes appended to a big-endian file, which the
   // little-endian reading, first in order, decodes) took that reading's line map, which counts none of the file's newlines: both occurrences were named line 1. Every raw hit is now
   // mapped through the byte-order mark's reading whenever the file has one. UTF-16BE and UTF-32BE with a mark; the little-endian mirrors were already right, because a
   // little-endian reading comes first. A file with NO mark keeps its key's first reading (the UTF-32 file shifted off its grid needs it), a named gap for mixed byte orders.
@@ -1212,7 +1212,7 @@ test('a reported line is the decoded line where the occurrence sits, whatever th
   assert.deepStrictEqual(lines(Buffer.concat([u32(MARK + '\n ' + T2 + '\n ', false), u32(T2, true)])), [[2, 'github-token'], [3, 'github-token']], 'UTF-32BE with little-endian bytes appended');
   assert.deepStrictEqual(lines(Buffer.concat([BOM, w('\n ' + T2 + '\n '), w(T2).swap16()])), [[2, 'github-token'], [3, 'github-token']], 'the UTF-16LE mirror');
   assert.deepStrictEqual(lines(Buffer.concat([u32(MARK + '\n ' + T2 + '\n ', true), u32(T2, false)])), [[2, 'github-token'], [3, 'github-token']], 'the UTF-32LE mirror');
-  // 20e (the 6ea2246 review's L1): the mark wins only where it fits at least as well as the key's own reading, by the newlines each decodes. A big-endian mark over a
+  // The mark wins only where it fits at least as well as the key's own reading, by the newlines each decodes. A big-endian mark over a
   // little-endian body (V5), and a true mark followed by one stray byte (V9, the body at an odd offset), decode fewer newlines than the key's reading: its line stands.
   assert.deepStrictEqual(lines(Buffer.concat([Buffer.from([0xfe, 0xff]), w('top\nmid\n ' + T2 + '\nend\n')])), [[3, 'github-token']], 'V5, a mark that lies about the body');
   assert.deepStrictEqual(lines(Buffer.concat([BOM, Buffer.from([0x20]), w('top\n ' + T2 + '\nmid\n ' + T2 + '\n')])), [[2, 'github-token'], [4, 'github-token']], 'V9, a stray byte after a true mark');
@@ -1220,12 +1220,12 @@ test('a reported line is the decoded line where the occurrence sits, whatever th
   assert.deepStrictEqual(lines(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('x' + NL + 'y\nreal ' + TOK + '\nmid\n', 'utf16le').swap16()])), [[2, 'github-token']]);
 });
 
-// 20e (the 6ea2246 review's M1, older than 6ea2246): a file with no byte-order mark whose big-endian part and appended little-endian part are near equal in size puts as many
+// A file with no byte-order mark whose big-endian part and appended little-endian part are near equal in size puts as many
 // NULs on even positions as on odd ones, so the skew test read it as no wide text at all, the scanner read it as UTF-8 with its NULs left in, and it reported NOTHING: the gate passed
-// a file that holds the key twice. 20f (the 7edf02c review's H1): such a file is NOT guessed to be wide text (a guess from NUL runs read fonts and PE files as text); its raw bytes
+// a file that holds the key twice. Such a file is NOT guessed to be wide text (a guess from NUL runs read fonts and PE files as text); its raw bytes
 // are searched for the provider keys in their four wide spellings, and only the provider patterns run on what is found. Controls: random bytes, a run of zeros, a UTF-8 file with
 // NULs on both parities, and the shapes that fooled 7edf02c, stay plain.
-test('a key in a wide spelling is reported in a file with no mark whose NULs do not skew (both byte orders balanced, or one order beside other NULs), and the gate refuses it -- RED before 20e', async () => {
+test('a key in a wide spelling is reported in a file with no mark whose NULs do not skew (both byte orders balanced, or one order beside other NULs), and the gate refuses it', async () => {
   const { scanBytes, wideKinds } = await import(pathToFileURL(LIB).href);
   const T = 'gh' + 'p_' + 'A'.repeat(36);
   const le16 = (s) => Buffer.from(s, 'utf16le');
@@ -1280,7 +1280,7 @@ test('a key in a wide spelling is reported in a file with no mark whose NULs do 
   assert.deepStrictEqual([wideKinds(utf8), scanBytes(utf8, 'f.txt').length], [[], 0], 'UTF-8 with a few NULs: plain, no hit');
 });
 
-// 20f (the 7edf02c review's H1): the shapes that made 7edf02c read real binaries as wide text, built in code (the suite runs on three systems and reads no system file).
+// The shapes that made 7edf02c read real binaries as wide text, built in code (the suite runs on three systems and reads no system file).
 // PE-LIKE stands for kernel32.dll and shell32.dll: UTF-16LE resource strings (words with no key) beside a table of small big-endian 16-bit values, both in runs of far
 // more than 12 units, in random bytes. FONT-LIKE stands for msyh.ttc: big-endian name and metric tables of small values and little-endian runs, past the 8 MiB decode
 // bound. 7edf02c read both as UTF-16 and drew a "wide text too large" refusal on the second; each must stay plain, with no hit, and the gate must pass them.
@@ -1303,17 +1303,16 @@ test('binaries whose small 16-bit values run in both byte orders (a PE string ta
     assert.ok(!hits.some((h) => h.pattern === WIDE_TOO_LARGE), name + ': no "too large to decode" refusal');
     assert.strictEqual(hits.length, 0, name + ': no hit: ' + JSON.stringify(hits.map((h) => h.pattern)));
   }
-  // 21i (21h D21): .dll is not on the gate's BINARY list, so the gate scanned the blob as text and the binary-name path was never run; .bin is, and the prefix is binary
+  // .dll is not on the gate's BINARY list, so the gate scanned the blob as text and the binary-name path was never run; .bin is, and the prefix is binary
   assert.ok(looksBinary(peLike.subarray(0, 8000)), 'the PE-shaped prefix reads as binary');
   const r = run(repo([{ 'pe-like.bin': peLike }]));
   assert.strictEqual(r.code, 0, 'the gate passes the PE-shaped file on its binary-name path: ' + r.out + r.err);
 });
 
-// 21a (a carrier's pull request: CodeRabbit Verify's "false rejection of a longer UTF-16LE word at the 1 MiB window boundary", and CodeRabbit's thread on a key cut by a
-// window): the wide-spelled search runs in windows, and a window's text END satisfied a pattern's closing boundary, so a word too long to be a key, cut by the end,
+// The wide-spelled search runs in windows, and a window's text END satisfied a pattern's closing boundary, so a word too long to be a key, cut by the end,
 // was reported; and a key across the edge was reported at its shorter first sighting, a fingerprint an acknowledgment of the whole value never matches. Each match
 // now belongs to the one window that owns its first byte, and that window's text runs past it. The gate's stream probe uses the same windows.
-test('a wide-spelled word cut by a scan window is judged whole: a word too long to be a key is not reported, and a key across the edge keeps its whole fingerprint -- RED before 21a', async () => {
+test('a wide-spelled word cut by a scan window is judged whole: a word too long to be a key is not reported, and a key across the edge keeps its whole fingerprint', async () => {
   const { spelledHits, spelledProbe, fingerprint } = await import(pathToFileURL(LIB).href);
   let seed = 5;
   // bytes with no NUL and no character a spelling can hold, then a balanced sprinkle of NULs: not wide text, and no spelled run of their own
@@ -1341,10 +1340,10 @@ test('a wide-spelled word cut by a scan window is judged whole: a word too long 
   assert.strictEqual(probe(small), true);
 });
 
-// 21a (CodeRabbit on a carrier's pull request, on the gate's index listing): a path that is not valid UTF-8 was decoded to U+FFFD, so two such paths holding one key became one
+// A path that is not valid UTF-8 was decoded to U+FFFD, so two such paths holding one key became one
 // string, one hit and one fingerprint, and one acknowledgment cleared both; the push side's patch headers decoded the same way. Such a path now fails the gate by
 // name, at commit and at push, and its hits are never given a fingerprint another path shares. A path that is valid UTF-8 keeps its fingerprint.
-test('a staged or pushed path that is not valid UTF-8 fails the gate by name instead of sharing a fingerprint with another path -- RED before 21a', () => {
+test('a staged or pushed path that is not valid UTF-8 fails the gate by name instead of sharing a fingerprint with another path', () => {
   const KEY2 = 'gh' + 'p_' + 'Q7w'.repeat(12);
   const dir = repo([{ 'README.md': 'plain\n' }]);
   const gitIn = (args, input) => execFileSync('git', [...GIT_IDENTITY, '-C', dir, ...args], { input, timeout: 60000, env: gitEnv() }).toString().trim();
@@ -1358,10 +1357,10 @@ test('a staged or pushed path that is not valid UTF-8 fails the gate by name ins
   assert.ok(r.out.includes('a\\xff.txt') && r.out.includes('a\\xfe.txt'), 'each named by its bytes: ' + r.out);
   assert.ok(!r.out.includes(String.fromCharCode(0xfffd)), 'no path is shown decoded to U+FFFD: ' + r.out);
   assert.ok(r.out.includes('tree "ok.txt":1 github-token'), 'a valid path beside them is still scanned: ' + r.out);
-  // 21b (the 21a review's L2): the message says the refusal is about the path and gives the rename that works for such a path in the index; the commands are run
+  // The message says the refusal is about the path and gives the rename that works for such a path in the index; the commands are run
   // here as printed (a wildcard that matches only the byte that is not UTF-8, and the blob id), and the renamed index then passes the path check
   assert.ok(r.out.includes('This refusal is about the path, not about a key in it.'), r.out);
-  // 21j: one command per path, naming it by its bytes as hex and its blob, never a wildcard (which also matched the other path here)
+  // One command per path, naming it by its bytes as hex and its blob, never a wildcard (which also matched the other path here)
   assert.ok(r.out.includes('a\\xff.txt: node scripts/secret-gate.mjs --rename-odd=' + odd(0xff).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
   assert.ok(r.out.includes('a\\xfe.txt: node scripts/secret-gate.mjs --rename-odd=' + odd(0xfe).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
   // the same two files pushed in a commit
@@ -1374,19 +1373,19 @@ test('a staged or pushed path that is not valid UTF-8 fails the gate by name ins
   assert.ok(!pushed.out.includes(String.fromCharCode(0xfffd)), 'no path is shown decoded to U+FFFD: ' + pushed.out);
 });
 
-// 21a (CodeRabbit on a carrier's pull request, on the gate's failure message): "committed on the branch you push" sent a user whose staged tree held a match to the pushed branch,
+// "committed on the branch you push" sent a user whose staged tree held a match to the pushed branch,
 // while the tree scan reads acknowledgments from HEAD. The message now names the tree each kind of hit is acknowledged in.
-test('the failure message says where each kind of hit is acknowledged: a tree hit in HEAD, a pushed hit in the tip of the ref pushed -- RED before 21a', () => {
+test('the failure message says where each kind of hit is acknowledged: a tree hit in HEAD, a pushed hit in the tip of the ref pushed', () => {
   const r = run(repo([{ 'k.txt': 'token = ' + 'gh' + 'p_' + 'Q7w'.repeat(12) + '\n' }]));
   assert.strictEqual(r.code, 1, r.out + r.err);
-  assert.ok(r.out.includes('committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push (21i)'), r.out);
+  assert.ok(r.out.includes('committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push:'), r.out);
   assert.ok(!r.out.includes('the branch you push'), r.out);
 });
 
-// 21b (the 21a review's M1): the test above cuts words at the OLD window edge (1 MiB), where the longer windows of 21a already save them, so a scanner that dropped the
+// The test above cuts words at the OLD window edge (1 MiB), where the longer windows already save them, so a scanner that dropped the
 // owner rule (every window reporting every match it sees) still passed. A window's text now ENDS at its start + 1 MiB + 16 KiB, and only the owner rule keeps a word cut
 // there out: the next window owns it and sees it whole. The reviewer's vector, a 304-character word of github shape (past the pattern's 255 cap, so not a key), cut at the
-// first and second windows' text ends, in all four wide spellings. RED against the owner rule dropped (newedge.mjs, the 21a review).
+// first and second windows' text ends, in all four wide spellings. RED against the owner rule dropped.
 test('a wide-spelled word cut at a window\'s text end (1 MiB + 16 KiB past its start) is judged by the window that owns it, whole: not reported -- RED against the owner rule dropped', async () => {
   const { spelledHits, spelledProbe } = await import(pathToFileURL(LIB).href);
   const W = 1 << 20;
@@ -1405,10 +1404,10 @@ test('a wide-spelled word cut at a window\'s text end (1 MiB + 16 KiB past its s
   }
 });
 
-// 21c (the 21b re-check's N1): the wildcard printed in the refusal kept a path's valid UTF-8 characters as they were, so a path holding U+009B (an 8-bit CSI), U+2028
+// The wildcard printed in the refusal kept a path's valid UTF-8 characters as they were, so a path holding U+009B (an 8-bit CSI), U+2028
 // (a line separator) or U+202E (a right-to-left override) sent them raw to the terminal, past the gate's own rule on escaping by category. The reviewer's path, built from
 // code points: every line of the output is printable ASCII, and the printed wildcard still selects that one path and not its neighbours one ordinary character apart.
-test('a path that is not valid UTF-8 and holds C1, line-separator or bidi characters prints as ASCII only, and its rename names it alone -- RED before 21c', () => {
+test('a path that is not valid UTF-8 and holds C1, line-separator or bidi characters prints as ASCII only, and its rename names it alone', () => {
   const dir = repo([{ 'README.md': 'plain\n' }]);
   const gitIn = (args, input) => execFileSync('git', [...GIT_IDENTITY, '-C', dir, ...args], { input, timeout: 60000, env: gitEnv() }).toString().trim();
   const sha = gitIn(['hash-object', '-w', '--stdin'], Buffer.from('nothing here\n'));
@@ -1422,12 +1421,12 @@ test('a path that is not valid UTF-8 and holds C1, line-separator or bidi charac
   const out = r.out + r.err;
   assert.ok(/^[\x20-\x7e\r\n]*$/.test(out), 'only printable ASCII and line ends reach the output: ' + JSON.stringify([...out].filter((c) => c < ' ' && c !== '\n' && c !== '\r' || c > '~').map((c) => 'U+' + c.codePointAt(0).toString(16))));
   assert.strictEqual(out.trim().split(/\r?\n/).length, 1, 'one line: no path splits it');
-  // 21j: the rename names the path by its exact bytes (hex), so it selects that one path and none of its neighbours one ordinary character apart
+  // The rename names the path by its exact bytes (hex), so it selects that one path and none of its neighbours one ordinary character apart
   for (const p of [forging, near('a')]) assert.ok(r.out.includes('--rename-odd=' + p.toString('hex') + ':' + sha + ' '), 'each path is named by its own bytes: ' + r.out);
 });
 
-// 21i P6 (CodeRabbit on two carriers, 21h D2 D3 D4) and 21j (the 21i INSPECT's HIGH): the recovery printed for a path that is not valid UTF-8 was a WILDCARD, and a
-// wildcard cannot be exact: it matched a new name of the same byte shape (21h), and with `git rm --cached -f` (21i) a VALID neighbour of the same shape (aé.txt) lost its
+// The recovery printed for a path that is not valid UTF-8 was a WILDCARD, and a
+// wildcard cannot be exact: it matched a new name of the same byte shape, and with `git rm --cached -f` a VALID neighbour of the same shape (aé.txt) lost its
 // staged change without a word. The gate now prints one command of its own per path, ASCII only so it pastes in any shell: it removes exactly the entry it named, by
 // its path bytes (as hex) and its blob, and adds the blob under the new name, in one index update. These tests RUN the printed command, as printed.
 const oddName = Buffer.concat([Buffer.from('a'), Buffer.from([0xff, 0xfe]), Buffer.from('.txt')]);
@@ -1441,7 +1440,7 @@ const runPrinted = (dir, out, fresh) => {
     spawnSync('git', [...GIT_IDENTITY, '-C', dir, ...argv.slice(1)], { timeout: 60000, env: gitEnv() }); // a refusal shows in the index below, as it would for the user
   }
 };
-test('the printed rename recovery, run as printed, keeps the new name with the staged blob and removes only the old entry, also when the staged blob differs from HEAD -- RED before 21i', () => {
+test('the printed rename recovery, run as printed, keeps the new name with the staged blob and removes only the old entry, also when the staged blob differs from HEAD', () => {
   const dir = repo([{ 'README.md': 'plain\n' }]);
   const gitIn = (args, input) => execFileSync('git', [...GIT_IDENTITY, '-C', dir, ...args], { input, timeout: 60000, env: gitEnv() }).toString().trim();
   const blob = (s) => gitIn(['hash-object', '-w', '--stdin'], Buffer.from(s));
@@ -1459,7 +1458,7 @@ test('the printed rename recovery, run as printed, keeps the new name with the s
   runPrinted(dir, r.out, fresh);
   assert.deepStrictEqual(listing().sort(), [...others, '100644 ' + staged + ' ' + fresh].sort(), 'the new name holds the staged blob and mode, the old entry is gone, nothing else moved');
 });
-test('the printed rename recovery leaves a valid neighbour of the same byte shape, and its staged change, exactly as they were -- RED before 21j', () => {
+test('the printed rename recovery leaves a valid neighbour of the same byte shape, and its staged change, exactly as they were', () => {
   const dir = repo([{ 'README.md': 'plain\n', ['a' + String.fromCodePoint(0xe9) + '.txt']: 'v1\n' }]);
   const gitIn = (args, input) => execFileSync('git', [...GIT_IDENTITY, '-C', dir, ...args], { input, timeout: 60000, env: gitEnv() }).toString().trim();
   const neighbour = 'a' + String.fromCodePoint(0xe9) + '.txt';
@@ -1479,10 +1478,10 @@ test('the printed rename recovery leaves a valid neighbour of the same byte shap
   assert.strictEqual(fs.readFileSync(path.join(dir, neighbour), 'utf8'), 'v3-worktree\n', 'and the working file is untouched');
 });
 
-// 21i P5 (CodeRabbit on a carrier, 21h D20): a held blob was kept as a list of pieces and joined at its end, so for that moment it was held twice while the count read
+// A held blob was kept as a list of pieces and joined at its end, so for that moment it was held twice while the count read
 // once, and a blob under the ceiling could take twice the ceiling's memory. A preload in the gate child records the largest Buffer.concat result: neither a text blob
 // held from its header nor one kept after its probe may be joined whole.
-test('a held blob is written into one buffer as it streams: the gate never joins a whole blob, from its header or after its probe -- RED before 21i', () => {
+test('a held blob is written into one buffer as it streams: the gate never joins a whole blob, from its header or after its probe', () => {
   const dir = repo([{ 'big.txt': 'plain text line\n'.repeat(3 << 16), 'text.bin': 'more plain text\n'.repeat(3 << 16) }]); // 3 MiB each: one held from its header, one kept after its probe
   const out = path.join(SANDBOX, 'concat-max.txt');
   const pre = path.join(SANDBOX, 'concat-max.preload.mjs');
@@ -1494,9 +1493,9 @@ test('a held blob is written into one buffer as it streams: the gate never joins
   assert.ok(max < (3 << 20) / 2, `the largest join is ${max} bytes, so no blob of ${3 << 20} bytes was joined whole`);
 });
 
-// 21i P1 (21g thread A, a carrier's pull request): the unit before a wide-spelled run was judged by ONE byte, so a key right after a non-ASCII character whose low
+// The unit before a wide-spelled run was judged by ONE byte, so a key right after a non-ASCII character whose low
 // byte is a letter (Cyrillic U+0441, Latin U+0141) read as glued to a word and was dropped, while the same text read as wide text was found.
-test('a wide-spelled key right after a non-ASCII character is found in both little-endian spellings, as when the text is read as wide text -- RED before 21i', async () => {
+test('a wide-spelled key right after a non-ASCII character is found in both little-endian spellings, as when the text is read as wide text', async () => {
   const { spelledHits, scanBytes } = await import(pathToFileURL(LIB).href);
   const T = 'gh' + 'p_' + 'Qw7'.repeat(12);
   const unit32 = (s, big) => Buffer.concat([...s].map((ch) => { const b = Buffer.alloc(4); if (big) b.writeUInt32BE(ch.codePointAt(0)); else b.writeUInt32LE(ch.codePointAt(0)); return b; }));
@@ -1513,9 +1512,9 @@ test('a wide-spelled key right after a non-ASCII character is found in both litt
   assert.deepStrictEqual(scanBytes(Buffer.from(String.fromCodePoint(0x441) + T + '\n', 'utf16le'), 'f.txt').map((h) => h.pattern), ['github-token'], 'the same text read as wide text (the parity this keeps)');
 });
 
-// 21i P2 (21g thread B, a carrier's pull request): a window held SPELL_EDGE bytes before what it owns, enough for the one character a word boundary reads, not
+// A window held SPELL_EDGE bytes before what it owns, enough for the one character a word boundary reads, not
 // for the WHOLE previous key a glued key's start guard asks for. So the second of two glued keys, starting just past a window's first owned byte, was dropped.
-test('the second of two glued wide-spelled keys starting just past a scan window edge is found, by the search and by the gate probe -- RED before 21i', async () => {
+test('the second of two glued wide-spelled keys starting just past a scan window edge is found, by the search and by the gate probe', async () => {
   const { spelledHits, spelledProbe, fingerprint } = await import(pathToFileURL(LIB).href);
   const W = 1 << 20;
   const pad = (n) => { const b = Buffer.alloc(n, 0x81); for (let q = 64; q < n; q += 97) b[q] = 0; return b; };
@@ -1540,10 +1539,10 @@ test('the second of two glued wide-spelled keys starting just past a scan window
   assert.deepStrictEqual(spelledHits(word, 'f.bin'), [], 'a key glued to a word that starts before the edge stays refused');
 });
 
-// 21i P3 (CodeRabbit on a carrier, 21h D14): an edited wide file whose committed version is past the decode bound was keyed at push by its git blob id, while the
+// An edited wide file whose committed version is past the decode bound was keyed at push by its git blob id, while the
 // tree scan keys the same bytes by their SHA-256. One file asked for two acknowledgments. The push path now hashes the bytes it already holds, as the tree scan does.
-// (The scanner's own test file is the source room's, pinned by blob, so the scanner's 21i tests live here.)
-test('an edited wide file past the decode bound gets the same fingerprint at push as in the tree scan -- RED before 21i', async () => {
+// (The scanner's own test file is the source room's, pinned by blob, so the gate's tests live here.)
+test('an edited wide file past the decode bound gets the same fingerprint at push as in the tree scan', async () => {
   const { scanBytes, scanPushed, WIDE_DECODE_MAX_BYTES, WIDE_TOO_LARGE } = await import(pathToFileURL(LIB).href);
   const line = Buffer.from('a line of wide text\n', 'utf16le');
   const body = Buffer.alloc(WIDE_DECODE_MAX_BYTES + line.length * 4);
@@ -1560,9 +1559,9 @@ test('an edited wide file past the decode bound gets the same fingerprint at pus
   assert.deepStrictEqual([...new Set(pushed)], tree, 'the push gives the same fingerprint, so one acknowledgment covers both');
 });
 
-// 21i P3 (the 21a round's named gap): a wide-spelled match longer than a window's carry, starting near the end of what its window owns, was cut at the window's text end,
+// A wide-spelled match longer than a window's carry, starting near the end of what its window owns, was cut at the window's text end,
 // so it was fingerprinted on the cut value (an acknowledgment of the whole value never matched it). The search now reads on until the match ends inside its text.
-test('a wide-spelled key longer than a window\'s carry, starting just before the window\'s owned end, keeps its whole fingerprint -- RED before 21i', async () => {
+test('a wide-spelled key longer than a window\'s carry, starting just before the window\'s owned end, keeps its whole fingerprint', async () => {
   const { spelledHits, spelledProbe, fingerprint } = await import(pathToFileURL(LIB).href);
   const W = 1 << 20;
   const pad = (n) => { const b = Buffer.alloc(n, 0x81); for (let q = 64; q < n; q += 97) b[q] = 0; return b; };
@@ -1575,10 +1574,10 @@ test('a wide-spelled key longer than a window\'s carry, starting just before the
   }
 });
 
-// 21i P4 (CodeRabbit on a carrier, 21h D13): a pushed wide hunk past line 1 was numbered git's start line plus its decoded offset. Git counts every 0x0A byte as a
+// A pushed wide hunk past line 1 was numbered git's start line plus its decoded offset. Git counts every 0x0A byte as a
 // line, one inside a wide character too (U+0E0A is bytes 0A 0E in UTF-16LE), so a later hunk named a line past the one a reader sees. With a mark, the committed
 // file's own line map now turns the hunk's start into its decoded line, as the tree scan maps a raw hit.
-test('a key in a later pushed hunk of a marked wide file is reported on the decoded line the tree scan names -- RED before 21i', async () => {
+test('a key in a later pushed hunk of a marked wide file is reported on the decoded line the tree scan names', async () => {
   const { scanBytes, scanPushed } = await import(pathToFileURL(LIB).href);
   const KEY4 = 'gh' + 'p_' + 'Qw7'.repeat(12);
   const v1 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('x' + String.fromCharCode(0x0e0a) + 'y\nline2\nline3\n', 'utf16le')]);
@@ -1593,8 +1592,8 @@ test('a key in a later pushed hunk of a marked wide file is reported on the deco
   assert.deepStrictEqual([...new Set(pushed)], [4], 'the push names the same line, not git\'s raw line 5');
 });
 
-// 21j: --rename-odd refuses, writing nothing, what it was not printed for: a blob that does not match, a path that is valid UTF-8, a new name already staged, a malformed spec.
-test('--rename-odd refuses a wrong blob, a valid path, a taken name and a malformed spec, and changes nothing -- 21j', () => {
+// --rename-odd refuses, writing nothing, what it was not printed for: a blob that does not match, a path that is valid UTF-8, a new name already staged, a malformed spec.
+test('--rename-odd refuses a wrong blob, a valid path, a taken name and a malformed spec, and changes nothing', () => {
   const dir = repo([{ 'README.md': 'plain\n' }]);
   const gitIn = (args, input) => execFileSync('git', [...GIT_IDENTITY, '-C', dir, ...args], { input, timeout: 60000, env: gitEnv() }).toString().trim();
   const odd = gitIn(['hash-object', '-w', '--stdin'], Buffer.from('odd file\n'));
@@ -1616,7 +1615,7 @@ test('--rename-odd refuses a wrong blob, a valid path, a taken name and a malfor
   }
 });
 
-// 21k (the 21i INSPECT's re-check of 21j: two HIGHs and a MEDIUM in --rename-odd). The class: a command that edits the index must let GIT judge the new state before
+// The class: a command that edits the index must let GIT judge the new state before
 // anything is removed. One --index-info call removed the entry and then had its add line skipped ("Ignoring path", exit 0) for a name git refuses, so the entry the
 // command was run to rescue was dropped and the gate printed success; and --index-info replaced an entry that clashed with the new name as a file or a folder. The
 // rename now adds first through git (--cacheinfo, never --replace), reads the whole index back, and only then removes the old entry by its exact bytes. A refused run
@@ -1632,9 +1631,9 @@ const renameFixture = () => {
   gitIn(['update-index', '--index-info'], Buffer.concat([Buffer.from('100644 ' + odd + ' 0\t'), oddName, Buffer.from('\n')]));
   return { dir, odd, index: () => gitIn(['ls-files', '-s', '-z']) };
 };
-test('--rename-odd refuses every name git refuses, a file/folder clash and a letter-case twin, leaving the index byte for byte and exiting non-zero -- RED before 21k', () => {
+test('--rename-odd refuses every name git refuses, a file/folder clash and a letter-case twin, leaving the index byte for byte and exiting non-zero', () => {
   const { dir, odd, index } = renameFixture();
-  // 21n (the red on main's POSIX runners): C:/abs.txt is a legal path to git on Linux and macOS. A name that Windows refuses is refused on every platform, because a
+  // C:/abs.txt is a legal path to git on Linux and macOS. A name that Windows refuses is refused on every platform, because a
   // carrier's CI builds on all three; git's own NTFS rules are turned off here so this box's git accepts them as POSIX git does, and the gate alone must refuse them
   execFileSync('git', ['-C', dir, 'config', 'core.protectNTFS', 'false'], { timeout: 60000, env: gitEnv() });
   const spec = '--rename-odd=' + oddName.toString('hex') + ':' + odd;
@@ -1653,7 +1652,7 @@ test('--rename-odd refuses every name git refuses, a file/folder clash and a let
   const clash = run(dir, [spec, '--to=scripts']);
   assert.match(clash.out, /git refused the new name: .*appears as both a file and as a directory/, 'git\'s own reason is printed: ' + clash.out);
 });
-test('--rename-odd adds the new entry first and reads the index back: after it, exactly the old entry is gone and the new one holds its blob and mode -- 21k', () => {
+test('--rename-odd adds the new entry first and reads the index back: after it, exactly the old entry is gone and the new one holds its blob and mode', () => {
   const { dir, odd, index } = renameFixture();
   const rows = (buf) => buf.toString('latin1').split(String.fromCharCode(0)).filter(Boolean).sort();
   const before = rows(index());
@@ -1665,7 +1664,7 @@ test('--rename-odd adds the new entry first and reads the index back: after it, 
   assert.match(r.out, /renamed a\\xff\\xfe\.txt to "renamed\.txt"/, 'the success line names the old bytes and the new path: ' + r.out);
 });
 
-// 21l (the 21i INSPECT's re-check of 21k: the truth of the messages). Once the add has succeeded, no message may say "nothing was changed": a failure after it says the
+// Once the add has succeeded, no message may say "nothing was changed": a failure after it says the
 // new name is staged beside the old one on the same blob, nothing lost, and prints the one command that finishes the rename and the one that undoes it, each naming
 // its entry by exact bytes. A re-run refused because the new name is already staged that way says why. A read-back that finds more than the one new entry names every
 // extra one. An unmerged odd entry is refused for its stage. The faults are made in the gate child by a preload (the child keeps its heap cap and kill-timeout).
@@ -1687,7 +1686,7 @@ const lockedRemoval = () => faultPreload('lock-removal.preload.mjs', [
   '  }',
 ].join('\n'));
 const printedCommands = (out) => [...out.matchAll(/^\s*(?:Finish|Undo)[^:]*: (node scripts\/secret-gate\.mjs \S+)$/gm)].map((m) => m[1]);
-test('a failure after the add says the new name is staged beside the old one, never "nothing was changed", and its finish command completes the rename -- RED before 21l', () => {
+test('a failure after the add says the new name is staged beside the old one, never "nothing was changed", and its finish command completes the rename', () => {
   const { dir, odd, index } = renameFixture();
   const rows = () => index().toString('latin1').split(String.fromCharCode(0)).filter(Boolean).sort();
   const before = rows();
@@ -1699,7 +1698,7 @@ test('a failure after the add says the new name is staged beside the old one, ne
   assert.deepStrictEqual(rows(), [...before, '100644 ' + odd + ' 0\trenamed.txt'].sort(), 'both names are staged on the one blob');
   const [finish, undo] = printedCommands(r.out);
   assert.ok(finish && undo, 'the finish and the undo commands are printed: ' + r.out);
-  // 21m: each names BOTH entries by exact bytes: the one to drop, then the one that must remain, then the blob
+  // Each names BOTH entries by exact bytes: the one to drop, then the one that must remain, then the blob
   const newHex = Buffer.from('renamed.txt').toString('hex');
   assert.ok(finish.includes('--drop-twin=' + oddName.toString('hex') + ':' + newHex + ':' + odd) && undo.includes('--drop-twin=' + newHex + ':' + oddName.toString('hex') + ':' + odd), 'each names the entry to drop and the one to keep: ' + r.out);
   // the re-run of the printed rename says why it is refused, and points at the same two commands
@@ -1712,7 +1711,7 @@ test('a failure after the add says the new name is staged beside the old one, ne
   assert.strictEqual(done.code, 0, done.out + done.err);
   assert.deepStrictEqual(rows(), [...before.filter((x) => x !== oldRow), '100644 ' + odd + ' 0\trenamed.txt'].sort(), 'only the new entry is left');
 });
-test('the undo command removes the new entry and leaves the old one; --drop-twin refuses an entry whose blob no other staged entry holds -- 21l', () => {
+test('the undo command removes the new entry and leaves the old one; --drop-twin refuses an entry whose blob no other staged entry holds', () => {
   const { dir, odd, index } = renameFixture();
   const before = index();
   const r = run(dir, ['--rename-odd=' + oddName.toString('hex') + ':' + odd, '--to=renamed.txt'], '', lockedRemoval());
@@ -1720,15 +1719,15 @@ test('the undo command removes the new entry and leaves the old one; --drop-twin
   assert.ok(undo, r.out);
   assert.strictEqual(run(dir, undo.split(' ').slice(2)).code, 0);
   assert.ok(index().equals(before), 'the index is as it was before the rename');
-  // the finish pasted after the undo names an entry to keep that is gone, so it is refused (21m)
+  // the finish pasted after the undo names an entry to keep that is gone, so it is refused
   const alone = run(dir, ['--drop-twin=' + oddName.toString('hex') + ':' + Buffer.from('renamed.txt').toString('hex') + ':' + odd]);
   assert.strictEqual(alone.code, 1, alone.out);
   assert.match(alone.out, /the entry to keep, "renamed\.txt", is not staged/, alone.out);
   assert.ok(index().equals(before), 'and nothing was removed');
   const old = run(dir, ['--drop-twin=' + oddName.toString('hex') + ':' + odd]);
-  assert.strictEqual(old.code, 64, 'the two-part form of 21l names no entry to keep, so it is a usage error: ' + old.out + old.err);
+  assert.strictEqual(old.code, 64, 'the old two-part form names no entry to keep, so it is a usage error: ' + old.out + old.err);
 });
-test('a read-back that finds more than the one new entry names every extra one, says another run may have touched the index, and never prints success -- RED before 21l', () => {
+test('a read-back that finds more than the one new entry names every extra one, says another run may have touched the index, and never prints success', () => {
   const { dir, odd, index } = renameFixture();
   const env = faultPreload('second-run.preload.mjs', [
     "  if (file === 'git' && Array.isArray(args) && args.includes('--cacheinfo')) {",
@@ -1745,7 +1744,7 @@ test('a read-back that finds more than the one new entry names every extra one, 
   assert.doesNotMatch(r.out, /^secret-gate: renamed /m, 'no success line');
   assert.ok(index().toString('latin1').includes('\t' + oddName.toString('latin1')), 'the old entry is still staged');
 });
-test('an unmerged odd entry is refused for its stage, not for a blob it does hold -- RED before 21l', () => {
+test('an unmerged odd entry is refused for its stage, not for a blob it does hold', () => {
   const dir = repo([{ 'README.md': 'plain\n' }]);
   const gitIn = (args, input) => execFileSync('git', [...GIT_IDENTITY, '-C', dir, ...args], { input, timeout: 60000, env: gitEnv() }).toString().trim();
   const odd = gitIn(['hash-object', '-w', '--stdin'], Buffer.from('odd file\n'));
@@ -1756,7 +1755,7 @@ test('an unmerged odd entry is refused for its stage, not for a blob it does hol
   assert.doesNotMatch(r.out, new RegExp('not ' + odd.slice(0, 12)), 'the blob is not given as the reason: ' + r.out);
 });
 
-// 21m (the 21i INSPECT's re-check of 21l, round 4 granted by main): --drop-twin took ANY other entry holding the blob as the twin, so with an empty odd file beside an
+// --drop-twin took ANY other entry holding the blob as the twin, so with an empty odd file beside an
 // empty .gitkeep (one blob, e69de29b...) the Finish and then the Undo both ran, and the rescued file was left under neither of its names. The command now names BOTH
 // entries, the one to drop and the one that must remain, and refuses unless both are staged, both hold the blob, and they are different entries, one of them a path
 // that is not valid UTF-8 (the rename's own pair). The printed Finish names (old, keep new) and the Undo (new, keep old), so whichever runs first, the other is refused.
@@ -1768,7 +1767,7 @@ const emptyFixture = () => {
   const names = () => gitIn(['ls-files', '-s', '-z']).toString('latin1').split(String.fromCharCode(0)).filter(Boolean).map((x) => x.slice(x.indexOf('\t') + 1)).sort();
   return { dir, empty, names };
 };
-test('an empty odd file beside an empty .gitkeep: after the Finish the Undo is refused, after the Undo the Finish is refused, and one of the two names always remains -- RED before 21m', () => {
+test('an empty odd file beside an empty .gitkeep: after the Finish the Undo is refused, after the Undo the Finish is refused, and one of the two names always remains', () => {
   for (const order of [['finish', 'undo'], ['undo', 'finish']]) {
     const { dir, empty, names } = emptyFixture();
     const r = run(dir, ['--rename-odd=' + oddName.toString('hex') + ':' + empty, '--to=renamed.txt'], '', lockedRemoval());
@@ -1786,7 +1785,7 @@ test('an empty odd file beside an empty .gitkeep: after the Finish the Undo is r
     assert.ok(left.includes('.gitkeep') && left.includes('README.md'), 'and the other files are as they were');
   }
 });
-test('--drop-twin keeps only the entry it names: another file with the same blob is no substitute, and the pair must be the rename\'s shape -- RED before 21m', () => {
+test('--drop-twin keeps only the entry it names: another file with the same blob is no substitute, and the pair must be the rename\'s shape', () => {
   const { dir, empty, names } = emptyFixture();
   const odd = oddName.toString('hex');
   const hex = (s) => Buffer.from(s).toString('hex');

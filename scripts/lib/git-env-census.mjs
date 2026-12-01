@@ -1,7 +1,7 @@
 // ponytail: 915 lines at declaration -- one token census: the lexer, the binding index and every env rule (alias, helper, allowlist literal, key list, options object) read the same token arrays, so splitting them would force each rule to re-pass the shared indexes.
-// THE CANON GIT-SPAWN CENSUS (08d D1/D3, 2026-10-09) -- the ONE rule the flock holds for what environment a `git` child gets. Does every spawnSync/execFileSync('git', ...)
+// THE CANON GIT-SPAWN CENSUS -- the ONE rule the flock holds for what environment a `git` child gets. Does every spawnSync/execFileSync('git', ...)
 // carry an explicit `env:` whose value cannot let an ambient GIT_* name reach the child? A git hook exports an ABSOLUTE GIT_DIR / GIT_INDEX_FILE, and a fixture or a gate that
-// inherits them acts on (or re-initialises) the REAL repository (CWK-133, CWK-136). Seven rooms built this census seven ways and each reviewer found a bypass the others had
+// inherits them acts on (or re-initialises) the REAL repository. Seven rooms built this census seven ways and each reviewer found a bypass the others had
 // not; CoalTipple's token census is the base because it passed every one of the witness vectors the others had found, and this file carries it once, with the
 // witnesses as its test corpus (git-env-census.vectors.mjs, git-env-census.test.mjs). A room adopts this file by blob id instead of keeping its own, and passes its own
 // pins to scanGitSpawns(files, pins); a room-local widening past the witness list is a named divergence, and a new bypass goes back to the list as a candidate row.
@@ -43,7 +43,7 @@
 //      every such slash that has a closing slash on its line is read BOTH ways: as lexed, and again as the start of a regex, and
 //      every spawn after it, to the end of the file, is judged under either reading (a spawn found by either is counted, a
 //      finding from either is a finding). A second ambiguous slash that shows only once the first is forced is forced in turn
-//      (N26), and a file with more than MAX_READINGS (16) readings is refused as a whole (N27). The other way is read too (09f): a '/' the
+//      (N26), and a file with more than MAX_READINGS (16) readings is refused as a whole (N27). The other way is read too: a '/' the
 //      lexer read as a REGEX after `of`, `yield` or `await` (plain names in some files) or after the '}' of a function or class written as an
 //      expression is read again as division, and a '/' after a postfix ++ or -- is read as division and again as a regex. A keyword written
 //      as a property name (o.of / 2) is a name, and `default` starts a regex (export default /x/). What it still does not do: read a head or
@@ -52,7 +52,7 @@
 //      that ends inside a template, a template hole or a block comment is a finding, not a silent pass. The cost is a false finding on genuine division that
 //      is followed, later on its line, by a quote, a backtick or another slash, in a file that names a git spawn after it: a
 //      visible refusal, never a silent pass (re-derive how many a tree holds: import scanGitSpawns and collectScriptsMjs from this file
-//      in a node -e over a clone, no pin; 09f measured none of this class in nine trees, the org repository and eight rooms);
+//      in a node -e over a clone, no pin; a measurement found none of this class in nine trees, the org repository and eight rooms);
 //   2. identifier lookups are FILE-WIDE, not scope-aware: every declaration and use of a name counts, so two
 //      functions that each build a clean `env` are both refused (route one through gitEnv());
 //   3. an imported helper is trusted only under the names gitEnv and gitTestEnv, and only when it is imported under THAT name
@@ -87,9 +87,10 @@
 //      finding.
 //  12. a second argument of the spawn held in a variable (spawnSync('git', a, { env: gitEnv() })) is passed: node reads a non-array object there as
 //      the options and never looks at the third argument (CoalWash C6, runtime-proved), and the census cannot tell an array from an options
-//      object. The canon's own control P9 passes this idiom, so the guard is the room's own test of the helper that holds it (R6).
+//      object. The canon's own control P9 passes this idiom, so the guard is the room's own test of the helper that holds it (R6). A name declared once
+//      with an object literal is told apart and refused; a parameter or any other name stays passed.
 //  13. a name is trusted as a helper only while the file never WRITES it (an assignment, a compound or logical assignment, ++ or --, a
-//      destructuring target) and never BINDS it again as a parameter, a catch binding or a destructured name (09f: CoalLedger F39 A5 A7,
+//      destructuring target) and never BINDS it again as a parameter, a catch binding or a destructured name (CoalLedger F39 A5 A7,
 //      CoalBoard 126 129 NEW-b, CoalWash C5 N8). A write through Object.prototype refuses the whole file; a READ of a prototype method
 //      (Object.prototype.hasOwnProperty.call(o, k)) does not. An escaped spelling in an options key (env) is refused, because the last
 //      duplicate key wins at run time.
@@ -101,7 +102,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-// BLOB-PINNED EXEMPTIONS (CWK-174). A room whose own file cannot be fixed room-side (a byte-equal copy of a source elsewhere, a test that plants GIT_DIR on purpose) passes a
+// BLOB-PINNED EXEMPTIONS. A room whose own file cannot be fixed room-side (a byte-equal copy of a source elsewhere, a test that plants GIT_DIR on purpose) passes a
 // row { rel, blob, why } to scanGitSpawns(files, pins). A row matches only while the file's git blob id (line endings normalised to LF) equals `blob`, so any edit, or a new
 // source blob, re-arms the census on that file. The canon ships NO pins of its own: the default is the empty list, and the canon's one pinned carrier (the secret gate, which
 // keeps GIT_INDEX_FILE by design) is a pin of the room that carries it, never of the canon: the canon test asserts that none ships. With the token census a file that defines its OWN gitEnv() is judged by
@@ -180,7 +181,7 @@ export function lexAmb(text, force = null) {
   let i = 0;
   if (text.startsWith('#!')) { while (i < text.length && !LINE_TERMINATORS.has(text[i])) i++; } // a shebang line is not code, and ends at any line terminator
   const push = (k, v, s) => toks.push({ k, v, i: s, ln: line });
-  // a new line starts at every ECMA-262 LineTerminator: LF, U+2028, U+2029, and a CR that is not the first half of a CRLF (19c, the courier 29ja F1: counting LF alone hid a
+  // a new line starts at every ECMA-262 LineTerminator: LF, U+2028, U+2029, and a CR that is not the first half of a CRLF (counting LF alone hid a
   // lone CR after a return, so the census read the next line as its value)
   const isNL = (j) => { const d = text[j]; return d === '\n' || (d === '\r' && text[j + 1] !== '\n') || (LINE_TERMINATORS.has(d) && d !== '\r'); };
   // Where a regex body that starts at `from` ends: the index of its closing slash (outside a [class], a backslash escaping the next character), or -1 when a
@@ -257,7 +258,7 @@ export function lexAmb(text, force = null) {
       const s = i;
       i++;
       // a string ends at LF or CR (U+2028 and U+2029 are allowed inside one); a backslash before a line terminator (CRLF as one) continues it on the next line
-      while (i < text.length && text[i] !== c && text[i] !== '\n' && text[i] !== '\r') { if (text[i] === '\\') { if (text[i + 1] === '\r' && text[i + 2] === '\n') { line++; i++; } else if (isNL(i + 1)) line++; i++; } i++; }
+      while (i < text.length && text[i] !== c && text[i] !== '\n' && text[i] !== '\r') { if (text[i] === '\\') { if (text[i + 1] === '\r' && text[i + 2] === '\n') { line++; i++; } else if (isNL(i + 1)) line++; i++; } else if (isNL(i)) line++; i++; } // A raw U+2028 or U+2029 inside the string starts a line too
       push('str', text.slice(s + 1, i), s);
       if (text[i] === c) i++;
       continue;
@@ -641,7 +642,7 @@ function forHeadKeyword(ctx, j) {
       CENSUS_WORK.steps++;
       if (isOpenerTok(toks[k])) { const e = m.get(k); if (e === undefined) break; k = e; continue; }
       if (isP(toks[k], ';')) { found = { at: k, binds: false }; break; }
-      // `of` is not reserved, so the head's first token can be an object named `of` (`for (of.GIT_DIR of ...)`), never the keyword (t340)
+      // `of` is not reserved, so the head's first token can be an object named `of` (`for (of.GIT_DIR of ...)`), never the keyword
       const keyword = k > j + 1;
       if (keyword && (isId(toks[k], 'of') || isId(toks[k], 'in'))) { found = { at: k, binds: true }; break; }
     }
@@ -860,7 +861,7 @@ function judgeIdent(ctx, n, st) {
   const name = ctx.toks[n].v;
   const ds = ctx.decls.get(name) || [];
   if (ds.length !== 1 || ds[0].init < 0) return `${name} is not declared exactly once here with an initializer (a parameter, an import, a destructured or a repeated name)`;
-  if (ds[0].exported) return `${name} is exported, so another module can import the env object and write a GIT_ name into it after this file's spawn (14h, CoalBoard #101)`;
+  if (ds[0].exported) return `${name} is exported, so another module can import the env object and write a GIT_ name into it after this file's spawn`;
   if (ds[0].kind === 'var') return `${name} is a var: its declaration is hoisted, so at the spawn it can still be undefined, which hands the child the whole environment`;
   if (ds[0].n > st.at) return `${name} is declared after the spawn that uses it, so it is undefined there (and undefined hands the child the whole environment)`;
   const r = usesCheck(ctx, name, st.sites, 'env');
@@ -904,7 +905,7 @@ function helperReturns(ctx, name) {
   const out = [];
   for (let n = body.block[0]; n < body.block[1]; n++) {
     if (isId(toks[n], 'return')) {
-      // a line break right after return ends the statement (JavaScript inserts the semicolon), so the value on the next line is never returned (t346 F15)
+      // a line break right after return ends the statement (JavaScript inserts the semicolon), so the value on the next line is never returned
       if (n + 1 < body.block[1] && toks[n + 1].ln > toks[n].ln) return `${name} has a return followed by a line break, which returns undefined (the next line is not its value), and Node then gives the child the parent's whole environment`;
       const e = Math.min(exprEnd(ctx, n + 1, true, true), body.block[1]); // a comma in a return is the comma operator: the value is the last operand, so the whole statement is read (F46)
       if (e > n + 1) out.push([n + 1, e]);
@@ -947,9 +948,9 @@ function judgeCall(ctx, a, b, st) {
   if (typeof rets === 'string') return rets;
   ctx.memo.add(name);
   try {
-    // each return is judged on its own: with the flags shared, one return's GIT_CONFIG_NOSYSTEM covered every other return of the helper (14h, CoalMine 09a row 12).
+    // each return is judged on its own: with the flags shared, one return's GIT_CONFIG_NOSYSTEM covered every other return of the helper.
     // The helper's cover is then the cover of EVERY return: a covered return beside a bare {} once lent its cover to the whole call, so
-    // { ...h(x), PATH: process.env.PATH } passed while the {} path spawned git on the system config (CoalFace 18a, census-vec.mjs).
+    // { ...h(x), PATH: process.env.PATH } passed while the {} path spawned git on the system config.
     let ambient = false, nosys = false, trusted = false, covered = true;
     for (const [ra, rb] of rets) {
       const sub = { ...st, ambient: false, nosys: false, trusted: false };
@@ -1062,6 +1063,14 @@ function scanOne(rel, ctx, accept) {
     const args = [];
     for (let ca = open + 1; ca < close;) { const ce = Math.min(exprEnd(ctx, ca, false), close); args.push([ca, ce]); ca = ce + 1; }
     const isObjArg = (x) => !!x && isP(toks[x[0]], '{') && m.get(x[0]) === x[1] - 1;
+    // A second argument that is a name declared once with an object literal is the options, and node ignores the third argument; rule 12 keeps
+    // every other name (a parameter, an array) passed, as before
+    const a1 = args[1];
+    const d1 = a1 && a1[1] - a1[0] === 1 && isId(toks[a1[0]]) ? ctx.decls.get(toks[a1[0]].v) || [] : [];
+    if (d1.length === 1 && d1[0].init >= 0 && isP(toks[d1[0].init], '{') && m.get(d1[0].init) === exprEnd(ctx, d1[0].init, true) - 1) {
+      findings.push(`${rel}:${t.ln} ${t.v}('git', ${toks[a1[0]].v}, ...) passes an object as its second argument: node reads it as the options and ignores the third argument, so its env never reaches git -- pass the options as the second argument, or the args array first`);
+      continue;
+    }
     const optArg = isObjArg(args[1]) ? args[1] : args[2];
     // an env in an object argument Node ignores is refused by itself: it proves nothing, and a reader takes it for the options (F48)
     const decoy = args.find((x) => x !== optArg && isObjArg(x) && toks.slice(x[0] + 1, x[1] - 1).some((tk, k) => (isId(tk, 'env') || (tk.k === 'str' && tk.v === 'env')) && nearestOpener(ctx, x[0] + 1 + k) === x[0]));
@@ -1081,7 +1090,7 @@ function scanOne(rel, ctx, accept) {
         for (const x of found) sites.push({ ...x, spread });
       }
     }
-    if (!sites.length) { findings.push(`${rel}:${t.ln} ${t.v}('git', ...) carries no 'env:' -- must route through gitEnv() (CWK-133/C-4)`); continue; }
+    if (!sites.length) { findings.push(`${rel}:${t.ln} ${t.v}('git', ...) carries no 'env:' -- must route through gitEnv()`); continue; }
     for (const s of sites) fileSites.add(s.shorthand ? s.j : s.b - s.a === 1 ? s.a : -1);
     spawns.push({ t, open, close, sites });
   }
@@ -1093,9 +1102,9 @@ function scanOne(rel, ctx, accept) {
     }
     if (!bad) { calls.set(t.i, true); continue; }
     const whole = holdsWholeEnv(ctx, bad.s.a, bad.s.b);
-    if (whole) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: holds process.env without gitEnv() -- ambient GIT_* reaches the child (CWK-133/C-4, CWK-136)`);
-    else if (bad.s.shorthand) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) shorthand env is neither an allowlist env (named keys, GIT_CONFIG_NOSYSTEM=1, no GIT_* beyond the safe three) nor resolvable here (${bad.reason}) -- route it through gitEnv() (CWK-133/C-4)`);
-    else findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: is neither gitEnv() nor an allowlist env of named keys (${bad.reason}) -- route it through gitEnv() (CWK-133/C-4)`);
+    if (whole) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: holds process.env without gitEnv() -- ambient GIT_* reaches the child`);
+    else if (bad.s.shorthand) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) shorthand env is neither an allowlist env (named keys, GIT_CONFIG_NOSYSTEM=1, no GIT_* beyond the safe three) nor resolvable here (${bad.reason}) -- route it through gitEnv()`);
+    else findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: is neither gitEnv() nor an allowlist env of named keys (${bad.reason}) -- route it through gitEnv()`);
   }
   return { findings, calls };
 }

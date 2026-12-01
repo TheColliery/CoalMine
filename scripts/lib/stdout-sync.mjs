@@ -1,5 +1,5 @@
 // stdout-sync.mjs -- a preload (`node --import <this file>`, put on NODE_OPTIONS by wave-run.mjs) that makes a piped stdout and stderr BLOCKING, so a process that ends with
-// process.exit() loses none of what it has written (CoalHearth's measured fix, 3531c02; carried into the canon on 2026-10-09, 08d D2).
+// process.exit() loses none of what it has written (CoalHearth's measured fix, 3531c02; carried into the canon on 2026-10-09).
 //
 // WHY: `node --test --test-force-exit` ends the test file's process with process.exit() as soon as its tests are done. The file process reports its results to the runner over its
 // stdout, a pipe. Node makes that pipe BLOCKING on Windows only (lib/net.js: "Make stdout and stderr blocking on Windows"); on POSIX the pipe is a non-blocking libuv handle, and

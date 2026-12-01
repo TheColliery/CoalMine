@@ -1,4 +1,4 @@
-// UMB-163 (signed 2026-09-21, "ใช่ เก็บ 2 ล็อกเลย" -- N=2): which release ZIP assets a
+// Which release ZIP assets a
 // stable-tag push should prune. Pure SELECTION logic only -- no network call lives here, so
 // the decision is unit-testable without touching the GitHub API. The executor
 // (prune-release-zips.mjs) makes the actual DELETE calls, and only when a room has opted in
@@ -26,7 +26,7 @@ function compareVersionDesc(a, b) {
 // each a {tag_name, prerelease, draft, published_at, assets: [{id, name}]} object.
 // Returns { keptReleases: [tag_name, ...], assetsToDelete: [{tag_name, id, name}, ...] }.
 export function selectAssetsToPrune(releases, keep = 2) {
-  // Ranked by VERSION, never by publish date (CoalWash PR #18 thread 4167848017, 16j): a Release back-filled for an older tag is published after
+  // Ranked by VERSION, never by publish date: a Release back-filled for an older tag is published after
   // the newer ones, and a date order would keep it and prune the real newest. A tag that is not vX.Y.Z ranks below every SemVer tag, by date.
   const stable = releases
     .filter((r) => !r.prerelease && !r.draft)

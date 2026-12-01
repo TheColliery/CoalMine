@@ -5,7 +5,7 @@
 // is 1024, desc-cap.mjs). claude.ai's skills page, read 2026-10-02, states a
 // 1,024-char limit, so the 200 trim is conservative: a description that is too
 // short still uploads, one that is too long may not. It stays until one real
-// upload at the longer length is on record (UMB-333). A DERIVED artifact;
+// upload at the longer length is on record. A DERIVED artifact;
 // skills/*/SKILL.md and plugin/skills/*/SKILL.md are never touched. The
 // claude-ai-zips workflow zips each staged directory and attaches it to
 // the GitHub Release as an asset. The workflow zips each staged FOLDER from its
@@ -13,13 +13,13 @@
 // not recognized as a skill) and checks every archive's layout before upload.
 // Canonical exemplar: CoalMine (board #40).
 //
-// THE ENTRY GUARD (2026-11-12a, CoalLedger's r33/r34 INSPECT fixes, taken into the canon): the build runs only as the entry point, never on import, which would run it against the importer's
-// cwd and set the importer's own exit code (LOW-3). The compare is on REAL paths (MED-3): import.meta.url is the loader's realpath of the entry while process.argv[1] is only path.resolve'd,
+// THE ENTRY GUARD: the build runs only as the entry point, never on import, which would run it against the importer's
+// cwd and set the importer's own exit code. The compare is on REAL paths: import.meta.url is the loader's realpath of the entry while process.argv[1] is only path.resolve'd,
 // so a lexical compare through a junction or a symlinked folder never matches and the guard fails OPEN (the script silently does nothing). Both sides go through fs.realpathSync.native
 // (never the plain call, which does not expand a Windows 8.3 short name); where either cannot be resolved the PLAIN resolved paths are compared, the house entry guard (release-notes.mjs).
 // CoalLedger's own copy failed CLOSED there (an unresolvable path read as not the entry); the canon compares plain paths instead, so a build of an entry whose real path cannot be read still runs.
 //
-// REPRODUCIBLE, AND REFUSING WHAT IT CANNOT PACKAGE (09g, CoalMine issue 42 M1-M3). A junction or symlink directly under plugin/skills is refused by name too (29e (a)). A symlink or any entry that is neither a regular file nor a folder is REFUSED, never
+// REPRODUCIBLE, AND REFUSING WHAT IT CANNOT PACKAGE. A junction or symlink directly under plugin/skills is refused by name too. A symlink or any entry that is neither a regular file nor a folder is REFUSED, never
 // followed (copyFileSync would read the link's target into a public asset); an entry whose name starts with a dot is not staged at any depth (a nested .DS_Store); a name with a
 // control character is refused. When SOURCE_DATE_EPOCH is set (whole seconds, 1980 or later: the reproducible-builds variable, which the workflow sets to the tag commit's time) every
 // staged file and folder gets that mtime, because zip stores mtimes and a time of the build would make every rebuild a different archive. The zip step then zips a sorted list.
@@ -45,10 +45,36 @@ function copyDirRecursive(src, dest) {
     const s = path.join(src, entry.name);
     const d = path.join(dest, entry.name);
     if (hasControlChar(entry.name)) throw new Error(`${JSON.stringify(entry.name)} has a control character in its name`);
-    const st = fs.lstatSync(s); // lstat: a symlink or junction is seen as itself, never followed
-    if (st.isSymbolicLink() || !(st.isDirectory() || st.isFile())) throw new Error(`${s} is neither a regular file nor a folder (a symlink or special file is refused, not followed)`);
-    if (st.isDirectory()) copyDirRecursive(s, d);
-    else fs.copyFileSync(s, d);
+    // The listing's own type: a symlink or junction is seen as itself (Node reads a junction as a link), never followed.
+    if (entry.isSymbolicLink() || !(entry.isDirectory() || entry.isFile())) throw new Error(`${s} ${NOT_FILE_OR_FOLDER}`);
+    if (entry.isDirectory()) {
+      if (!fs.lstatSync(s).isDirectory()) throw new Error(`${s} ${NOT_FILE_OR_FOLDER}`);
+      copyDirRecursive(s, d);
+    } else copyFileOnce(s, d);
+  }
+}
+
+// A file is copied from ONE descriptor. It is opened without following
+// a link where the platform can, the descriptor is judged by fstat, and the name is pinned AFTER the open: it must still be the file the descriptor
+// holds (no link, same device and inode), or the stage refuses. The lstat-then-copyFileSync that stood here judged the name before the copy opened it,
+// so a name swapped between the two was followed. The release-notes.mjs readChangelog shape, used here for the same refusal.
+const NOT_FILE_OR_FOLDER = 'is neither a regular file nor a folder (a symlink or special file is refused, not followed)';
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+const LINK_OPEN_ERRORS = new Set(['ELOOP', 'EMLINK', 'EFTYPE']);
+function copyFileOnce(from, to) {
+  let fd;
+  try { fd = fs.openSync(from, OPEN_FLAGS); } catch (e) {
+    if (e && LINK_OPEN_ERRORS.has(e.code)) throw new Error(`${from} ${NOT_FILE_OR_FOLDER}`);
+    throw e;
+  }
+  try {
+    const open = fs.fstatSync(fd, { bigint: true });
+    if (!open.isFile()) throw new Error(`${from} ${NOT_FILE_OR_FOLDER}`);
+    const named = fs.lstatSync(from, { bigint: true });
+    if (named.isSymbolicLink() || named.dev !== open.dev || named.ino !== open.ino) throw new Error(`${from} changed while it was staged: refused, not followed`);
+    fs.writeFileSync(to, fs.readFileSync(fd), { mode: Number(open.mode & 0o777n) });
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -83,7 +109,7 @@ function replaceDescriptionField(text, newValue) {
   let end = i + 1;
   const v = lines[i].slice('description:'.length).trim();
   if (/^[>|][-+]?$/.test(v)) {
-    // A blank line inside a block scalar does not end it (CoalLedger T-43): the scan carries blanks through, ends after the last indented line,
+    // A blank line inside a block scalar does not end it: the scan carries blanks through, ends after the last indented line,
     // and stops at the next top-level field, so no tail of the old description is left in the frontmatter of a shipped SKILL.md.
     for (let j = i + 1; j < lines.length && /^(\s|$)/.test(lines[j]); j++) if (/\S/.test(lines[j])) end = j + 1;
   }
@@ -96,8 +122,13 @@ async function main() {
   const { frontmatterField } = await import('./lib/desc-cap.mjs');
   const { trimDescription, CLAUDE_AI_DESC_CAP } = await import('./lib/claude-ai-trim.mjs');
 
-  if (!fs.existsSync(pluginSkills)) {
-    console.error(`FAIL: ${pluginSkills} does not exist — run node scripts/build-plugin.mjs first.`);
+  // The folder is listed once, before anything is deleted, and "does not exist" is read from the listing's own
+  // ENOENT; the existsSync that stood here judged the name before the listing did. Any other failure to list it is a named FAIL too, never a raw crash.
+  let listed;
+  try { listed = fs.readdirSync(pluginSkills, { withFileTypes: true }); } catch (e) {
+    console.error(e.code === 'ENOENT'
+      ? `FAIL: ${pluginSkills} does not exist — run node scripts/build-plugin.mjs first.`
+      : `FAIL: ${pluginSkills} could not be listed (${e.code || e.message}) — run node scripts/build-plugin.mjs first.`);
     process.exitCode = 1;
     return;
   }
@@ -113,13 +144,13 @@ async function main() {
   // A dot name is not a skill: it is not staged, and the run names it on a `skipped <name>` line; a plain file is not a skill; a folder is one; a symlink,
   // junction or special entry is refused by name below, never skipped and never followed.
   const skills = [];
-  for (const entry of fs.readdirSync(pluginSkills, { withFileTypes: true }).sort(byCodeUnit)) {
+  for (const entry of listed.sort(byCodeUnit)) {
     if (entry.name.startsWith('.')) { console.log(`skipped ${entry.name}`); continue; } // named, never silent: a dot folder is not a skill
     const st = fs.lstatSync(path.join(pluginSkills, entry.name));
     if (st.isDirectory()) skills.push({ name: entry.name, refused: false });
     else if (st.isSymbolicLink() || !st.isFile()) skills.push({ name: entry.name, refused: true });
   }
-  // An EMPTY plugin/skills is a failure too (CoalLedger T-43): the loop below would never run and the workflow would attach no asset, reported as a success.
+  // An EMPTY plugin/skills is a failure too: the loop below would never run and the workflow would attach no asset, reported as a success.
   if (skills.length === 0) {
     console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run node scripts/build-plugin.mjs first.`);
     process.exitCode = 1;

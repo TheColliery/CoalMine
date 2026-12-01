@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// UMB-163 step 2's EXECUTOR. NOTHING here runs unless a room's own head has opted in: the
+// The EXECUTOR of the release-ZIP prune. NOTHING here runs unless a room's own head has opted in: the
 // workflow's own `if:` already gates the step on `vars.PRUNE_OLD_RELEASE_ZIPS == 'true'`
 // (a per-repo GitHub Actions variable, off by default, an owner/head UI click), and this file
 // checks the SAME flag again itself -- defense in depth, never trust one gate alone for a
@@ -21,7 +21,7 @@ const PER_PAGE = 100;
 const MAX_PAGES = 50; // 5,000 Releases: a repository past this is refused, never read halfway
 
 // Every page until a SHORT one (the last page may be exactly full: the next is then empty and ends the read). A pager that stopped at a fixed page count handed the selection a list missing
-// Releases, and a destructive step that reasons over "the older stable Releases" must never reason over a partial list (14h, CoalFace #9 = CoalLedger #7): at the cap on a full page this FAILS.
+// Releases, and a destructive step that reasons over "the older stable Releases" must never reason over a partial list: at the cap on a full page this FAILS.
 export async function listReleases(repo, token, fetchFn = fetch, maxPages = MAX_PAGES) {
   const releases = [];
   for (let page = 1; page <= maxPages; page++) {
