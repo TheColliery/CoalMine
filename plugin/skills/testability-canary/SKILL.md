@@ -2,6 +2,8 @@
 name: testability-canary
 description: >-
   Testability and design decoupling canary — checks for tight coupling, lack of Dependency Injection (DI), hardcoded constructors, Single Responsibility Principle (SRP) violations, and mockability gaps. Triggers on keywords: "/testability-canary", "testability-canary", "testability audit", "decoupling". Use when refactoring coupling, introducing DI, or making code unit-testable.
+metadata:
+  author: HetCreep <info@thecolliery.org>
 ---
 
 # Testability Canary (Decoupling & Mockability Audit)
@@ -73,5 +75,5 @@ Per-platform Heavy levers + Heavy-run durability: read `references/escalation.md
 
 **Entanglement:** after the report, if confirmed findings fall in another canary's domain, offer it once via `ask_question` (one line, max one offer): perf/N+1 → scale-canary · contract/serialization/config → drift-canary · failure-path/retry → resilience-audit · logging/metrics → telemetry-canary · coupling/DI → testability-canary · dependency/CVE → supply-chain-audit · unverified version-sensitive claim → source-grounding · missing/stale rule → gold-standard.
 
-**Self error-report:** if this skill misbehaves (contradictory instruction, broken procedure, wrong finding class), OFFER to file it at [the CoalMine issue form](https://github.com/TheColliery/CoalMine/issues/new/choose) with a user-reviewed summary — never auto-submit, never include unapproved code or paths.
+**Self error-report:** if this skill misbehaves (contradictory instruction, broken procedure, wrong finding class), OFFER to file it at [the CoalMine issue form](https://github.com/TheColliery/CoalMine/issues/new/choose) with a user-reviewed summary — never auto-submit, never include unapproved code or paths. A hook fault follows `references/problem-report.md`.
 

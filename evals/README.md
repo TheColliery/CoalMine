@@ -5,7 +5,7 @@ Measures one thing we have never measured: **does the skill actually help?**
 the plugin loaded, once without — and reports the score delta. The headline
 number is Δ, not the pass rate.
 
-Pilot scope: `rot-canary` only, 7 cases. Prove the shape, then the room extends
+Pilot scope: `rot-canary` with 8 cases (case 13: a finding in a throwaway probe beside the same finding in an instrument), plus five telemetry-canary cases: `evals/08-telemetry-sensitive-log/` (dirty), `evals/09-neg-telemetry-lookalike/` (clean look-alike), `evals/10-telemetry-nested-observability/` (logs shipped through the nested observability flag), `evals/11-telemetry-tail-consumer/` (logs shipped through `tail_consumers` with observability off) and `evals/12-telemetry-env-tail-consumer/` (a top-level `tail_consumers` that does not reach the `[env.production]` deploy). Prove the shape, then the room extends
 it toward the ~20 real cases Anthropic reports is enough to steer on.
 
 ---
@@ -92,11 +92,11 @@ one of the two so judge ≠ agent.
 
 ### Cost — estimated, not measured
 
-7 cases × 3 runs × 2 arms = **42 agent runs**, plus **42 LLM-judge calls** (one
-`llm` grader per case; the `regex` and `tool_used` graders are free).
+13 cases × 3 runs × 2 arms = **78 agent runs**, plus **84 LLM-judge calls** (one
+`llm` grader per case, two in case 08; the `regex` and `tool_used` graders are free).
 
 Order of magnitude, **⚠️ unverified — do not quote this without the marker:
-≈ $2–4 for the full suite, ≈ $1 for the `--runs 1` pilot.**
+≈ $3.7–7.4 for the full suite, ≈ $1.9 for the `--runs 1` pilot.** Scaled from the earlier 7-case estimate ($2–4 and $1), still never measured.
 That is arithmetic over assumed per-token prices, and prices and model IDs rot —
 check current Anthropic pricing before relying on it. The only
 trustworthy figure is the pilot's own top-level `cost_usd` in
@@ -106,7 +106,7 @@ trustworthy figure is the pilot's own top-level `cost_usd` in
 
 ## The cases
 
-Five where the skill should fire, two where it should not.
+The table covers the original seven rot-canary cases: five where the skill should fire and two where it should not. It excludes case 13 and the five telemetry-canary cases listed above.
 
 **Where the answer key comes from.** Every planted defect belongs to a class in
 rot-canary's own benchmark corpus — `silent-failure`, `resource-leak`,

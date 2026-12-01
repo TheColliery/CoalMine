@@ -10,16 +10,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { testSpawnPlan, HEAP_MB, TEST_TIMEOUT_MS, FILE_CLOCK_MS, RUN_TIMEOUT_MS, OUTER_TIMEOUT_MS, RUN_KILL_SIGNAL, WAVE_RUN } from './test-spawn.mjs';
+import { parseRunArgs, fileTimeLine } from './test-run.mjs';
+import { testSpawnPlan, HEAP_MB, TEST_TIMEOUT_MS, FILE_CLOCK_MS, RUN_TIMEOUT_MS, OUTER_TIMEOUT_MS, RUN_KILL_SIGNAL, TEST_RUN, WAVE_RUN } from './test-spawn.mjs';
 
 const ROOM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 test('test-spawn: the argv is the wave runner with the room numbers, then the file list after --', () => {
-  const { args } = testSpawnPlan(['a.test.mjs', 'b.test.mjs'], {});
-  assert.deepEqual(args, [WAVE_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(TEST_TIMEOUT_MS), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--', 'a.test.mjs', 'b.test.mjs']);
+  // Pinned to Node 24, where --test-timeout clocks each test: the default node of this box may be 22 (whole-file clock), see the next test.
+  const { args } = testSpawnPlan(['a.test.mjs', 'b.test.mjs'], {}, 24);
+  assert.deepEqual(args, [TEST_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(TEST_TIMEOUT_MS), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--', 'a.test.mjs', 'b.test.mjs']);
+  assert.equal(TEST_RUN, 'scripts/lib/test-run.mjs');
   assert.equal(WAVE_RUN, 'scripts/lib/wave-run.mjs');
   assert.ok(!args.includes('--serial'), 'files are admitted by the live reading, not run one at a time');
   assert.ok(!args.some((a) => a.startsWith('--test-')), 'the node --test flags are wave-run\'s own business (force-exit, the clock per test), not the plan\'s');
+});
+
+test('test-spawn: on Node 22 the --test-timeout value is the FILE clock (it clocks the whole file there); on Node 24 and later it is the per-test clock', () => {
+  const flagOf = (args) => args[args.indexOf('--file-timeout-ms') + 1];
+  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, 22).args), String(FILE_CLOCK_MS), 'Node 22 (whole-file clock)');
+  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, 24).args), String(TEST_TIMEOUT_MS), 'Node 24 (per test)');
+  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, 26).args), String(TEST_TIMEOUT_MS), 'Node 26 (per test)');
 });
 
 test('test-spawn: the per-test clock is a named, finite value above the slowest measured file (47.7 s, 2026-10-08) and not past two minutes', () => {
@@ -28,6 +38,13 @@ test('test-spawn: the per-test clock is a named, finite value above the slowest 
 
 test('test-spawn: the file clock is finite, above the slowest serial file and above the per-test clock', () => {
   assert.ok(Number.isInteger(FILE_CLOCK_MS) && FILE_CLOCK_MS > 47700 && FILE_CLOCK_MS > TEST_TIMEOUT_MS && FILE_CLOCK_MS < RUN_TIMEOUT_MS, String(FILE_CLOCK_MS));
+});
+
+// 29ix (c116): sized from CI readings of the runner, not from one box. The slowest Node 22 file held is secret-gate.test.mjs at 232,811 ms (Windows, CI run 44351624973,
+// job 134968603135, commit a58bfcc). The clock holds at least 1.5 times that reading.
+test('test-spawn: the file clock holds at least 1.5 times the slowest Node 22 file read on CI (232,811 ms, run 44351624973)', () => {
+  const SLOWEST_NODE22_FILE_MS = 232811;
+  assert.ok(FILE_CLOCK_MS >= Math.ceil(1.5 * SLOWEST_NODE22_FILE_MS), `${FILE_CLOCK_MS} < ${Math.ceil(1.5 * SLOWEST_NODE22_FILE_MS)}`);
 });
 
 test('test-spawn: the whole-run deadline is finite, above the measured serial suite (271 s, 2026-10-08), and the outer backstop around wave-run stays inside the gate job timeout (15 min)', () => {
@@ -59,7 +76,13 @@ test('test-spawn: scripts/test.mjs spawns its child with the plan argv, env, bac
 // ---- end to end: the REAL test.mjs, plan and wave runner, copied into a temp tree whose roster is one planted file ----
 // The per-test clock and the whole-run deadline are patched down in the COPY only (3 s and 6 s unless a test says otherwise). Every
 // run is bounded by its own 40 s timer that kills the whole tree, so a regression fails this test instead of hanging the suite.
-const COPIED = ['wave-run.mjs', 'machine-reading.mjs', 'stdout-sync.mjs'];
+const COPIED = ['wave-run.mjs', 'test-run.mjs', 'machine-reading.mjs', 'stdout-sync.mjs', 'test-notice.mjs'];
+// A patch whose target text is absent changes nothing, and a fixture that changes nothing passes for the wrong reason: fail loud instead.
+function patchOnce(src, from, to) {
+  assert.ok(src.includes(from), `the fixture's patch target is absent from test-spawn.mjs, so the copy would keep its own value: ${from}`);
+  return src.replace(from, to);
+}
+
 function plant(t, probeSource, testClockMs = 3000) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cm-testspawn-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
@@ -69,8 +92,8 @@ function plant(t, probeSource, testClockMs = 3000) {
   assert.notEqual(roster, runner, 'the roster in the copy was replaced');
   fs.writeFileSync(path.join(dir, 'scripts', 'test.mjs'), roster);
   const planSrc = fs.readFileSync(path.join(ROOM, 'scripts', 'lib', 'test-spawn.mjs'), 'utf8');
-  const plan = planSrc.replace('TEST_TIMEOUT_MS = 120000', `TEST_TIMEOUT_MS = ${testClockMs}`).replace('RUN_TIMEOUT_MS = 600000', `RUN_TIMEOUT_MS = ${PLANT_RUN_MS}`);
-  assert.notEqual(plan, planSrc, 'the numbers in the copy were patched');
+  // The file clock is patched with the per-test one: on Node 22 the flag carries the file clock (fileTimeoutFlagMs), so the copy's clock stays the one the fixture set on every leg.
+  const plan = patchOnce(patchOnce(patchOnce(planSrc, 'TEST_TIMEOUT_MS = 120000', `TEST_TIMEOUT_MS = ${testClockMs}`), 'FILE_CLOCK_MS = 420000', `FILE_CLOCK_MS = ${testClockMs}`), 'RUN_TIMEOUT_MS = 600000', `RUN_TIMEOUT_MS = ${PLANT_RUN_MS}`);
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'test-spawn.mjs'), plan);
   for (const f of COPIED) fs.copyFileSync(path.join(ROOM, 'scripts', 'lib', f), path.join(dir, 'scripts', 'lib', f));
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'probe.test.mjs'), probeSource);
@@ -156,4 +179,32 @@ test('test-spawn (run) TAP-names MUST, control: a file whose named test passes i
   const r = await runPlanted(dir);
   assert.equal(r.code, 0, r.out.slice(-500));
   assert.doesNotMatch(r.out, /VACUOUS/);
+});
+
+// 29ix (c116): the CI gate reads each file's wall time from its job log, so every file prints one `file <path> <ms> ms <STATUS>` line, a PASS included
+// (the wave runner's own CLI prints only the files that did not pass, and no time at all).
+test('test-spawn (run) TIMES: every file prints its own wall time on its own line, a PASS included', async (t) => {
+  const dir = plant(t, "import test from 'node:test';\ntest('a named test that passes', () => {});\n");
+  const r = await runPlanted(dir);
+  assert.equal(r.code, 0, r.out.slice(-500));
+  assert.match(r.out, /^file scripts\/lib\/probe\.test\.mjs \d+ ms PASS$/m, r.out.slice(-600));
+});
+
+// 29ix: the room's runner reads its flags strictly (an unknown flag, a missing number or an empty roster is a usage error, never a default) and prints one timing line per file.
+test('test-run: the flags are read strictly; a missing number, an unknown flag or an empty roster is a usage error, and the file line carries the path, whole milliseconds and the status', () => {
+  const ok = parseRunArgs(['--heap-mb', '2048', '--file-timeout-ms', '120000', '--deadline-ms', '600000', '--', 'a.test.mjs']);
+  assert.deepEqual(ok, { files: ['a.test.mjs'], heapMb: 2048, fileTimeoutMs: 120000, deadlineMs: 600000 });
+  assert.throws(() => parseRunArgs(['--heap-mb', '2048', '--file-timeout-ms', '120000', '--', 'a.test.mjs']), /--deadline-ms is required/);
+  assert.throws(() => parseRunArgs(['--heap-mb', '0', '--file-timeout-ms', '1', '--deadline-ms', '1', '--', 'a.test.mjs']), /positive whole number/);
+  assert.throws(() => parseRunArgs(['--serial', '--heap-mb', '1', '--file-timeout-ms', '1', '--deadline-ms', '1', '--', 'a.test.mjs']), /unknown argument: --serial/);
+  assert.throws(() => parseRunArgs(['--heap-mb', '1', '--file-timeout-ms', '1', '--deadline-ms', '1']), /no test files/);
+  assert.equal(fileTimeLine('scripts/a.test.mjs', 1234.6, 'PASS'), 'file scripts/a.test.mjs 1235 ms PASS');
+});
+
+// 3.28.4 (i44 MEDIUM, c118): the runner answers --help with its usage on stdout and exits 0, before any required-number check, and does no work.
+test('test-run: --help prints the usage on stdout and exits 0, with no run started (the required numbers are not asked for)', () => {
+  const r = spawnSync(process.execPath, [path.join(ROOM, 'scripts', 'lib', 'test-run.mjs'), '--help'], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^usage: test-run\.mjs /m, r.stdout);
+  assert.equal(parseRunArgs(['-h']).help, true);
 });

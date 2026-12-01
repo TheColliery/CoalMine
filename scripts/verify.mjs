@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// ponytail: 974 lines on purpose -- one gate: the section order is the report, and the libraries loaded once near the top are read by sections further down, so a per-section split would thread them through every seam
 // CoalMine verify — check repo integrity (skills, manifests, hooks), the committed
 // plugin/ dist (byte-sync vs source, no unresolved markers, no orphans), and,
 // optionally, an install target. Cross-platform. Exit 0 = PASS, 1 = FAIL.
@@ -11,27 +12,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadShared, renderSkillMd, listSkills, SHARED_REFERENCES } from './lib/render.mjs';
-import { TARGETS } from './lib/targets.mjs';
-import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
-import { stripJsonc } from './lib/jsonc.mjs';
-import { REGION_TARGETS, extractRegion } from './lib/shared-regions.mjs';
-import { checkTracked } from './lib/consistency.mjs';
-import { checkDistChangelog } from './lib/dist-changelog.mjs';
-import { checkConfigKeys, checkConfigReadPath } from './lib/config-keys.mjs';
-import { checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, collectSurfaces, applyCheckIgnoreProbe } from './lib/pointer-check.mjs';
-import { verifyAgainstManifest } from './lib/manifest.mjs';
-import { gitEnv } from './lib/git-env.mjs';
-import { MAX_DOC_BYTES, readRepoFileBounded } from './lib/repo-fs.mjs';
-import { descriptionCapCheck, DESC_CAP } from './lib/desc-cap.mjs';
+// r30a B (i81 class (ii)): NO lib is imported statically. A static import links before the first try, so one absent lib killed the gate
+// with ERR_MODULE_NOT_FOUND and no FAIL line. Each lib loads below in its own try (loadLib): a broken one is ONE named FAIL, and a check that
+// needs it fails by name (its call is undefined) while the other checks still run.
+let loadShared, renderSkillMd, listSkills, SHARED_REFERENCES, TARGETS, CONFIG_SCHEMA, validateValue, stripJsonc, REGION_TARGETS, extractRegion;
+let checkTracked, checkDistChangelog, checkConfigKeys, checkConfigReadPath, checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN;
+let collectSurfaces, applyCheckIgnoreProbe, verifyAgainstManifest, MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded, readRepoBytesBounded;
+let descriptionCapCheck, DESC_CAP;
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const libUrl = (file) => pathToFileURL(path.join(repo, 'scripts', 'lib', file)).href;
+// c36 item 3.2: every file this gate reads goes through the bounded reader (repo-fs.mjs), rooted at the repo. A refusal (missing,
+// a link, not a plain file inside the repo, over the bound) throws a named error where the old read threw, so each site keeps its failure path.
+const readText = (abs, root = repo, max = MAX_DOC_BYTES) => {
+  const text = readRepoFileBounded(abs, root, max);
+  if (text === null) throw new Error(`${path.relative(repo, abs)} is missing, not a plain file inside the repo, or over ${max} bytes`);
+  return text;
+};
 // Leading-BOM strip for the new 1.6 block below, built from a char code rather than
 // a hand-typed escape sequence (this file's other BOM strips elsewhere are untouched).
 const BOM_RE = new RegExp('^' + String.fromCharCode(0xfeff));
 let ok = true;
 const pass = (m) => console.log('  ok   ' + m);
 const fail = (m) => { ok = false; console.log('  FAIL ' + m); };
+// Loads one lib; a failure is one named FAIL and null, so its bindings stay undefined and only the checks that call it fail.
+async function loadLib(file) {
+  try { return await import(libUrl(file)); }
+  catch (e) { fail(`${file} did not load: ${e.message}`); return null; }
+}
+({ loadShared, renderSkillMd, listSkills, SHARED_REFERENCES } = (await loadLib('render.mjs')) ?? {});
+({ TARGETS } = (await loadLib('targets.mjs')) ?? {});
+({ CONFIG_SCHEMA, validateValue } = (await loadLib('config-schema.mjs')) ?? {});
+({ stripJsonc } = (await loadLib('jsonc.mjs')) ?? {});
+({ REGION_TARGETS, extractRegion } = (await loadLib('shared-regions.mjs')) ?? {});
+({ checkTracked } = (await loadLib('consistency.mjs')) ?? {});
+({ checkDistChangelog } = (await loadLib('dist-changelog.mjs')) ?? {});
+({ checkConfigKeys, checkConfigReadPath } = (await loadLib('config-keys.mjs')) ?? {});
+({ checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, collectSurfaces, applyCheckIgnoreProbe } = (await loadLib('pointer-check.mjs')) ?? {});
+({ verifyAgainstManifest } = (await loadLib('manifest.mjs')) ?? {});
+// A literal specifier with a const destructure: the git-spawn census reads where gitEnv comes from only in this form.
+const { gitEnv } = await import('./lib/git-env.mjs').catch((e) => { fail(`git-env.mjs did not load: ${e.message}`); return {}; });
+({ MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded, readRepoBytesBounded } = (await loadLib('repo-fs.mjs')) ?? {});
+({ descriptionCapCheck, DESC_CAP } = (await loadLib('desc-cap.mjs')) ?? {});
+// r30a A1: every git child is bounded in code. A git that was killed (a deadline, a signal) did not answer, which is a FAIL that names it.
+const GIT_TIMEOUT_MS = 30000;
 
 // 1. skills
 const skillsSrc = path.join(repo, 'skills');
@@ -46,7 +70,7 @@ for (const s of skills) {
   const md = path.join(skillsSrc, s, 'SKILL.md');
   if (!fs.existsSync(md)) { fail(`${s}: SKILL.md missing`); continue; }
   let src;
-  try { src = fs.readFileSync(md, 'utf8'); }
+  try { src = readText(md, repo); }
   catch (e) { fail(`${s}: SKILL.md unreadable: ${e.message}`); continue; }
 
   // Extract YAML frontmatter (between the first two "---" delimiters)
@@ -89,7 +113,7 @@ if (fs.existsSync(commandsDir)) {
 }
 for (const [label, p, isSkill] of descTargets) {
   try {
-    const { len, over } = descriptionCapCheck(fs.readFileSync(p, 'utf8'));
+    const { len, over } = descriptionCapCheck(readText(p, repo));
     if (isSkill && len === 0) fail(`${label}: frontmatter description missing/unparsed`);
     else if (over) fail(`${label}: description+when_to_use ${len} chars exceeds the ${DESC_CAP}-char cap`);
     else pass(`${label}: ${len} chars (cap ${DESC_CAP})`);
@@ -105,7 +129,7 @@ for (const [label, p, isSkill] of descTargets) {
 {
   const pluginJsonPath = path.join(repo, '.claude-plugin', 'plugin.json');
   try {
-    const pj = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf8').replace(BOM_RE, ''));
+    const pj = JSON.parse(readText(pluginJsonPath, repo).replace(BOM_RE, ''));
     const len = typeof pj.description === 'string' ? pj.description.length : 0;
     if (!pj.description) fail('.claude-plugin/plugin.json: description missing');
     else if (len > DESC_CAP) fail(`.claude-plugin/plugin.json: description ${len} chars exceeds the ${DESC_CAP}-char cap`);
@@ -118,7 +142,7 @@ console.log('manifests:');
 for (const m of ['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'hooks/hooks.json']) {
   const p = path.join(repo, m);
   if (!fs.existsSync(p)) { fail(`${m} missing`); continue; }
-  try { JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')); pass(m); } catch (e) { fail(`${m} invalid JSON: ${e.message}`); }
+  try { JSON.parse(readText(p, repo).replace(/^\uFEFF/, '')); pass(m); } catch (e) { fail(`${m} invalid JSON: ${e.message}`); }
 }
 
 // 15b5 CWK2-039 (CWK2-027 gate half): the Claude Code hook manifests are held to the exec form (hooks-safety.md section 3, the vendor's hooks reference):
@@ -130,7 +154,7 @@ for (const m of ['hooks/hooks.json', 'plugin/hooks/hooks.json']) {
   const p = path.join(repo, m);
   if (!fs.existsSync(p)) { if (m.startsWith('plugin/')) continue; fail(`${m} missing`); continue; }
   try {
-    const cfg = JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
+    const cfg = JSON.parse(readText(p, repo).replace(/^\uFEFF/, ''));
     let handlers = 0;
     for (const [event, groups] of Object.entries(cfg.hooks || {})) {
       for (const g of Array.isArray(groups) ? groups : []) {
@@ -153,8 +177,11 @@ for (const m of ['hooks/hooks.json', 'plugin/hooks/hooks.json']) {
 const configPath = path.join(repo, '.coalmine.json');
 if (fs.existsSync(configPath)) {
   console.log('config (.coalmine.json):');
-  try {
-    const content = fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '');
+  // The byte bound comes before the strip, as in configure.mjs and the hooks (28c).
+  const raw = readRepoFileBounded(configPath, repo, MAX_CONFIG_BYTES);
+  if (raw === null) fail(`.coalmine.json is not a readable regular file of at most ${MAX_CONFIG_BYTES} bytes`);
+  else try {
+    const content = raw.replace(/^\uFEFF/, '');
     const cleanJson = stripJsonc(content);
     const cfg = JSON.parse(cleanJson);
     // Keys and types come from one table — scripts/lib/config-schema.mjs —
@@ -231,7 +258,7 @@ try {
     schemaKeys: CONFIG_SCHEMA.map((e) => e.key),
     mdFiles: skillMd,
     hookFiles: hookJs,
-    read: (f) => fs.readFileSync(path.join(repo, f), 'utf8'),
+    read: (f) => readText(path.join(repo, f), repo),
     // The room's own key table: a first cell there is a key CLAIM regardless of shape, so
     // this is the one surface where a lowercase key is catchable. Region-bounded (measured:
     // unbounded it would fire on the Commands table's 2 slash-command rows; bounded, 8/8
@@ -262,14 +289,18 @@ console.log('config read path:');
 try {
   const surfaces = [];
   let sharedForRead = null;
-  try { sharedForRead = loadShared(path.join(skillsSrc, '_shared')); } catch {}
+  try { sharedForRead = loadShared(path.join(skillsSrc, '_shared')); }
+  catch (e) { fail(`skills/_shared did not load, so no skill can be rendered for the read-path check: ${e.message}`); }
+  // r30a A2: a skill is checked RENDERED or not at all. The raw text would fail every skill for the shared footer it inherits, so there is no raw fallback.
   for (const sk of skills) {
-    try { surfaces.push({ label: `skills/${sk}/SKILL.md`, text: sharedForRead ? renderSkillMd(path.join(skillsSrc, sk), sharedForRead) : fs.readFileSync(path.join(skillsSrc, sk, 'SKILL.md'), 'utf8') }); }
+    if (!sharedForRead) break;
+    try { surfaces.push({ label: `skills/${sk}/SKILL.md`, text: renderSkillMd(path.join(skillsSrc, sk), sharedForRead) }); }
     catch (e) { fail(`could not render skills/${sk}/SKILL.md: ${e.message}`); }
   }
   const cmdDir = path.join(repo, 'commands');
   for (const f of (fs.existsSync(cmdDir) ? fs.readdirSync(cmdDir) : []).filter((x) => x.endsWith('.md'))) {
-    try { surfaces.push({ label: `commands/${f}`, text: fs.readFileSync(path.join(cmdDir, f), 'utf8') }); } catch {}
+    try { surfaces.push({ label: `commands/${f}`, text: readText(path.join(cmdDir, f), repo) }); }
+    catch (e) { fail(`could not read commands/${f}: ${e.message}`); }
   }
   // platform-configs/*.template (INSPECT MEDIUM-1): a FOURTH surface class both sweeps missed
   // and the first cut of this gate was structurally blind to -- CoalLedger's own MED-1 shape
@@ -277,7 +308,8 @@ try {
   // a bare-read instruction here reaches an agent we never see. Walked, never enumerated.
   const pcDir = path.join(repo, 'platform-configs');
   for (const f of (fs.existsSync(pcDir) ? fs.readdirSync(pcDir) : []).filter((x) => x.endsWith('.template'))) {
-    try { surfaces.push({ label: `platform-configs/${f}`, text: fs.readFileSync(path.join(pcDir, f), 'utf8') }); } catch {}
+    try { surfaces.push({ label: `platform-configs/${f}`, text: readText(path.join(pcDir, f), repo) }); }
+    catch (e) { fail(`could not read platform-configs/${f}: ${e.message}`); }
   }
   const findings = checkConfigReadPath({ surfaces });
   if (findings.length === 0) pass(`across ${surfaces.length} agent surfaces, every config mention is governed by a rail (universal, or the global tier on its own line)`);
@@ -306,8 +338,11 @@ try {
 //     to neither reddens the gate instead of going unread.
 console.log('pointers:');
 try {
-  const lsAll = spawnSync('git', ['ls-files', '-z'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8' }); // R14 / B-u2-L7: -z, so a newline or quote in a name cannot split or quote it
-  if (lsAll.error || lsAll.status !== 0) {
+  const lsAll = spawnSync('git', ['ls-files', '-z'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8', timeout: GIT_TIMEOUT_MS }); // R14 / B-u2-L7: -z, so a newline or quote in a name cannot split or quote it
+  if (lsAll.signal || (lsAll.error && lsAll.error.code !== 'ENOENT')) {
+    // r30a A1: a timeout or a signal is not an answer. Only a missing git binary keeps the visible skip below.
+    fail(`pointer check: git ls-files did not answer (${lsAll.signal ? 'killed by ' + lsAll.signal : lsAll.error.code}), so the pointer gate did not run`);
+  } else if (lsAll.error || lsAll.status !== 0) {
     // A VISIBLE skip, never a silent carve-out: no git means no durability answer.
     console.log('  --   pointer check: git unavailable — cannot tell a tracked path from an untracked one; skipped');
   } else {
@@ -369,11 +404,11 @@ try {
       ['evals/', 'eval fixtures are deliberately broken code, not ship-text'],
       ['platform-configs/', 'templates that ship INTO a user tree; their paths are the USER\'s'],
       ['plugin/', 'generated from skills/ -- a finding here duplicates its source'],
+      ['assets/', 'the plugin icon: a binary PNG with no prose; its bytes are checked against plugin/assets/ by the byte compare in the plugin block'],
       ['.gitattributes', 'a pattern file; no prose'],
       ['.gitignore', 'a pattern file; no prose'],
       ['.markdownlint.json', 'JSON carries no comments'],
       ['.claude-plugin/', 'JSON manifests; no comments, and their paths are gate-checked elsewhere'],
-      ['.github/FUNDING.yml', 'GitHub config, no prose'],
       ['.github/dependabot.yml', 'GitHub config, no prose'],
       ['.github/scripts/lcov-to-cobertura.mjs', 'byte-identical copy of the org template converter (UMB-124) on no walked surface (DEFAULT_SURFACE_PLAN has no .github/scripts/ row), so the accounting fails without a declaration; its comments hold 0 pointer candidates (re-derive: pointerCandidates over its // and * lines), so nothing is hidden today, and were it ever walked a finding could only be closed by editing a file this room does not own'],
       ['LICENSE', 'legal text, not ours to edit'],
@@ -385,11 +420,14 @@ try {
       ['skill-meta.json', 'three intent strings per skill; JSON, no comments'],
       ['.gitbook.yaml', 'UMB-169: three fixed keys, no comments, no pointer candidates'],
       ['SUMMARY.md', 'UMB-169: a GitBook nav list, not ship-text prose; not in DEFAULT_SURFACE_PLAN because pointerCandidates() over it returns 0 (a plan row would be vacuous), but its links ARE re-checked on every push by link-check.mjs (see .github/workflows/link-check.yml), which fails on a dead entry -- coverage lives in a live gate, not a one-time human check'],
-      ['scripts/lib/r12-open-spy.cjs', 'R12: a test-only --require preload (CJS by necessity: NODE_OPTIONS --require); scripts/ is not shipped and its comments cite only fixtures and a sibling test helper by bare name'],
+      ['scripts/lib/fixtures/', 'c36 item 1: byte-exact captures of released CoalMine artefacts (the 35d6bc9 hook wrapper the adoption test reads); the bytes ARE the fixture, so they are never edited, and a pointer candidate in them could only be closed by editing the captured release'],
+      ['scripts/lib/r12-open-spy.cjs','R12: a test-only --require preload (CJS by necessity: NODE_OPTIONS --require); scripts/ is not shipped and its comments cite only fixtures and a sibling test helper by bare name'],
+      ['scripts/lib/write-spy.cjs','r30a c157 (v): a test-only --require preload that tears one write (CJS by necessity: NODE_OPTIONS --require); scripts/ is not shipped, and its comments cite no pointer candidate'],
+      ['scripts/lib/rename-spy.cjs','r30a c158: a test-only --require preload that refuses one rename with EPERM (CJS by necessity: NODE_OPTIONS --require); scripts/ is not shipped, and its comments cite no pointer candidate'],
       ['.coderabbit.yaml', 'CWK-120 (c): a fixed-schema YAML config; its comments cite hooks-safety.md/scripts-quality.md/DOC-PATTERN.md/SKILL-REPO-PATTERN.md by bare filename (no backticks, no /) and the vendor docs by URL, so pointerCandidates() -- which reads only backtick-wrapped, /-bearing tokens -- returns 0 over it; a plan row would be vacuous'],
     ];
     const declaredOut = (f) => DECLARED_OUT.some(([pre]) => f.startsWith(pre) || f.endsWith('/' + pre));
-    const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+    const read = (p) => { try { return readText(p, repo); } catch { return null; } };
     // SURFACE PLAN, DECLARED (CWK-090 fix 3) -- what this block used to hard-code as five
     // separate for-loops is now DATA (`DEFAULT_SURFACE_PLAN`, pointer-check.mjs), driven
     // here with THIS room's own fs IO. CoalHearth's finding: "scripts/ comments are a
@@ -403,7 +441,7 @@ try {
     const hashComments = (src) => src.split('\n').filter((l) => /^\s*#/.test(l)).join('\n');
     const surfaces = collectSurfaces(repo, DEFAULT_SURFACE_PLAN, {
       // 09a: a source file DECLARED OUT above is not walked, as the table's own header says (it used to bind only files outside the plan's walk).
-      join: path.join, walkMd, walkSrc: (...args) => walkSrc(...args).filter((p) => !declaredOut(rel(p))), read, rel, commentLines, hashComments,
+      join: path.join, realpath: (p) => fs.realpathSync.native(p), walkMd, walkSrc: (...args) => walkSrc(...args).filter((p) => !declaredOut(rel(p))), read, rel, commentLines, hashComments,
     });
 
     // AGENT INSTALL HOMES, derived from the tool's OWN TARGETS map rather than enumerated:
@@ -580,7 +618,7 @@ try {
     // site consumes it, it does not own it.
     const ignoredRoots = applyCheckIgnoreProbe({
       toProbe, fail,
-      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8', input }),
+      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, env: gitEnv(path.dirname(repo)), encoding: 'utf8', input, timeout: GIT_TIMEOUT_MS }),
     });
 
     const findings = checkPointers({
@@ -641,10 +679,11 @@ for (const h of ['hooks/rot-canary-touch.js', 'hooks/rot-canary-stop.js', 'hooks
 
 // 3.5 shared regions inside standalone hooks — must match their partial byte-for-byte
 console.log('shared regions:');
-for (const t of REGION_TARGETS) {
+if (!REGION_TARGETS || !SHARED_REFERENCES) fail('shared regions not checked: shared-regions.mjs or render.mjs did not load (named above)');
+for (const t of REGION_TARGETS ?? []) {
   try {
-    const partial = fs.readFileSync(path.join(repo, t.partial), 'utf8');
-    const cur = fs.readFileSync(path.join(repo, t.file), 'utf8');
+    const partial = readText(path.join(repo, t.partial), repo);
+    const cur = readText(path.join(repo, t.file), repo);
     const got = extractRegion(cur, t.name, t.comment);
     const want = (partial.endsWith('\n') ? partial : partial + '\n').replace(/\r\n/g, '\n');
     if (got === null) fail(`${t.file}: shared region '${t.name}' markers missing`);
@@ -658,10 +697,26 @@ for (const t of REGION_TARGETS) {
 // Basenames the build injects from skills/_shared/references/ into every skill's
 // references/ — they have no per-skill source, so compareAux must not treat them
 // as orphans; they are byte-checked against the shared source separately below.
-const SHARED_REF_NAMES = new Set(SHARED_REFERENCES.map((r) => r.name));
+const SHARED_REF_NAMES = new Set((SHARED_REFERENCES ?? []).map((r) => r.name));
 
 // Aux files (references/, skill-meta.json) ship verbatim — byte-compare both
 // directions so a hand-edited or orphaned dist file can never reach the marketplace.
+// A shipped copy compares BYTE for byte. The UTF-8 text decode cannot see a change inside a binary file (a PNG icon: two different bytes can decode to the same
+// U+FFFD), so the text compare runs only when both files decode losslessly, where CRLF is the one difference it tolerates, as before. Plain files inside the repo, bounded.
+function shippedBytes(abs) {
+  // The room's bounded reader: it refuses a link, checks the open handle, and reads by size. Null means absent, refused, over the bound or unreadable.
+  const buf = readRepoBytesBounded(abs, repo, MAX_DOC_BYTES);
+  if (buf === null) throw new Error(`${path.relative(repo, abs)} is not a plain file within ${MAX_DOC_BYTES} bytes`);
+  return buf;
+}
+function sameShippedBytes(a, b) {
+  const x = shippedBytes(a);
+  const y = shippedBytes(b);
+  if (x.equals(y)) return true;
+  const lossless = (buf) => Buffer.from(buf.toString('utf8'), 'utf8').equals(buf);
+  if (!lossless(x) || !lossless(y)) return false;
+  return x.toString('utf8').replace(/\r\n/g, '\n') === y.toString('utf8').replace(/\r\n/g, '\n');
+}
 function compareAux(srcDir, dstDir, label) {
   try {
     const srcEntries = fs.readdirSync(srcDir, { withFileTypes: true });
@@ -675,7 +730,7 @@ function compareAux(srcDir, dstDir, label) {
       } else {
         try {
           if (!fs.existsSync(dp)) fail(`${label}/${e.name} missing — run: node scripts/build-plugin.mjs`);
-          else if (fs.readFileSync(sp, 'utf8').replace(/\r\n/g, '\n') !== fs.readFileSync(dp, 'utf8').replace(/\r\n/g, '\n')) fail(`${label}/${e.name} STALE vs source — run: node scripts/build-plugin.mjs`);
+          else if (!sameShippedBytes(sp, dp)) fail(`${label}/${e.name} STALE vs source — run: node scripts/build-plugin.mjs`);
         } catch (err) { fail(`${label}/${e.name} compare failed: ${err.message}`); }
       }
     }
@@ -705,7 +760,7 @@ function checkSharedReferences(skills, shared) {
       const dp = path.join(pluginDir, 'skills', s, 'references', r.name);
       if (!fs.existsSync(dp)) { fail(`plugin/skills/${s}/references/${r.name} missing — run: node scripts/build-plugin.mjs`); continue; }
       try {
-        if (fs.readFileSync(dp, 'utf8').replace(/\r\n/g, '\n') !== want) fail(`plugin/skills/${s}/references/${r.name} STALE vs skills/_shared/references/${r.name} — run: node scripts/build-plugin.mjs`);
+        if (readText(dp, repo).replace(/\r\n/g, '\n') !== want) fail(`plugin/skills/${s}/references/${r.name} STALE vs skills/_shared/references/${r.name} — run: node scripts/build-plugin.mjs`);
         else pass(`plugin/skills/${s}/references/${r.name} in sync (shared)`);
       } catch (e) { fail(`plugin/skills/${s}/references/${r.name} compare failed: ${e.message}`); }
     }
@@ -725,7 +780,7 @@ if (!fs.existsSync(pluginDir)) {
     const distMd = path.join(pluginDir, 'skills', s, 'SKILL.md');
     if (!fs.existsSync(distMd)) { fail(`plugin/skills/${s} missing — run: node scripts/build-plugin.mjs`); continue; }
     let got;
-    try { got = fs.readFileSync(distMd, 'utf8'); }
+    try { got = readText(distMd, repo); }
     catch (e) { fail(`plugin/skills/${s} unreadable: ${e.message}`); continue; }
     if (got.includes('<!-- SHARED:')) { fail(`plugin/skills/${s} contains unresolved template markers — run: node scripts/build-plugin.mjs`); continue; }
     let want;
@@ -742,7 +797,7 @@ if (!fs.existsSync(pluginDir)) {
     const pluginEntries = fs.readdirSync(pluginDir, { withFileTypes: true });
     for (const e of pluginEntries) {
       if (e.isDirectory()) {
-        if (!['skills', 'hooks', '.claude-plugin', 'agents', 'commands'].includes(e.name)) {
+        if (!['skills', 'hooks', '.claude-plugin', 'agents', 'commands', 'assets'].includes(e.name)) {
           fail(`plugin/${e.name} is an orphan directory — run: node scripts/build-plugin.mjs`);
         }
       } else if (!['README.md', 'plugin.json', 'hooks.json'].includes(e.name)) { // plugin.json + hooks.json: the Antigravity plugin files (CWK-202), authored at plugin-src/
@@ -795,7 +850,7 @@ if (!fs.existsSync(pluginDir)) {
     }
   } catch (e) { fail(`plugin/.claude-plugin check failed: ${e.message}`); }
   // Bundled extras (agents/, commands/) ship verbatim — both-direction guarantee.
-  for (const extra of ['agents', 'commands']) {
+  for (const extra of ['agents', 'commands', 'assets']) {
     const src = path.join(repo, extra);
     const dist = path.join(pluginDir, extra);
     if (fs.existsSync(src)) {
@@ -811,8 +866,8 @@ if (!fs.existsSync(pluginDir)) {
     const readmeDist = path.join(pluginDir, 'README.md');
     if (!fs.existsSync(readmeSrc)) fail('plugin-src/README.md missing — the plugin folder ships a README');
     else if (!fs.existsSync(readmeDist)) fail('plugin/README.md missing — run: node scripts/build-plugin.mjs');
-    else if (fs.readFileSync(readmeSrc, 'utf8').replace(/\r\n/g, '\n') !== fs.readFileSync(readmeDist, 'utf8').replace(/\r\n/g, '\n')) fail('plugin/README.md STALE vs plugin-src/README.md — run: node scripts/build-plugin.mjs');
-    else if (fs.readFileSync(readmeDist, 'utf8').split(/\s+/).filter(Boolean).length < 40) fail('plugin/README.md is under 40 words (the directory minimum)');
+    else if (readText(readmeSrc, repo).replace(/\r\n/g, '\n') !== readText(readmeDist, repo).replace(/\r\n/g, '\n')) fail('plugin/README.md STALE vs plugin-src/README.md — run: node scripts/build-plugin.mjs');
+    else if (readText(readmeDist, repo).split(/\s+/).filter(Boolean).length < 40) fail('plugin/README.md is under 40 words (the directory minimum)');
     else pass('plugin/README.md in sync (>= 40 words)');
   } catch (e) { fail(`plugin/README.md check failed: ${e.message}`); }
   // CWK-202 (09b): the native Antigravity plugin. plugin/plugin.json + plugin/hooks.json ship from plugin-src/ (build-plugin.mjs copies them) and AG runs a hook command from
@@ -826,15 +881,15 @@ if (!fs.existsSync(pluginDir)) {
       const distF = path.join(pluginDir, f);
       if (!fs.existsSync(srcF)) { fail(`plugin-src/${f} missing - the plugin folder ships it for Antigravity`); continue; }
       if (!fs.existsSync(distF)) { fail(`plugin/${f} missing - run: node scripts/build-plugin.mjs`); continue; }
-      if (fs.readFileSync(srcF, 'utf8').replace(/\r\n/g, '\n') !== fs.readFileSync(distF, 'utf8').replace(/\r\n/g, '\n')) fail(`plugin/${f} STALE vs plugin-src/${f} - run: node scripts/build-plugin.mjs`);
+      if (readText(srcF, repo).replace(/\r\n/g, '\n') !== readText(distF, repo).replace(/\r\n/g, '\n')) fail(`plugin/${f} STALE vs plugin-src/${f} - run: node scripts/build-plugin.mjs`);
       else pass(`plugin/${f} in sync`);
     }
     if (fs.existsSync(path.join(pluginDir, 'plugin.json'))) {
-      const am = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
+      const am = JSON.parse(readText(path.join(pluginDir, 'plugin.json'), repo));
       if (am.name === 'coalmine') pass("plugin/plugin.json name = 'coalmine'"); else fail(`plugin/plugin.json name = '${am.name}' (want 'coalmine')`);
     }
     if (fs.existsSync(path.join(pluginDir, 'hooks.json'))) {
-      const ah = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks.json'), 'utf8'));
+      const ah = JSON.parse(readText(path.join(pluginDir, 'hooks.json'), repo));
       let handlers = 0;
       for (const [hookName, spec] of Object.entries(ah)) {
         for (const [event, entries] of Object.entries(spec)) {
@@ -863,13 +918,13 @@ if (!fs.existsSync(pluginDir)) {
     const distFile = path.join(pluginDir, f);
     if (!fs.existsSync(distFile)) { fail(`plugin/${f} missing — run: node scripts/build-plugin.mjs`); continue; }
     try {
-      if (fs.readFileSync(path.join(repo, f), 'utf8').replace(/\r\n/g, '\n') !== fs.readFileSync(distFile, 'utf8').replace(/\r\n/g, '\n')) {
+      if (readText(path.join(repo, f), repo).replace(/\r\n/g, '\n') !== readText(distFile, repo).replace(/\r\n/g, '\n')) {
         fail(`plugin/${f} STALE vs ${f} — run: node scripts/build-plugin.mjs`);
       } else pass(`plugin/${f} in sync`);
     } catch (e) { fail(`plugin/${f} compare failed: ${e.message}`); }
   }
   try {
-    const mkt = JSON.parse(fs.readFileSync(path.join(repo, '.claude-plugin', 'marketplace.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const mkt = JSON.parse(readText(path.join(repo, '.claude-plugin', 'marketplace.json'), repo).replace(/^\uFEFF/, ''));
     const srcField = mkt.plugins?.[0]?.source;
     if (srcField === './plugin') pass('marketplace serves ./plugin (conformed dist)');
     else fail(`marketplace plugins[0].source is ${JSON.stringify(srcField)} — must be "./plugin" so installs get conformed skills`);

@@ -17,7 +17,7 @@ permissions:
 # dist-sync. Two different questions, two different exempt sets; collapsing them into one
 # shared list would be wrong for whichever workflow lost.
 env:
-  DOCS_GLOBS: "*.md **/*.md LICENSE"
+  DOCS_GLOBS: "*.md **/*.md LICENSE NOTICE"
 
 # cancel-in-progress: TRUE -- a superseded CodeQL run simply never uploads its SARIF, and the
 # previous analysis stands; nothing is left half-written. The newer push analyzes the newer tree,
@@ -203,7 +203,7 @@ jobs:
             {
               echo "### analyze (javascript): NO ANALYSIS RAN -- this is not a clean bill of health"
               echo ""
-              echo "Every changed path is markdown or LICENSE, which CodeQL does not analyze, so"
+              echo "Every changed path is markdown, LICENSE or NOTICE, which CodeQL does not analyze, so"
               echo "**no query was executed and no SARIF was uploaded.** The previous analysis for"
               echo "this branch is unchanged and still stands; nothing new was scanned."
               echo ""
@@ -221,12 +221,12 @@ jobs:
         with:
           persist-credentials: false # pushes nothing; no stored token needed (CWK-154)
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
-      - uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4
+      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
         with:
           languages: javascript-typescript
           queries: security-and-quality
-      - uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4
+      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
         id: analyze
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
       # DO NOT ASSERT AN ACTION RAN WITHOUT CONSULTING THE STEP THAT PERFORMS IT (CWK-074).

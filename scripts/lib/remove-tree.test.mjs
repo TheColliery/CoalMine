@@ -10,9 +10,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { removeTree, TEARDOWN_BUDGET_MS } from './test-sandbox.mjs';
+import { removeTree } from './test-sandbox.mjs';
 
 const HOLDER = 'console.log("ready"); setTimeout(() => {}, Number(process.argv[1]))';
+
+// c97 (ruling on c96): a fake target for the injected-rm tests lives under a fresh temp root, never the cwd. The guard resolves the
+// nearest existing parent, so the target need not exist, and the injected rm is still reached.
+function freshTempRoot(t) {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cm-rmfake-'));
+  t.after(() => { try { fs.rmSync(base, { recursive: true, force: true }); } catch { /* the test's own fixture */ } });
+  return base;
+}
 
 function mkRoot(t) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cm-rmtree-'));
@@ -52,32 +60,46 @@ test('the class: a plain rmSync of a tree a live child holds as its cwd fails (E
   await h.stop();
 });
 
-test('removeTree clears a held tree once the holder exits, inside the budget', async (t) => {
+// A counting rm over the real one, and a fake clock that only the injected sleep advances: the retry count and the budget are observed, never timed.
+function counted() {
+  const c = { rm: 0, sleeps: 0, clock: 0 };
+  return { c, opts: { rm: (d) => { c.rm++; fs.rmSync(d, { recursive: true, force: true }); }, now: () => c.clock, sleep: (ms) => { c.sleeps++; c.clock += ms; } } };
+}
+
+test('removeTree clears a held tree once the holder exits: the tree is gone and it retried (the first attempt failed)', async (t) => {
   const held = await plainRmFailsOnHeld(t);
   if (held === null) { t.skip('the class cannot be provoked here (plain rmSync succeeds on a held tree)'); return; }
   const h = await heldTree(t, 1500);
-  const t0 = Date.now();
-  removeTree(h.dir);
-  const ms = Date.now() - t0;
+  const { c, opts } = counted();
+  removeTree(h.dir, { rm: opts.rm }); // real clock and sleep: the holder exits by itself, the budget is the default
   assert.ok(!fs.existsSync(h.dir), 'the tree is gone');
-  assert.ok(ms >= 500 && ms < TEARDOWN_BUDGET_MS, `it waited for the holder (${ms} ms), not zero and not the whole budget`);
+  assert.ok(c.rm >= 2, `the first attempt hit the held folder and a later one cleared it (${c.rm} attempts)`);
 });
 
-test('removeTree is LOUD: a tree still held past the budget throws the held-folder code, near the budget and not before it', async (t) => {
+test('removeTree is LOUD: a tree still held when the budget is spent throws the held-folder code after budget/poll retries; nothing is dropped', async (t) => {
   const held = await plainRmFailsOnHeld(t);
   if (held === null) { t.skip('the class cannot be provoked here (plain rmSync succeeds on a held tree)'); return; }
   const h = await heldTree(t, 30_000);
-  const t0 = Date.now();
-  assert.throws(() => removeTree(h.dir, { budgetMs: 600, pollMs: 50 }), (e) => ['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e.code));
-  const ms = Date.now() - t0;
-  assert.ok(ms >= 550 && ms < 5000, `it kept retrying for the budget (${ms} ms), then threw`);
+  const { c, opts } = counted();
+  assert.throws(() => removeTree(h.dir, { budgetMs: 600, pollMs: 50, ...opts }), (e) => ['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e.code));
+  assert.equal(c.sleeps, 12, 'it slept once per poll until the fake clock reached the 600 ms budget');
+  assert.equal(c.rm, 13, 'one attempt per poll plus the first and the last');
   assert.ok(fs.existsSync(h.dir), 'the tree is still there: nothing is silently dropped');
 });
 
 test('removeTree retries ONLY a held-folder code: any other error is thrown at once, never waited out', () => {
-  const t0 = Date.now();
-  assert.throws(() => removeTree(12345, { budgetMs: 5000, pollMs: 50 }), (e) => e.code === 'ERR_INVALID_ARG_TYPE');
-  assert.ok(Date.now() - t0 < 1000, 'a non-held error does not enter the retry loop');
+  const { c, opts } = counted();
+  // c97: a non-string target is refused by the input check before the containment guard and before rm: the TypeError's code is asserted, and rm is never called.
+  assert.throws(() => removeTree(12345, { budgetMs: 5000, pollMs: 50, ...opts }), (e) => e.code === 'ERR_INVALID_ARG_TYPE');
+  assert.equal(c.rm, 0, 'a non-string target is refused before rm is ever called');
+  assert.equal(c.sleeps, 0, 'a non-held error does not enter the retry loop');
+});
+
+test('removeTree retries a held code with a stubbed rm until it clears, then returns (no held tree needed)', (t) => {
+  const fake = path.join(freshTempRoot(t), 'x');
+  let left = 3; const c = { sleeps: 0 };
+  removeTree(fake, { rm: () => { if (left-- > 0) throw Object.assign(new Error('held'), { code: 'EBUSY' }); }, now: () => 0, sleep: () => { c.sleeps++; } });
+  assert.equal(c.sleeps, 3, 'three held answers, three sleeps, the fourth attempt cleared');
 });
 
 test('removeTree removes an ordinary tree and tolerates a path that is not there', (t) => {
@@ -88,4 +110,63 @@ test('removeTree removes an ordinary tree and tolerates a path that is not there
   removeTree(dir);
   assert.ok(!fs.existsSync(dir));
   removeTree(dir);
+});
+
+test('removeTree waits through its DEFAULT sleep between held-folder retries (E1 t208 #3: a spy on Atomics.wait, not the clock)', (t) => {
+  const fake = path.join(freshTempRoot(t), 'x');
+  // The default sleep is test-sandbox's blockingSleep, which looks Atomics.wait up at call time. Swapping it for a spy
+  // records each wait without any real delay; the original is restored in finally so no other test sees the spy.
+  let left = 2, calls = 0;
+  const waits = [];
+  const realWait = Atomics.wait;
+  Atomics.wait = (buf, idx, expected, ms) => { waits.push(ms); return 'timed-out'; };
+  try {
+    removeTree(fake, { pollMs: 60, rm: () => { calls++; if (left-- > 0) throw Object.assign(new Error('held'), { code: 'EBUSY' }); } });
+  } finally {
+    Atomics.wait = realWait;
+  }
+  assert.equal(calls, 3, 'two held answers, then it cleared');
+  assert.deepEqual(waits, [60, 60], 'the default sleep waited pollMs before each retry; a no-op default records no waits and fails here');
+});
+
+// c96 (3.28.3): removeTree refuses a target outside the root it owns, BEFORE any delete. The bait is a folder this test creates with a marker file,
+// never a drive root, a home folder or a repository root.
+function mkBait(t) {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cm-rmroot-'));
+  t.after(() => { try { fs.rmSync(base, { recursive: true, force: true }); } catch { /* the test's own fixture */ } });
+  const A = path.join(base, 'a');
+  const B = path.join(base, 'b');
+  fs.mkdirSync(A); fs.mkdirSync(B);
+  fs.writeFileSync(path.join(B, 'marker.txt'), 'keep');
+  return { A, B };
+}
+
+test('removeTree refuses a sibling of its root, reached directly, and keeps it and its marker', (t) => {
+  const { A, B } = mkBait(t);
+  assert.throws(() => removeTree(B, { root: A }), (e) => e instanceof Error && e.message.includes(B) && e.message.includes(A));
+  assert.ok(fs.existsSync(B) && fs.existsSync(path.join(B, 'marker.txt')), 'the sibling and its marker must survive a refusal');
+});
+
+test('removeTree refuses a sibling reached through a .. segment, and keeps it', (t) => {
+  const { A, B } = mkBait(t);
+  const viaDotDot = path.join(A, '..', path.basename(B));
+  assert.throws(() => removeTree(viaDotDot, { root: A }), (e) => e instanceof Error);
+  assert.ok(fs.existsSync(B) && fs.existsSync(path.join(B, 'marker.txt')), 'the sibling reached by .. must survive');
+});
+
+test('removeTree refuses the root itself and keeps it', (t) => {
+  const { A } = mkBait(t);
+  fs.writeFileSync(path.join(A, 'inside.txt'), 'keep');
+  assert.throws(() => removeTree(A, { root: A }), (e) => e instanceof Error);
+  assert.ok(fs.existsSync(path.join(A, 'inside.txt')), 'the root must survive a refusal');
+});
+
+test('removeTree removes a child of its root (positive twin)', (t) => {
+  const { A } = mkBait(t);
+  const child = path.join(A, 'child');
+  fs.mkdirSync(path.join(child, 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(child, 'deep', 'f.txt'), 'x');
+  removeTree(child, { root: A });
+  assert.ok(!fs.existsSync(child));
+  assert.ok(fs.existsSync(A), 'the root itself stays');
 });

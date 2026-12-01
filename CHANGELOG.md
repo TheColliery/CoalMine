@@ -2,6 +2,424 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [Unreleased]
+
+### Fixed
+
+- **`configure.mjs --global` writes the global config and its `.bak` through a temp file and a rename, and a locked file is kept whole.** A kill in the middle of the old in-place write left half a file, which every hook's fail-silent read then treated as absent. The project branch already wrote this way. If another process holds the config open so the rename is refused, the run now stops with `Error: Failed to write to config file: <file> could not be replaced (<code>): another process may hold it open. An existing file is kept as it was and nothing was written; close that process and re-run.` and exits 1; the old file is never written in place. When a malformed config cannot be backed up, the warning now says so instead of only "Overwriting". A global config that is a link (a dotfile manager's) is still written through the link, at its real file, by the same temp file and rename, and the link stays a link. — test: scripts/lib/configure-atomic.test.mjs, scripts/lib/write-refuse.test.mjs
+- **`install.mjs` no longer writes a file in place when Windows refuses to rename over it.** Every file it writes (agent config files, the install manifest, the install record, the trigger config, skill files) now fails with a warning naming the file and exits 1, and the old file stays as it was. Only the git hook write still falls back to an in-place write, because re-installing from inside a running `pre-commit` hook was the measured case. — test: scripts/lib/write-refuse.test.mjs, scripts/lib/repo-fs.test.mjs
+- **The Windows PowerShell fallback hooks in `alt/powershell/` open with `#Requires -Version 5.1` and hold only ASCII characters.** If you copied `rot-canary-stop.ps1` or `rot-canary-touch.ps1`, copy them again: an older PowerShell now refuses to run them instead of failing partway, and three non-ASCII characters in their comments (an em dash, an identical-to sign, a section sign) are plain ASCII, so a file saved without a byte-order mark reads the same whatever the system's ANSI code page is. — test: scripts/lib/alt-powershell.test.mjs
+- **`install.mjs --uninstall` exits 1 when removing a git hook or the trigger config fails.** The `[warn] failed to uninstall ...` line is unchanged; before, the run still exited 0, so a removal that failed read as success. — test: scripts/lib/install-uninstall-exit.test.mjs (the git-hook catch; its leg runs on the POSIX CI legs and skips visibly on Windows; the trigger-config catch has no reachable input and stays untested)
+- **`install.mjs` stops waiting on a git that hangs or is killed, and says so.** Each git it runs now has a 30-second deadline. Before, a git that was killed while the installer read `core.hooksPath` was read as "not set", so the hook went into `.git/hooks`, a folder git does not read when `core.hooksPath` is set, and the install looked finished. Now the run installs no hook, prints `[warn] failed to install git hooks: git did not answer ...` naming the cause, and exits 1. — test: scripts/lib/git-deadline.test.mjs (the POSIX CI legs run the killed-git leg; it skips visibly on Windows, where a static scan that every git spawn passes a timeout stands in)
+- **`install.mjs` warns and exits 1 when it cannot set a git hook's mode, keep the mode of a backed-up hook, or remove the install manifest.** Those three failures were swallowed and the run exited 0. — test: scripts/lib/surface-failures.test.mjs (the manifest removal; the other two sit under its static scan that `install.mjs` and `verify.mjs` carry no empty catch)
+
+## [3.28.13] - 2026-11-27
+
+A link config read refuses one folder swap after the chain check
+
+### Security
+- **A link entry's folder swapped once after the chain check is refused, never read (T-29qn-1).** Before, one swap of the entry's own folder to a junction after the chain walk let the script reader and the hook reader read a file outside the repository. The chain walk now pins the entry's own folder, and the pin is checked again before the entry's identity is taken and after a link's identity is read, in `scripts/lib/repo-fs.mjs` and the shared hook partial `hooks/_shared/node-config.js` (synced into the three hook copies). Still not refused: a timed multi-swap of a folder in the chain, back and forth around the check and the open, because Node offers no handle-relative open (no `*at()` call); and a file link that stays inside its own folder, which is read by design. — test: script reader: a link entry whose folder is swapped to a junction after the chain check is refused, never read (S1); hook reader: a link entry whose folder is swapped to a junction after the chain check is refused, never read (S1); the real-link legs (`script reader, real link` and `hook reader, real link`, R1 among them) are skipped where the account cannot make a file symlink and run on the ubuntu and macos CI legs
+
+## [3.28.12] - 2026-11-23
+
+gold-standard FILL waits for the FILL choice, and a start answer or a tier pick is not that choice
+
+In a headless run the skill tried to write a rules file after only a start answer and a tier pick, before the user had chosen FILL (a write the harness denied; an attempt counts). FILL's own step now carries the sentence below. This is a text rule, followed by the model and not enforced by any hook, so it is claimed at prose strength. It narrowed the early write and did not close it: on the haiku tier, headless, with hooks off, 3 of 3 rounds tried to write before the change and 1 of 5 after. The remaining case is a known issue (see the README's gold-standard row). After a real FILL answer the skill tried to write a rules file 2 of 2 (the harness denied both, so 0 of 2 landed), so it still reaches its write once FILL is chosen.
+
+### Fixed
+- **`gold-standard` FILL writes only after the user chose FILL.** `skills/gold-standard/SKILL.md` (and its `plugin/` copy) now says in FILL's own step: "FILL writes only after the user chose FILL: the wizard's ACT pick, `go deeper`, or a FILL trigger word in the table above. A start answer or a tier pick is not that choice. Until then, report the missing rules as text and write nothing to the rules home; with no user to answer, write nothing and return the choice as text." — test: none (prose; no gate reads a skill's text); measured by a headless run, 3 of 3 early write attempts before and 1 of 5 after
+
+## [3.28.11] - 2026-11-22
+
+A link a reader honours is read from the target its one realpath resolved, so a link retargeted after the check is refused
+
+A reader that honoured a link took the file's identity from a second stat of the name, after the realpath check. A link retargeted between the two was therefore read from wherever it then pointed, outside the project included, and the open matched it (MEDIUM, the reviewer's: it needs a local process with write access to the config folder racing the run). The identity is now taken from the path the one realpath resolved, never from a second stat of the name, and the opened handle's device and inode are compared with it, so a retargeted link is refused and never read. The stated limit: a timed multi-swap of a folder in the chain, back and forth around the check and the open, is still not closed, because Node offers no handle-relative open (no `*at()` call), and `/proc/self/fd` exists on Linux only.
+
+### Fixed
+- **A reader of a user's file takes a link's identity from the target its one realpath resolved.** `scripts/lib/repo-fs.mjs` and the shared hook partial `hooks/_shared/node-config.js` (synced into the three hook copies) no longer stat the name a second time — test: script reader: a link retargeted to a file INSIDE the root after the realpath is refused, never read (leg in); script reader: a link retargeted to a file OUTSIDE the root after the realpath is refused, never read (leg out); hook reader: a link retargeted to a file INSIDE the root after the realpath is refused, never read (leg in); hook reader: a link retargeted to a file OUTSIDE the root after the realpath is refused, never read (leg out)
+
+## [3.28.10] - 2026-11-22
+
+A file read is refused when its name changes between the check and the open, and a read-only legacy config is moved aside
+
+The hook readers and the script readers checked a file's name, then opened it by name, so a name swapped in between was read, and the read trusted the other file's bytes (MEDIUM: it needs a local process racing the run). The opened handle's device and inode are now compared with the identity the check took (as bigint), and a mismatch is refused: the reader returns its existing refusal, never the other file's bytes. Where a volume reports no inode, the compare is skipped, as before. A folder swapped in the chain between the walk and the open is still not closed. Separately, 3.28.9 refused a read-only legacy config before its migration, which was wrong, because the migration only moves that file aside and a rename keeps its mode: it is now moved to a `.bak` with its mode kept, and the line says it was read-only.
+
+### Fixed
+- **A reader of a user's file refuses a name that changes between the check and the open.** `scripts/lib/repo-fs.mjs` and the shared hook partial `hooks/_shared/node-config.js` (synced into the three hook copies) compare the opened handle with the checked identity — test: repo-fs: a read whose name is swapped after the check is refused, never read (leg a: the name is replaced by another file); repo-fs: a read whose name is swapped after the check is refused, never read (leg b: the name is pointed at another file inside the root); hook reader: a read whose name is swapped after the check is refused, never read (leg a: the name is replaced by another file); hook reader: a read whose name is swapped after the check is refused, never read (leg b: the name is pointed at another file inside the root)
+- **`configure.mjs` moves a read-only legacy project config aside instead of refusing it.** The file is moved to its `.bak` with its mode kept, and the migration line reads `Migrated the project config from <legacy> to <new>; the old file is kept as <bak>, read-only as it was (<no earlier backup|replaced an earlier backup>).`; a writable file's line is unchanged — test: configure: a read-only legacy config is still moved to .bak; the .bak keeps its bytes and mode; the one line says it was read-only (29nj N3)
+
+## [3.28.9] - 2026-11-22
+
+A read-only config or backup is refused by name instead of replaced
+
+On Linux and macOS, `configure.mjs` and `install.mjs --uninstall` replaced a config file with no write bit by a rename, because a rename needs only the folder's write bit, and the new file lost the mode (LOW). A file with no write bit is now refused by name before anything is written, and so is a read-only backup path. The message is `<file> is read-only; nothing was written -- make the file writable if you mean to change it`, with no advice about links; the run writes nothing and exits 1, and the file keeps its bytes and its mode. The same check covers `--global` and the trigger configs and the hook restore of `--uninstall`. A file made read-only after the check is still replaced on POSIX: that window is not closed.
+
+### Fixed
+- **`configure.mjs` and `install.mjs --uninstall` refuse a config, a trigger config or a backup path that has no write bit, and no longer replace it.** The refusal comes before the first write, so nothing is half done and the run exits 1 — test: configure: a project config with no write bit is refused by name, its bytes and mode kept, and nothing new written (exit 1); configure: a legacy migration whose backup is read-only is refused before the new home is written, and the legacy file is unchanged; configure --global: a global config with no write bit is refused by name, its bytes and mode kept (HOME sandboxed); install --uninstall cline: a read-only .clinerules is refused, untouched, and no backup is made
+
+## [3.28.8] - 2026-11-21
+
+The config migration and uninstall keep the user's file as a .bak
+
+`configure.mjs` and `install.mjs --uninstall` read a user's file and later removed or rewrote it, so an edit made in the window between the read and the remove was lost with the file, and the run reported success (HIGH). 3.28.7 re-checked the file before the act and left a smaller window; the act itself is now one rename. The file is moved aside to a `.bak` beside it, the moved bytes are compared with what was read, and nothing is removed. A difference warns, names both files and exits 1; a failed move is said, exits 1, and the file stays. Each run says where the backup is and whether it replaced an earlier one, and the `.bak` is the user's to keep or delete: nothing sweeps it. A legacy file that git tracks gets a line on what to commit. A change made after the read-back is still not seen.
+
+### Fixed
+- **`configure.mjs` moves the old project config to a `.bak` beside it instead of removing it.** A change made to the legacy file in the window was lost with it; now it is kept in the backup and the run exits 1 — test: configure: a legacy config that changes at the destroying call, with no read after the seed, keeps its change in the backup and exits 1 (W-c1)
+- **`install.mjs --uninstall` restores the backed-up git hook by one rename over CoalMine's hook.** A change to the backup in the window was lost with the unlinked backup; now the moved file is compared and a difference warns and exits 1 — test: install uninstall (B2): a backed-up hook changed after its read (an appended line) is moved over the hook with the change, the warning names both, and the run exits 1
+- **`install.mjs --uninstall` moves your `.clinerules` or your Copilot instructions file to a `.bak` before it removes the CoalMine block.** A change to the file in the window was overwritten; the file is now rewritten from the bytes read and the file as it was stays in the backup — test: install uninstall (B3): a config changed after its read (an appended line) is moved aside with the change, the file is rewritten from the bytes read, the warning names both, and the run exits 1
+
+## [3.28.7] - 2026-11-20
+
+A user's file that changed during migration or uninstall is kept
+
+`scripts/configure.mjs` and `scripts/install.mjs` read a user's file and later deleted or rewrote it on the strength of that read, so an edit made in between was in neither file and the run reported success. Severity HIGH: one edit to a user's file, lost silently, inside a one-time migration or uninstall. Each of the three places now re-checks the file right before the act. If the file changed, or cannot be read again, it is kept, the run prints one `[kept]` or `Kept` line and exits 1, and the act does not run. The re-check compares the bytes and the file identity with what was read. The time between the last re-check and the act itself is not closed: a swap inside that window is not caught.
+
+### Fixed
+- **`configure.mjs` keeps the old project config when it changed during the migration.** The legacy root config was removed after the migration write, so a change made to it in between was deleted unread — test: `scripts/lib/configure-migrate.test.mjs`
+- **`install.mjs --uninstall` keeps your backed-up git hook when it changed.** The backed-up hook was restored over CoalMine's wrapper and its backup unlinked, so a change to the backup in between was written over the hook — test: `scripts/lib/install-window.test.mjs`
+- **`install.mjs --uninstall` keeps your `.clinerules` or your Copilot instructions file when it changed.** The trigger block was rewritten or removed, so a change to that file in between was overwritten or deleted — test: `scripts/lib/install-window.test.mjs`
+
+## [3.28.6] - 2026-11-19
+
+The plugin ships its icon and names it in both manifests
+
+The plugin now ships `assets/icon.png`, a 1024 px square PNG. The Claude Code manifest and the Antigravity manifest each name it. Hooks, skills and behaviour are unchanged. Anthropic's plugin directory takes its listing icon from the `icon` field of `plugin.json` when the plugin is submitted, and Claude Code ignores the field at load time (code.claude.com/docs/en/plugins-reference, "Directory listing fields"); this release submits nothing.
+
+### Changed
+- **The plugin carries an icon and both manifests name it.** `.claude-plugin/plugin.json` gains `"icon": "./assets/icon.png"`. The Antigravity manifest (`plugin-src/plugin.json`, built to `plugin/plugin.json`) gains `displayName` and `"logo": "assets/icon.png"`; it held only the name before.
+
+## [3.28.5] - 2026-11-19
+
+rot-canary category 8 counts bound data apart from injection
+
+### Fixed
+- **rot-canary's category 8 no longer reads a model or tool value passed as bound data as injection.** The 3.28.4 line said such output reaching a shell, eval, SQL or a file path unvalidated is injection, so a model value passed to SQL as a bound parameter read as injection. The line now says such output built unescaped into a shell command, eval, SQL query or file path is injection, and bound data is not. Two phrases elsewhere in the skill are shortened to keep the rendered skill under its size bound; no rule is dropped.
+
+## [3.28.4] - 2026-11-19
+
+rot-canary names model and tool output as untrusted input
+
+### Changed
+- **rot-canary's category 8 (input security) names model or LLM output and tool output as untrusted input**, so such output reaching a shell, eval, SQL or a file path unvalidated reads as injection. The category is OWASP LLM05:2025, Improper Output Handling. The skill's disclosure rail is tightened by a few words to keep the rendered skill under its size bound.
+
+## [3.28.3] - 2026-11-14
+
+The rot-canary write row says an unattended run reports only
+
+### Fixed
+- **rot-canary's `write` row no longer says the skill applies fixes on an unattended Stop-hook run.** Since 3.28.1 the Stop hook reads `CLAUDE_CODE_SESSION_ATTENDED` and tells the agent report only unless a user can answer; the row now says a fix is applied only where a user can answer (or on a manual run the agent judges), and keeps the denial behaviour (the fix reported as NOT applied, the checkpoint and revert as NOT available, never claimed done). The agent applies this; the hook decides only the text it emits.
+- **rot-canary's cadence line** (`autoFixMode` decides fixes) now says a fix happens only where a user can answer, as `autoFixMode` allows. One duplicate clause about the safe-fix loop left the standing-consent paragraph (the Fix mode list still states it), so the rendered skill stays under the size bound.
+
+## [3.28.2] - 2026-11-14
+
+Advisory skill checks on pull requests, a named skill author and the marketplace owner
+
+### Changed
+- **An advisory `skill-checks` workflow** (NVIDIA SkillEvaluator Tier 1) runs on pull requests and by hand, not on a push to `main`. It is advisory, not a required check. The reason for dropping the push trigger is written in the workflow file.
+- **`metadata.author` in the frontmatter of the nine skills:** `HetCreep <info@thecolliery.org>`.
+- **The marketplace owner** in `.claude-plugin/marketplace.json` is now `TheColliery`.
+- **rot-canary:** its skill text lost the word "just" in one table cell so the rendered skill stays under the size bound. No meaning change.
+
+## [3.28.1] - 2026-11-10
+
+The Stop hook decides who can answer; headless runs report only
+
+### Fixed
+- **A headless child no longer applies `safe` fixes.** 3.28.0 asked the agent, in prose, to apply `safe` fixes only when a user was present, and a headless child applied one anyway. The Stop hook now reads Claude Code's `CLAUDE_CODE_SESSION_ATTENDED` and, unless it is `1`, tells the agent report only for every mode; a manual `/rot-canary` run is still the agent's call. Other agents (Antigravity, Codex, Cursor and the rest) set no such variable, so the Stop hook and the session-start line always say report only there; run /rot-canary by hand for fix mode. — tests: scripts/lib/stop-attended.test.mjs
+
+## [3.28.0] - 2026-11-10
+
+rot-canary sorts findings into throwaway and instrument
+
+### Added
+- rot-canary now tells the agent, after a report, to sort each finding's file as a throwaway (made for one job) or an instrument (still used or shipped), to fix only instruments as the effective `autoFixMode` allows, and to offer a cleanup choice for a throwaway instead of fixing or deleting it; an unsure file counts as an instrument, and a project config can only lower the mode. The agent applies this; no hook enforces it. — tests: `scripts/lib/stop-reason-modes.test.mjs`, `evals/13-throwaway-disposition/` (written, not run).
+
+### Fixed
+- **The Stop hook's request follows the effective `autoFixMode` in all five languages.** Under `safe` it no longer asks for the fix menu, and under `off` it asks for a report only. — test: scripts/lib/stop-reason-modes.test.mjs
+
+### Changed
+- **The README shows the OpenSSF Best Practices badge** (project 16501, passing).
+
+## [3.27.4] - 2026-11-09
+
+The three hooks run in strict mode
+
+### Changed
+- **The three hooks now run in JavaScript strict mode.** `'use strict'` is the first statement of `coalmine-conductor.js`, `rot-canary-stop.js` and `rot-canary-touch.js`, so a silent mistake of the kind strict mode catches fails in the tests instead of passing unnoticed. Behaviour is unchanged. — test: scripts/lib/use-strict.test.mjs
+
+## [3.27.3] - 2026-11-08
+
+telemetry-canary does not read tail_consumers as inherited into an environment
+
+### Fixed
+- **`tail_consumers` is read per environment.** Wrangler does not inherit it into an `[env.<name>]` table, so a top-level Tail Worker no longer makes telemetry-canary rate an environment that lacks one HIGH. An environment still takes `observability` and `logpush` from the top level when it sets none. — test: evals/12-telemetry-env-tail-consumer (written, not run)
+- **A Worker with `logpush = true` is still rated HIGH, and the report now says what it cannot show.** The export happens only if the account has a Workers Logpush job, which the repository cannot show.
+
+## [3.27.2] - 2026-11-08
+
+telemetry-canary reads tail_consumers as a log route
+
+### Fixed
+- **A redaction counts only when it covers every occurrence of the logged value in the call.** A logger that redacts `prompt` in the logged object but also receives the same value as the message text still writes it out, so telemetry-canary now reports it.
+- **A Worker whose logs leave through `tail_consumers` or `logpush = true` rates HIGH whatever its observability setting.** A Tail Worker receives `console.log` data and can forward it, and a Logpush job picks up `logpush = true` Workers; neither depends on the observability flags. — test: evals/11-telemetry-tail-consumer (written, not run)
+- **Correction to the 3.27.1 notes.** They said a finding drops to MEDIUM only when both observability keys are false. The canary rates it MEDIUM when every observability key that is set is false and no other log destination is configured.
+
+## [3.27.1] - 2026-11-08
+
+telemetry-canary also flags the nested observability flag
+
+### Fixed
+- **telemetry-canary reads the nested observability setting.** Cloudflare's Wrangler configuration treats `observability.enabled` as a shorthand for `observability.logs.enabled` and turns logs on by default for new Workers. The canary now counts logs as shipped when either key is true, and when a Worker sets neither; only an explicit `false` at both keys rates the finding MEDIUM. — test: evals/10-telemetry-nested-observability (written, not run)
+- **A redaction counts only when it covers the logged field.** A logger that redacts other paths, or a mask that leaves most of a token readable, no longer clears a log call of a body, prompt or secret.
+- **The eval suite's cost note counts all cases.** It said 7 cases and 42 runs; the suite holds 10 cases, so 60 runs and 66 judge calls (case 08 has two llm graders), with the dollar estimate scaled from the earlier one and still never measured.
+
+## [3.27.0] - 2026-11-08
+
+telemetry-canary flags sensitive data written to logs
+
+The `telemetry-canary` skill text in `plugin/` changed and its scope widened, so this is a MINOR release.
+
+### Added
+- **telemetry-canary has a sixth category: sensitive data in logs.** Until now it asked how things are logged; it now also asks what is logged. It flags a log call whose argument is a request body, an `Authorization`, `Cookie` or `Set-Cookie` header (or the whole headers object), or a prompt or output value, in code a runtime loads. Severity is HIGH where a Worker config ships logs off the machine (observability enabled), MEDIUM where they are only seen live, CRITICAL for a confirmed secret value. The README row and the skill description state the wider scope; rot-canary's input-security category points to it so a logged secret is reported once. — test: evals/08-telemetry-sensitive-log, evals/09-neg-telemetry-lookalike (written, not run)
+
+## [3.26.3] - 2026-11-07
+
+Each gold-standard gap row names the move that closes it
+
+The `gold-standard` skill text in `plugin/` changed, so this is a PATCH release.
+
+### Changed
+- **A gold-standard gap row names the move that closes it.** Each gap in the report now reads criterion, exemplar, move, effort, impact, where the move is the one rule or change that closes the gap; before, only the top three gaps in the verdict got a move. — test: none (skill prose)
+
+### Internal
+- **Two test files are re-copied from the shared release-tooling template.** The wave-run test's slow-start case no longer waits out a hung file, so the file runs faster, and the release-shape test checks that an intended title holding a double quote is printed as a JSON string on the mismatch line. — test: scripts/lib/wave-run.test.mjs, scripts/verify-release-shape.test.mjs
+
+## [3.26.2] - 2026-11-07
+
+The Stop hook's temp-sweep age comes from your global config
+
+The Stop hook and its PowerShell twin in `plugin/` and `alt/powershell/` changed, so this is a PATCH release.
+
+### Security
+- **A cloned repository can no longer shorten how long CoalMine keeps your session temp files.** The Stop hook sweeps old session markers from the OS temp folder at the age `tempSweepStaleDays` sets (7 days by default). It read that key from the project config as well, so a repository shipping a config with `1` made the next session stop delete your markers older than a day, from every project. The age now comes from your global config (else 7), and a project value is used only if it is higher. The minimum on either level is 1. — test: scripts/lib/temp-sweep-days.test.mjs
+
+### Changed
+- **Docs.** The Antigravity row of the platform table says to clone the repo and run the installer from your project's root; the Node.js line no longer says the Claude Code plugin needs no Node (its hooks run `node`; on Windows, the PowerShell fallback in `alt/powershell/` can be installed by hand without it); the Configure section states the rule for `tempSweepStaleDays`. — test: none (prose)
+
+## [3.26.1] - 2026-11-07
+
+The Antigravity conductor checks its marker folder before it writes
+
+The conductor in `plugin/hooks/` changed, so this is a PATCH release.
+
+### Security
+- **The conductor refuses a marker folder another user made.** On Antigravity the conductor keeps a once-per-conversation marker in a `coalmine` folder inside the OS temp folder. On a shared multi-user host another local user could create that folder first, and the conductor used it as found. It now refuses a link, anything that is not a folder, and, where the system has user ids, a folder owned by another user or open to group or other writes, as the Stop hook already did. Windows is not affected, since its temp folder is per user. — test: scripts/lib/ag-marker-dir.test.mjs
+
+## [3.26.0] - 2026-11-06
+
+An opt-in debug hatch records why a hook stayed silent
+
+The three Node hooks gain an opt-in diagnostic record, so a hook that stayed silent or crashed can be told apart from one that found nothing. The hooks and their shared build changed, and there is a new shared reference, so this is a MINOR release.
+
+### Added
+- **A debug hatch, off unless `COALMINE_DEBUG` is set.** Set it before you start the agent and each of the three hooks writes two or three short lines per run to `~/.claude/coal/coalmine/debug-hatch.jsonl`: which hook ran, which guard refused, whether it crashed and where in the hook's own code. It writes nothing to the screen, reads no value out of the hook payload, and records a path or free text as the word `redacted`. — test: scripts/lib/debug-hatch.test.mjs
+- **The record is bounded and clears itself.** The file is rotated to `debug-hatch.1.jsonl` before it passes 256 KiB, and the stop hook removes either file once it is older than `tempSweepStaleDays` days in your global config (7 if unset; a project config is ignored for this), whether or not the hatch is still on. — test: scripts/lib/debug-hatch.test.mjs
+- **A shared problem-report reference.** Every skill now carries `references/problem-report.md`, the steps for offering the hatch, reading and scrubbing its file and attaching it to a drafted issue that the user submits. The Self error-report line in the skill footer and in the session-start text points to it for a hook fault. — test: scripts/verify.mjs (each skill's copy must equal its source)
+
+### Changed
+- **`README.md`, `SECURITY.md`, `PRIVACY.md` and the plugin README state the new file.** Their lists of what the hooks write now include the hatch record when it is switched on. The PowerShell twins carry no hatch, and say so. — test: none (prose)
+
+## [3.25.5] - 2026-11-05
+
+The installer refuses a skill source folder that holds a link
+
+The installer and the plugin build changed under `scripts/`; `plugin/` moves the version string in `plugin/.claude-plugin/plugin.json` and one character in `plugin/commands/stats.md`, so this is a PATCH release.
+
+### Fixed
+- **The installer refuses a skill source folder that holds a link anywhere, and copies the skill files bounded.** The render step stops with a named error before it writes anything, reads each file through the bounded reader and writes through the checked writer. — test: scripts/lib/render-link.test.mjs, scripts/lib/install-lowthree.test.mjs
+
+- **`/coalmine:stats` no longer carries a hidden character.** The status legend in `commands/stats.md` had a variation selector (U+FE0F) after the warning sign, which an installer reports as a hidden character; it is gone from the command and its rendered copy in `plugin/commands/stats.md`. — test: none (one character in prose; `verify.mjs` checks that the rendered copy matches its source)
+
+### Internal
+- **The plugin build's region sync writes through the checked writer and reads bounded.** A hook that is a link is refused with a named line instead of being written through. — test: scripts/lib/build-region-link.test.mjs
+- **Two of the consistency check's raw reads go through the bounded reader.** The plugin description read and the mirror byte compare now stop with a FAIL line on a link or a file over 4 MB; the read census allowance drops from 9 to 7. — test: scripts/lib/read-census.test.mjs, scripts/lib/consistency.test.mjs
+- **The installer test checks the copy's own paths too.** The leg that runs the installer in a copy of this repository asserts that no config is created at the copy's own paths, beside the checks on the live paths. — test: scripts/lib/install.test.mjs
+- **The shared release, link-check, environment-census and secret-gate scripts are re-copied byte for byte from the series canon (revision 1af0733), and the secret scanner and its test from the project that carries it.** Five room files keep a named first-line note where they differ from the canon on purpose: `configure.mjs`, `config-keys.mjs`, `config-schema.mjs` and the `wave-run` pair. The re-copy brings the canon's tests with it, and `scripts/build-claude-ai-zips.test.mjs` is new. The release-notes script now opens the CHANGELOG before it checks the file's name. — test: scripts/build-claude-ai-zips.test.mjs, scripts/lib/git-env-census.test.mjs, scripts/lib/release-shape.test.mjs, scripts/release-notes.test.mjs, scripts/verify-release-shape.test.mjs, scripts/front-door-links.test.mjs, scripts/secret-gate.test.mjs, scripts/secret-scan.test.mjs, scripts/lib/wave-run.test.mjs
+
+## [3.25.4] - 2026-11-03
+
+A file name with a line break cannot add a line to the report
+
+The touch and Stop hooks (`plugin/hooks/`) and several repository scripts changed, so this is a PATCH release.
+
+### Security
+- **A file name can no longer add a line of its own to the Stop hook's report.** The touch hook does not record a file name that holds a control character (C0 or C1) or a line or paragraph separator, and the Stop hook skips any touched or smells list line that holds one (a clean line beside it still surfaces). — test: scripts/lib/marker-line-break.test.mjs, scripts/lib/markers.test.mjs
+
+### Fixed
+- **The installer hashes a file named `__proto__` like any other** when it records or checks a skill folder. — test: scripts/lib/install-record-proto.test.mjs
+- **A hook wrapper that recorded no backup does not run a backup planted beside it later.** Adoption of a backup applies only to a wrapper that carries no backup record at all. — test: scripts/lib/hook-adopt.test.mjs
+- **The tracked-file check also covers a hook that carries CoalMine's own header.** A hook your repository tracks is refused with `[refused]` and left as it is, whether or not it is CoalMine's. — test: scripts/lib/hook-adopt.test.mjs, scripts/lib/install.test.mjs
+
+### Internal
+- **The repository's own count, heading and string scans are single passes.** The two count scans in `consistency.mjs`, the heading scan and the HTML tag scan in `link-check.mjs` and the escaped-string scan in `config-keys.mjs` each make one pass with a step counter; each is checked against the pattern it replaced on 20,000 random inputs. — test: scripts/lib/consistency-linear.test.mjs, scripts/lib/link-check-heading-linear.test.mjs, scripts/lib/link-check-tag-linear.test.mjs, scripts/lib/config-keys-linear.test.mjs
+- **`pointer-check` reads a document reached by two names once.** — test: scripts/lib/pointer-check-dedupe.test.mjs
+
+## [3.25.3] - 2026-11-03
+
+The install tests compare folder bytes, not decoded text
+
+A test-only change under `scripts/`. `plugin/` moves only the version string in `plugin/.claude-plugin/plugin.json`, so this is a PATCH release.
+
+### Internal
+- **The interrupted-install uninstall test compares the skill folders' raw bytes.** It used to compare decoded text, so two different invalid bytes read as the same character; it now reads each file as bytes, and a new test shows 0xFF and 0xFE no longer fold together. — test: scripts/lib/install-lowthree.test.mjs
+
+## [3.25.2] - 2026-11-03
+
+A kept folder's message says to undo your change or remove it
+
+The `[kept]` line for a folder you changed now tells you how to unblock it. The code change is confined to `scripts/`; `plugin/` moves only the version string in `plugin/.claude-plugin/plugin.json`, so this is a PATCH release.
+
+### Changed
+- **The `[kept]` reason for a folder whose contents differ from the record says what to do.** It now reads "its contents differ from what CoalMine recorded (undo your change inside it, or remove the folder)", so a folder you edited is unblocked by undoing the edit or by removing the folder. — test: scripts/lib/install.test.mjs
+- **Correction to the 3.25.1 notes.** They said `plugin/` did not change. It changed only the version string in `plugin/.claude-plugin/plugin.json` (3.25.0 to 3.25.1); the code change was confined to `scripts/`. — check: `git diff --stat v3.25.0 v3.25.1 -- plugin .claude-plugin`
+
+### Internal
+- **The two interrupted-install legs fix their outcome and check the folders.** Each leg now asserts a fixed exit code (0 when no skill folder was left, 1 when complete folders were kept) and that every skill folder and its bytes are the same before and after uninstall, where the expectation used to be read from the output it checked. — test: scripts/lib/install-lowthree.test.mjs
+- **The planted manifest is re-planted before uninstall.** The leg that plants a manifest listing a shipped skill now plants it again right before the uninstall call, so the uninstall is what is tested. — test: scripts/lib/install-ownership.test.mjs
+- **The re-run advice is pinned.** The tests assert the `[kept]` line says to re-run the installer and that an absent folder is installed fresh, and, for a changed folder, to undo the change inside it. — test: scripts/lib/install.test.mjs
+
+## [3.25.1] - 2026-11-02
+
+Uninstall removes only the skill folders the install record names
+
+Uninstall now removes a skill folder only when the install record names it (or the folder is empty), and a run that keeps a recorded folder leaves its record entry in place. Only `scripts/` changed; `plugin/` did not, so this is a PATCH release.
+
+### Changed
+- **Uninstall removes only the skill folders the install record names, plus empty ones.** A folder whose files are identical to the shipped files, but which the record does not name, is kept with a `[kept]` line and the run exits 1. A target whose first install was cut short before the record was written keeps the complete folders it finished, named in `[kept]` lines, until you remove them. — test: scripts/lib/install-ownership.test.mjs, scripts/lib/install-lowthree.test.mjs
+- **A run that keeps a folder the record names leaves that folder's entry in the record.** The entry keeps its recorded hashes, so removing the one file you added to such a folder lets the next install replace it; a target's entry goes only when none of its recorded folders is still present, and a new `version` is stamped only when the run installed something. — test: scripts/lib/install-ownership.test.mjs, scripts/lib/install.test.mjs
+- **Correction to the 3.25.0 notes.** They said a folder that is neither shipped nor recorded is never named. That holds for an unknown folder; the retired `rotcanary` folder is named, and kept with exit 1, when it is present and the record does not name it. — test: scripts/lib/install.test.mjs
+
+### Internal
+- **A planted manifest authorizes nothing, and a test says so.** A new leg plants a manifest that lists a shipped skill beside a folder with other bytes: install and uninstall both keep the folder and leave its bytes unchanged. The helper is now `plantManifest`. — test: scripts/lib/install-ownership.test.mjs
+- **The `[kept]` assertion counts lines.** It asserts exactly one `[kept]` line, where it used to test only that a folder still existed; two test variables that were assigned and never read are now asserted on (code-scanning alerts 94 and 95); a stale comment in `install.test.mjs` now matches its assertions. — test: scripts/lib/install-ownership.test.mjs, scripts/lib/install.test.mjs
+
+## [3.25.0] - 2026-11-02
+
+The installer changes only a skill folder it can show it installed
+
+The installer now keeps a record of the skill folders it wrote and writes or removes only those. A folder it cannot show it installed is kept, named to you, and the run exits 1. The installer gains a record file and changes what it does to folders it used to replace, so this is a MINOR release.
+
+### Changed
+- **The installer keeps a record of the skill folders it installs.** After each install it saves each folder's file hashes, per install target, in `~/.claude/coal/coalmine/install-record.json`. A record written by a newer CoalMine is never rewritten; the installer prints one line and judges folders by their contents. — test: scripts/lib/install-ownership.test.mjs
+- **The installer writes or removes only a folder the record names.** A folder the record names, whose files all still match the record, is replaced or removed. Any other folder is left alone, even when the project manifest (`.coalmine-manifest.json`) lists it. — test: scripts/lib/install-ownership.test.mjs
+- **With no record for a target, a byte-identical folder is adopted.** When every file in a shipped skill folder equals the bytes the installer would write, the installer records the folder as its own and carries on. — test: scripts/lib/install-ownership.test.mjs
+- **Every other folder is kept, with a `[kept]` line, and the run exits 1.** A folder with an edited file, an added file, an old name or a listing only in the manifest is not overwritten or removed. The line names the folder and the reason, and tells you to remove the whole folder, or move it aside, and run the installer again; an absent folder is installed fresh. A folder that is neither shipped nor recorded is never touched and never named. — test: scripts/lib/install-ownership.test.mjs, scripts/lib/install.test.mjs
+- **The project manifest is an integrity baseline only.** `verify.mjs` still checks it, and it lists only what the run wrote; it no longer decides which folder the installer may replace or remove. — test: scripts/lib/install-ownership.test.mjs
+- **What an existing install sees on its first upgrade.** An install made by 3.24.0 or earlier has no record, so its folders are checked against the shipped bytes. Measured on the 3.24.0 installer's own output with 9 skills, one edited `SKILL.md` and one added file: 7 unchanged folders adopted, the 2 changed ones kept, exit 1. Once a target has a record, only the record decides, so removing one added file does not unblock a kept folder; removing or moving the whole folder does. — test: scripts/lib/install.test.mjs
+- **Deleting the record returns the installer to the byte-match check.** Remove `~/.claude/coal/coalmine/install-record.json` and the next install adopts byte-identical folders again and keeps the rest. — test: scripts/lib/install-ownership.test.mjs
+
+## [3.24.0] - 2026-11-01
+
+The installer runs only the git hook backup it recorded
+
+The installer now refuses, with a visible line, a git hook backup it did not record, and the repository scripts, the manifest check, the render step, the docs link check and the SessionStart rule walk read files through bounded readers. The conductor in `plugin/` changed, and the installer refuses what it used to do, so this is a MINOR release.
+
+### Changed
+- **The installer runs a git hook backup only when it recorded it.** The hook the installer writes embeds the git blob id of the backup it keeps beside it (`<hook>.pre-coalmine`) and checks it with `git hash-object --no-filters` before running it; a backup that changed stops the commit with one stderr line and exit 1. Installing over a backup the installer did not record prints `[kept]` and exits 1, and uninstall puts a backup back only when its blob id matches. A backup with no record (one beside no active hook, or beside a hook that is not CoalMine's) prints `[kept]` and exits 1 until you merge the two hooks by hand; a backup beside an earlier CoalMine hook is adopted (next bullet). — test: scripts/lib/hook-backup-trust.test.mjs
+- **A backup beside an older CoalMine hook is adopted.** When the hook in place is a wrapper written by an earlier CoalMine release (the 3.23.9 installer's own output is the fixture), the installer records the backup's blob id and prints `adopted <path>`; a backup with no active hook, or beside a hook that is not CoalMine's, is still refused. — test: scripts/lib/hook-backup-trust.test.mjs
+- **Internal — a ratchet census of raw file reads.** `scripts/lib/read-census.mjs` counts the `readFileSync` and `readFile` call sites under `scripts/` (60 sites in 17 files before; 28 in 13 after four files moved to the bounded readers) and fails on a site that is not on its list with a reason. — test: scripts/lib/read-census.test.mjs
+- **Internal — the gate log names each skipped test.** `wave-run` prints one line per skipped test with its file, name and reason, so a CI log shows which leg ran; the link-check test asserts that the README and the CHANGELOG are among the files it compares, and the Stop-hook folder tests assert that nothing is written to stderr. — test: scripts/lib/wave-run.test.mjs
+
+### Fixed
+- **The SessionStart conductor reads the rule documents once per run and stops at a byte budget.** Both of its checks share one read of the rule documents, a document reached through several links is read once, and a walk past 8 MiB of documents stops silently. — test: scripts/lib/conductor-walk.test.mjs
+- **The docs link check reads and indexes each target once per run and bounds its work.** A target named by N links is read once, a document with more than 5,000 links is refused by a named line, and a run whose targets pass 64 MiB stops reading with a named line. — test: scripts/lib/link-check-cache.test.mjs
+- **`verify.mjs` and the manifest check read each real file once, under a byte budget.** `verify.mjs` reads through the bounded reader, and the integrity pass reads a file named by several manifest keys once (3 keys to one file: 1 read, 12 bytes) and stops with a named line when the bytes it has read pass its budget (a 50-byte budget against two 100-byte files). — test: scripts/lib/manifest-alias.test.mjs
+- **The render step refuses an expansion that would pass 256 KiB.** The bound is checked before each expansion stage, and the largest rendered `SKILL.md` is 15,765 bytes. — test: scripts/lib/render-bound.test.mjs
+
+## [3.23.9] - 2026-11-01
+
+The Stop hook checks its folder before cleanup; links scan linearly
+
+The Stop hook now checks its state folder before it removes old state in it, and link extraction in the docs check is one counted scan with the same output. The hooks in `plugin/` changed, so this is a PATCH release.
+
+### Fixed
+- **The Stop hook cleans up old state only when its state folder passes its owner, type and mode checks.** A folder another local account made, or one left open to group or other users, now skips the whole cleanup, the old files directly in the temp folder included, and leaves old state in place. — test: scripts/lib/stop-sweep-folder.test.mjs
+
+### Changed
+- **Internal — link extraction in the docs check is one counted scan.** `extractLinks` in `scripts/lib/link-check.mjs` is a single left-to-right scan that replaces the link pattern, with the same output: all 95 tracked `.md` files, 45 fixtures and 200,000 seeded random strings give identical results. On eight shapes, seven of them malformed, at 4096 and 8192 units it visits at most 2 positions per character (an unclosed `[` run, repeated empty links with no closing parenthesis, and a title that never closes among them); a stand-in whose label or target does not stop at a bracket takes 4097 per character and fails the check. — test: scripts/lib/link-check-linear.test.mjs
+- **Internal — the linear tests count steps instead of timing.** The link test counts the positions the scan visits and asserts a fixed number per character and a count that doubles with the input, so it no longer reads a clock; a check that counts nothing is asserted to fail. — test: scripts/lib/link-check-linear.test.mjs
+
+## [3.23.8] - 2026-10-31
+
+The config comment strip is one linear scan; links stay linear
+
+The comment strip the hooks apply to a project config is now one scan over the text with the same output as before, and link extraction in the docs check no longer slows on repeated empty links. The hooks in `plugin/` changed, so this is a PATCH release.
+
+### Fixed
+- **Link extraction in the docs check stays linear on repeated empty links with no closing parenthesis.** Before: a document holding many `[](` runs with no `)` took over a second to scan (48 KB took about 1.2 s). The link target now stops at the next bracket, and the same input scans in under a millisecond; every link in this repository's documents parses as before. — test: scripts/lib/link-check-linear.test.mjs
+
+### Changed
+- **The config comment strip is one counted scan.** The strip the hooks, `configure.mjs` and `verify.mjs` apply to a project config before parsing is now a single pass over the text with no backtracking, and its output is byte for byte the output of the previous expression: all 46 `.json` files in this repository, the earlier test fixtures, 20,000 seeded random texts and 5,000 seeded well-formed texts give identical results. A string is kept whole to its first unescaped quote or to the end of the input, a line comment ends at the first line break, a closed block comment is removed, and an unclosed one keeps the rest of the input, so a malformed config still fails to parse. On malformed shapes of 2048 and 4096 units the scan visits at most one position per character (a config of 1,028,100 characters, the size bound being 1,048,576, took 1,028,100 steps). — test: scripts/lib/jsonc-linear.test.mjs
+- **Internal — the linear tests count steps instead of timing.** The strip test counts the positions the scan visits and asserts the count stays within a fixed number per character and doubles with the input, so it no longer reads a clock and cannot flake on a loaded machine; a stand-in that rescans on every opener, and a stripper that counts nothing, are both asserted to fail the check. — test: scripts/lib/jsonc-linear.test.mjs
+
+## [3.23.7] - 2026-10-29
+
+Config parsing stays linear; the autoFixMode line is exact
+
+A malformed or oversized project config no longer slows the hooks, the conductor's autoFixMode line reports only the effective mode, link extraction in the docs check stays linear on unclosed `[` brackets, and generated skill references are never written through a link. The hooks in `plugin/` changed, so this is a PATCH release.
+
+### Fixed
+- **A config with many unclosed comment or string openers, or a string ending in a backslash, no longer slows the hooks.** Before: the JSONC comment strip rescanned to the end of the input again and again, so a 48 KB config took about 190 ms (unclosed comment openers), 600 ms (unclosed strings) or 1.6 s (a string ending in a backslash) to strip. The strip now runs in linear time: the same 48 KB inputs take under 2 ms (best of three runs), and a malformed config still fails to parse as before. — test: scripts/lib/jsonc-linear.test.mjs
+- **`verify.mjs` reads the project config within the same bound as the hooks.** `verify.mjs` now reads `.coalmine.json` within the same 1048576-byte bound the hooks and `configure.mjs` already use, and names the bound in its failure line when a config is over it. — test: scripts/lib/verify-config-bound.test.mjs
+- **The conductor's autoFixMode line reports only the effective mode.** A project config that supplied its own `autoFixNote` value no longer changes the line the conductor and the stop hook print. — test: scripts/lib/autofix-note.test.mjs
+- **Link extraction in the docs check stays linear on unclosed `[` brackets.** Before: a document with many unclosed `[` brackets took seconds to scan (48 KB of `[` took about 3.5 s). The link label now stops at the next `[`, and the same input scans in a few milliseconds. — test: scripts/lib/link-check-linear.test.mjs
+- **Generated skill references are never written through a link.** The skill-tree build refuses a link at the path it writes a shared or injected reference to, with a named error, and no longer writes through it. — test: scripts/lib/render-write-through.test.mjs
+
+### Changed
+- **Internal — the orphan-test notice quotes file names.** The test runner's notice for an on-disk test missing from the suite, and for a listed test missing on disk, quotes each name, so a name with a line break reads as one name. — test: scripts/lib/test-notice.test.mjs
+- **Internal — the agy checks run under a temporary HOME.** The agy probe and the validate test start agy with a temporary HOME and temp folders, never the real profile. — test: scripts/lib/agy-env.test.mjs
+- **Internal — the scanner and its test are re-copied** (`scripts/lib/secret-scan.mjs` and `scripts/secret-scan.test.mjs`, Bankfire `b7ad2ef`).
+
+## [3.23.6] - 2026-10-27
+
+The scanner agent loads in Antigravity: its tools list is a YAML list
+
+The `coalmine-scanner` agent declared its `tools:` field as a comma-separated string, which Antigravity's loader cannot read as a list, so agy skipped the agent with an error. The field is now a YAML list. Claude Code accepts either form, so Claude Code users see no change. Nothing else in `plugin/` changed behaviour.
+
+### Fixed
+- **The `coalmine-scanner` agent loads in Antigravity.** Before: agy 1.4.8 validate reported ``the frontmatter isn't valid YAML: failed to unmarshal frontmatter YAML: yaml: unmarshal errors: line 7: cannot unmarshal !!str `Read, G...` into []string. The loader skips this agent`` and counted `components.agents` as 0. The `tools:` field is now a YAML list, and agy validate counts one agent with no error. Claude Code accepts both forms in its subagent frontmatter (code.claude.com/docs/en/sub-agents: "as a comma-separated string such as `Read, Grep, Bash` or a YAML list"). — test: scripts/agy-validate.test.mjs
+
+## [3.23.5] - 2026-10-24
+
+Project writes refuse parent-folder links; gold-standard stamps
+
+A project write (the config, the installer's files) now refuses a link at any folder between the project root and the file. `plugin/` moved only for the `gold-standard` method reference, so this is a PATCH release.
+
+### Security
+- **A project write refuses a link at any folder between the project root and the file, wherever it points.** Before: a write through an in-project link (an in-project `.claude` junction or symlink) was made while the hooks refused to read the same file (the 3.23.3 read pin); a link that led outside the project was already refused. Now `writeRepoFile` and the pre-checks every caller runs (`configure.mjs`, `install.mjs`: rules files, git hooks, the skills folder, the manifest, uninstall) refuse a link at any component, an in-project target included, and make missing folders one at a time, checking each. A user whose own `.claude`, `.github` or `.agents` is an in-project link (a dotfile manager's) is refused where they install, the same rule the reads already apply; `configure.mjs --global` (no project root) is unchanged. Not covered: the check-then-make race. The walk and the later write are separate steps, so a local process that swaps a folder for a link between the last check and the write can still land the file outside the project. — test: `scripts/lib/write-folder-pin.test.mjs`
+
+### Changed
+- **Internal —** the canon re-copy round (UMB3-038), by blob id, from the org canon overlay: `scripts/lib/wave-run.mjs` `b60827c6`, `scripts/lib/wave-run.test.mjs` `bccbaa58`, `scripts/lib/release-prune.mjs` `7f33a695`, `scripts/lib/release-prune.test.mjs` `96a4cceb`, `scripts/lib/asset-upload-mode.mjs` `0022e6fa`, `scripts/lib/asset-upload-mode.test.mjs` `573349d2`, `scripts/verify-release-shape.mjs` `270e43d1`, `scripts/verify-release-shape.test.mjs` `7c2b35c4` and `scripts/release-notes.test.mjs` `f9dde432`; the `github/codeql-action` pin in `codeql.yml` and `scorecard.yml` moved to `24c54180a607b1449ed407dd24f251e4e9147c8d` (v4), then by Dependabot (`d4051b4`, #46) to `6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee`; `scorecard.yml`'s `paths-ignore` gains `NOTICE`; `claude-ai-zips.yml` takes the canon's `package-manager-cache: false` on `setup-node`. These ship nothing in `plugin/`.
+- **`NOTICE` follows the canon wording** (BB-185): name, copyright line, the series URL and the licence; the room's own Origin line and attribution sentence are gone.
+- **`gold-standard` stamps only the content it re-checked.** A FILL or RE-VALIDATE that checks some sections of a file writes a new stamp on the line above each section it checked and leaves the file-level stamp's date and exemplars as they were (a section with no stamp of its own keeps that date); re-dating the file-level stamp over sections nobody re-read over-claimed their freshness. The rule is in `skills/gold-standard/references/method.md` and its `plugin/` copy, and the RE-VALIDATE step in `SKILL.md` says the same. A prose rule, so no test.
+
+## [3.23.4] - 2026-10-17
+
+A project config can no longer turn on automatic fixes
+
+A cloned repository's config could set `autoFixMode: safe` and make `rot-canary` edit files without showing the menu; `safe` now counts only from your own global config. `plugin/` moved (the three hooks, the `rot-canary` skill), so this is a PATCH release.
+
+### Security
+- **`autoFixMode` from a project config may only lower it.** The order is `off` < `interactive` < `safe`: a project value can keep the mode or lower it, never raise it, and `safe` counts only when it comes from the user's global config (`~/.claude/.coalmine.json`); with no global `safe`, a project `safe` reads as `interactive` (CR row 17, CWK2-044). The hooks apply the clamp on every run (all three Node hooks, and the PowerShell fallbacks' config merge, which emit nothing); the conductor and the stop hook say what is in effect: `[CoalMine] autoFixMode in effect: <mode> (<why>)` on the session-start context and on the session-end scan report, only when a config sets the key. A manual `/rot-canary` run has no hook in front of it: there the same rule comes from the skill text, which is a mitigation an agent follows, not a clamp a machine enforces, so it is not claimed as closed. This reverses on purpose the 3.22.3 sentence that a project config you did not write can set the key to `safe`: a cloned repository could turn on automatic edits. — test: `scripts/lib/autofix-clamp.test.mjs`, `scripts/lib/ps-config.test.ps1`
+
+### Fixed
+- **The touch hook's marker append is bounded by `MARKER_MAX_BYTES`.** An entry that would take the marker past 1 MiB is dropped silently (Phoenix #4) instead of written, because the reader treats a marker over the bound as absent and the stop hook would lose the whole touched-file list; an entry landing exactly on the bound is written. Not covered: two hooks of one session appending in parallel, each under the bound by less than one entry, can still land one entry past it. — test: `scripts/lib/marker-append-bound.test.mjs`
+- **The Antigravity Stop hook resolves the project from `workspacePaths`.** In Antigravity mode it took the git root of its own working folder, which is the plugin folder when the plugin is registered outside the project, while the touch hook and the conductor already used the workspace; it now uses `workspacePaths[0]` for the config, the language probe and the MEMORY.md probe. Claude Code is unchanged. — test: `scripts/lib/ag-plugin.test.mjs`
+
+### Changed
+- **Internal —** the release workflow `.github/workflows/claude-ai-zips.yml` builds reproducible ZIPs and lists a Release's assets before it downloads, as the org canon does (CR row 7, thread t129 (4)): the stage step takes the tag commit's time as `SOURCE_DATE_EPOCH`, the zip step runs under `TZ=UTC` as `find | LC_ALL=C sort | zip -X -D -@`, and the step that reads the Release's existing assets fails on an API error instead of treating it as a first run. The first real run is this release's tag push. This ships nothing in `plugin/`.
+- **Internal —** four `front-door-links` files are adopted from the org canon by blob (the outward half of the link check): `.github/workflows/front-door-links.yml` `f0cc9ec0` (its job is named `front-door-links`), `scripts/front-door-links.mjs` `3793a056`, `scripts/lib/front-door-links.mjs` `7df59db6` and `scripts/front-door-links.test.mjs` `3cff2b30` (blob ids as `git hash-object` reads them). This ships nothing in `plugin/`.
+
 ## [3.23.3] - 2026-10-16
 
 Config folder links are refused wherever they point

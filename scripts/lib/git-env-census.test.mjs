@@ -96,3 +96,172 @@ test('the lexer reads a quote inside a regex and a backtick inside a template wi
   assert.ok(toks.some((t) => t.k === 'id' && t.v === 'marker'), 'the call after them is still seen');
   assert.ok(!toks.some((t) => t.v === 'usr'), 'the shebang line is skipped');
 });
+
+// ---- 2026-11-02a (a): the four Deep Scan classes of 2026-11-01, each with a witness that was red before its fix ---------------------------------------------
+// (1) Work grows with the file, not its square: three scans walked the whole file again for each reference (the assignment-target test and the enclosing-
+// bracket test walked back over every earlier statement; a regex candidate that found no closing slash searched to the end of its line again for every later
+// slash). The counter is the census's own (CENSUS_WORK); the bound is per character and on the doubling, never a clock.
+test('the census does linear work on the five shapes that made it quadratic: repeated reads of a declared name, a spawner named many times, a line of unclosed regex candidates, and two for heads -- RED before 2026-11-02a', async () => {
+  const { CENSUS_WORK } = await import('./git-env-census.mjs');
+  const shapes = {
+    reads: (n) => 'const a = 1;\n' + 'a;\n'.repeat(n),
+    spawnerNames: (n) => 'spawnSync;\n'.repeat(n),
+    regexLine: (n) => '/['.repeat(n) + '\n',
+    // every reference sits in a for-of head after its `of`: the for-head question must not walk to the head's end again for each one
+    forOf: (n) => 'const a = 1;\nfor (const x of [' + 'a,'.repeat(n) + ']) {}\n',
+    // every reference sits before the head's first `;`: each asks for the head's keyword, which lies past all of them, so it must be found once per head
+    forInit: (n) => 'const a = 1;\nfor (' + 'a,'.repeat(n) + 'a;;) {}\n',
+  };
+  for (const [name, make] of Object.entries(shapes)) {
+    const at = (n) => { const text = make(n); CENSUS_WORK.steps = 0; scan(text); return { chars: text.length, steps: CENSUS_WORK.steps }; };
+    const small = at(2000), big = at(4000);
+    assert.ok(big.steps > 0, `${name}: the counter moved`);
+    assert.ok(big.steps / big.chars <= 8, `${name}: ${big.steps / big.chars} steps per character`);
+    assert.ok(big.steps / small.steps <= 2.3, `${name}: doubling the file took ${big.steps / small.steps} times the work`);
+  }
+});
+
+// Counts the bytes fs.readSync hands back while `body` runs (F4 of t342, 2026-11-17): a fixture ONE byte over the budget is read to its last byte by a reader that stops at the budget plus one and by one that
+// reads on to the end, so a bound test needs a file well past the budget and a count of what was actually read.
+function countRead(body) {
+  const real = fs.readSync; const o = { bytes: 0 };
+  fs.readSync = function (...a) { const n = real.apply(this, a); o.bytes += n; return n; };
+  try { body(); } finally { fs.readSync = real; }
+  return o;
+}
+
+// (2) The collector reads only regular files, within a byte budget: a .mjs symlink (or a link to a directory) under scripts/ is refused by name, never
+// followed and never skipped, and a file past the budget is refused by name before it is read.
+test('collectScriptsMjs refuses a .mjs past the byte budget by name, before reading it -- RED before 2026-11-02a', async () => {
+  const { MAX_SOURCE_BYTES } = await import('./git-env-census.mjs');
+  assert.ok(Number.isInteger(MAX_SOURCE_BYTES) && MAX_SOURCE_BYTES > 0, 'the budget is a named number');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', 'big.mjs'), 'x'.repeat(2 * MAX_SOURCE_BYTES));
+    const read = countRead(() => assert.throws(() => collectScriptsMjs(dir), /scripts\/big\.mjs.*budget/, 'an over-budget file is refused by name'));
+    assert.strictEqual(read.bytes, 0, 'refused on the descriptor\'s size: not one byte of it was read (the old fixture, one byte over, read every byte before it threw)');
+  } finally { removeTree(dir); }
+});
+
+// The link leg on its own, so where the account cannot make a link only this leg is skipped (one skippable leg per test).
+test('collectScriptsMjs refuses a symlink or junction under scripts/ by name, instead of following it -- RED before 2026-11-02a', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'real.mjs'), 'export const x = 1;\n');
+    let made = true;
+    try { fs.symlinkSync(process.platform === 'win32' ? dir : path.join(dir, 'real.mjs'), path.join(dir, 'scripts', 'link.mjs'), process.platform === 'win32' ? 'junction' : 'file'); } catch { made = false; }
+    if (!made) { t.skip('this account cannot make a symlink or junction here'); return; }
+    assert.throws(() => collectScriptsMjs(dir), /scripts\/link\.mjs.*(symlink|regular file)/, 'a link is refused by name');
+  } finally { removeTree(dir); }
+});
+
+// The fixture calls are built from these names, so the repository's spawn-timeout scan does not read a fixture string as a spawn of this file.
+const SP = 'spawn' + 'Sync';
+const EF = 'execFile' + 'Sync';
+
+// (3) The env must sit in the argument Node reads as the options: the second argument when it is an object, else the third. An env in any other argument is a decoy.
+test('an env in an argument Node does not read as the options is not counted: a decoy after an options object, or after the options position -- RED before 2026-11-02a', () => {
+  const head = "import { spawnSync, execFileSync } from 'node:child_process';\n";
+  for (const call of [
+    `${SP}('git', { cwd: '.' }, { env: gitEnv() });`,
+    `${SP}('git', ['status'], {}, { env: gitEnv() });`,
+    `${EF}('git', { cwd: '.' }, { env: gitEnv() });`,
+  ]) assert.ok(scan(head + call + '\n').findings.length >= 1, `passed: ${call}`);
+  for (const call of [`${SP}('git', { env: gitEnv() });`, `${SP}('git', ['status'], { env: gitEnv() });`, `${SP}('git', args, { env: gitEnv() });`]) {
+    const r = scan(head + call + '\n');
+    assert.deepEqual([r.findings, r.safe], [[], 1], `refused: ${call}`);
+  }
+});
+
+// (4) A helper is safe only when every way out of it returns a safe value: a bare return, or a body that can end without a return, hands the child undefined, and Node then
+// gives it the parent's whole environment.
+test('a helper with a bare return, or one whose body can end without returning, is not a safe env -- RED before 2026-11-02a', () => {
+  const head = "import { spawnSync } from 'node:child_process';\n";
+  const call = `${SP}('git', ['status'], { env: mk() });\n`;
+  for (const fn of [
+    'function mk() { if (process.argv[2]) return gitEnv(); }',
+    'function mk() { if (process.argv[2]) return; return gitEnv(); }',
+    'const mk = () => { if (process.argv[2]) return gitEnv(); };',
+    'function mk() {\n  return\n  gitEnv();\n}', // t346 F15: a line break after return ends the statement (ASI), so mk returns undefined
+    'const mk = () => {\n  return\n  {};\n};',
+    // 19c (the courier 29ja, F1): every line terminator ends a return, not only LF: a lone CR, U+2028 and U+2029 (ECMA-262 LineTerminator)
+    'function mk() { return\r  gitEnv(); }',
+    'function mk() { return\u2028  gitEnv(); }',
+    'function mk() { return\u2029  gitEnv(); }',
+    'function mk() { /* a\r comment */ return\r  gitEnv(); }',
+  ]) assert.ok(scan(head + fn + '\n' + call).findings.length >= 1, `passed: ${fn}`);
+  for (const fn of ['function mk() { return gitEnv(); }', 'function mk() { if (process.argv[2]) return gitEnv(); return gitEnv(); }', 'const mk = () => gitEnv();', 'function mk() {\n  return gitEnv(\n  );\n}', 'function mk() {\r\n  return gitEnv();\r\n}', 'function mk() {\r\n  const s = \'a\\\r\nb\';\r\n  return gitEnv();\r\n}']) {
+    const r = scan(head + fn + '\n' + call);
+    assert.deepEqual([r.findings, r.safe], [[], 1], `refused: ${fn}`);
+  }
+});
+
+// The collector's read: the size is checked on the open descriptor, and the read itself stops at the budget plus one byte, so a .mjs that grows after the
+// check is refused by name. A preload-free stand-in for the growth: fstat reports 0 bytes for every regular file during the call.
+test('collectScriptsMjs stops reading at the budget: a .mjs that grows past it after the size check is refused by name, never read to its end', async () => {
+  const { MAX_SOURCE_BYTES } = await import('./git-env-census.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
+  const orig = fs.fstatSync;
+  try {
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', 'grows.mjs'), 'x'.repeat(2 * MAX_SOURCE_BYTES));
+    fs.fstatSync = function (...a) { const s = orig.apply(this, a); if (s.isFile()) Object.defineProperty(s, 'size', { value: 0 }); return s; };
+    const read = countRead(() => assert.throws(() => collectScriptsMjs(dir), /scripts\/grows\.mjs.*budget/));
+    assert.ok(read.bytes <= MAX_SOURCE_BYTES + 1, `the read stopped at the budget plus one byte, not at the end of a file of twice the budget: ${read.bytes} bytes read`);
+    assert.ok(read.bytes > MAX_SOURCE_BYTES, 'and it did read up to the budget (a reader that read nothing would refuse nothing)');
+  } finally { fs.fstatSync = orig; removeTree(dir); }
+});
+
+// A .mjs that the listing saw as a regular file and that is a link when it is opened (a swap after the listing): the open refuses it (O_NOFOLLOW where the
+// platform has it) or the check of the name after the open does, never reading the link's target. The listing is stood in for by a readdir that reports
+// the link as a file. The leg needs a file symlink and skips visibly where the account cannot make one.
+test('collectScriptsMjs refuses a .mjs that became a link after the listing, never reading the link\'s target', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
+  const origReaddir = fs.readdirSync;
+  try {
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'target.mjs'), 'export const x = 1;\n');
+    try { fs.symlinkSync(path.join(dir, 'target.mjs'), path.join(dir, 'scripts', 'swapped.mjs'), 'file'); } catch (e) { t.skip(`this account cannot make a file symlink (${e.code})`); return; }
+    fs.readdirSync = function (d, o) {
+      const list = origReaddir.call(this, d, o);
+      return list.map((e) => (e.name === 'swapped.mjs' ? { name: e.name, isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true } : e));
+    };
+    assert.throws(() => collectScriptsMjs(dir), /scripts\/swapped\.mjs.*(symlink|regular file|changed)/);
+  } finally { fs.readdirSync = origReaddir; removeTree(dir); }
+});
+
+// The open lands on another regular file than the one the name holds (the entry swapped between the listing and the open, or an open the platform
+// redirected): the census compares the descriptor with the name (dev and ino) and refuses before any read. Stood in for by an openSync that opens
+// another file for this one name.
+test('collectScriptsMjs refuses a .mjs whose open lands on another file than its name holds, never reading the other file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
+  const origOpen = fs.openSync;
+  try {
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', 'named.mjs'), 'export const named = 1;\n');
+    fs.writeFileSync(path.join(dir, 'other.mjs'), 'export const other = 1;\n');
+    fs.openSync = function (p, ...rest) { return origOpen.call(this, String(p).endsWith('named.mjs') ? path.join(dir, 'other.mjs') : p, ...rest); };
+    assert.throws(() => collectScriptsMjs(dir), /scripts\/named\.mjs changed between the listing and the read/);
+  } finally { fs.openSync = origOpen; removeTree(dir); }
+});
+
+// 19c (the courier 29ja F1): a finding names the line a reader of the file sees, so every ECMA-262 line terminator counts once, in code and inside a block comment: LF, CRLF (as one), a lone CR,
+// U+2028 and U+2029. The unsandboxed spawn below sits on line 7 whichever terminator the lines before it end with.
+test('a finding names its line counting every line terminator once: LF, CRLF, a lone CR, U+2028 and U+2029, in code and in a block comment -- RED before 19c', () => {
+  const head = "import { spawnSync } from 'node:child_process';";
+  for (const [label, nl] of [['LF', '\n'], ['CRLF', '\r\n'], ['lone CR', '\r'], ['U+2028', String.fromCharCode(0x2028)], ['U+2029', String.fromCharCode(0x2029)]]) {
+    const fixture = [head, 'const a = 1;', '/* one', 'two */ const b = 2;', 'const c = 3;', '', SP + "('git', ['status']);"].join(nl) + nl;
+    const r = scan(fixture);
+    assert.equal(r.findings.length, 1, label + ': ' + JSON.stringify(r.findings));
+    assert.match(r.findings[0], /^fixture\.mjs:7 /, label + ': ' + r.findings[0]);
+  }
+  // 19d (the a00b4d8 review's L1): inside a template literal too: a lone CR, and a backslash continuation over CRLF, each start a line, so the spawn after the template sits on line 6
+  for (const [label, tpl] of [['a lone CR inside a template', 'const t = `one\rtwo`;'], ['a backslash and a lone CR inside a template', 'const t = `one' + String.fromCharCode(92) + String.fromCharCode(13) + 'two`;'], ['a backslash and CRLF inside a template', 'const t = `one' + String.fromCharCode(92) + '\r\ntwo`;']]) {
+    const fixture = [head, tpl, 'const c = 3;', '', SP + "('git', ['status']);"].join('\n') + '\n';
+    const r = scan(fixture);
+    assert.equal(r.findings.length, 1, label + ': ' + JSON.stringify(r.findings));
+    assert.match(r.findings[0], /^fixture\.mjs:6 /, label + ': ' + r.findings[0]);
+  }
+});

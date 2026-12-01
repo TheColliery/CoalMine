@@ -16,6 +16,54 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { listSkills } from './render.mjs';
+import { MAX_DOC_BYTES, readRepoBytesBounded, readRepoFileBounded } from './repo-fs.mjs';
+
+// 29am (T-29al-1): the two count scans are single passes with a step counter. The blank class is space and
+// tab, and a line start follows a line break (LF, CR, U+2028 or U+2029), as the multiline anchor did.
+const isBlank = (c) => c === ' ' || c === '\t';
+const isLetter = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+const isDigit = (c) => c >= '0' && c <= '9';
+const LINE_BREAKS = new RegExp('[' + String.fromCharCode(10, 13, 0x2028, 0x2029) + ']');
+
+// The `<N> quality-canary` count: the first digit run whose end is followed by one or more blanks and quality-canary.
+// Returns the digits, or null. Each character is visited a bounded number of times; counter.steps counts the visits.
+export function qualityCanaryCount(desc, counter = { steps: 0 }) {
+  const n = desc.length;
+  let i = 0;
+  while (i < n) {
+    counter.steps++;
+    if (!isDigit(desc[i])) { i++; continue; }
+    let j = i;
+    while (j < n && isDigit(desc[j])) { j++; counter.steps++; }
+    let k = j;
+    while (k < n && isBlank(desc[k])) { k++; counter.steps++; }
+    if (k > j && desc.startsWith('quality-canary', k)) return desc.slice(i, j);
+    i = j;
+  }
+  return null;
+}
+
+// One `^[ \t]+[a-zA-Z]+:[ \t]+path.` line: three runs, each read once, then the literal.
+function isTargetLine(line, counter) {
+  const n = line.length;
+  let i = 0;
+  const run = (pred) => { const s = i; while (i < n && pred(line[i])) { i++; counter.steps++; } return i - s; };
+  if (run(isBlank) === 0) return false;
+  if (run(isLetter) === 0 || line[i] !== ':') return false;
+  i++;
+  if (run(isBlank) === 0) return false;
+  return line.startsWith('path.', i);
+}
+
+// The agent-target lines of targets.mjs, counted per line (a line starts after any line break).
+export function countAgentTargetLines(src, counter = { steps: 0 }) {
+  let count = 0;
+  for (const line of src.split(LINE_BREAKS)) {
+    counter.steps++;
+    if (isTargetLine(line, counter)) count++;
+  }
+  return count;
+}
 
 // The two doctrine rule homes. `.claude/rules/ecc/` is what Claude reads;
 // `.agents/rules/ecc/` is what the non-Claude agents (Antigravity, Codex, Cursor)
@@ -64,7 +112,7 @@ import { listSkills } from './render.mjs';
 // `.claude` counterpart — it is the trigger table for agents that do not receive
 // triggers from the plugin, and Claude does. It sits OUTSIDE `ecc/`, so this
 // ecc-scoped walk never sees it; that placement IS the mechanism, not an oversight.
-const MIRROR_ROOTS = ['.claude/rules/ecc', '.agents/rules/ecc'];
+export const MIRROR_ROOTS = ['.claude/rules/ecc', '.agents/rules/ecc'];
 const TOMBSTONE = 'RETIRED.md';
 
 // WHERE the two doctrine rule homes actually live is NOT always `repo`. CoalMine
@@ -156,12 +204,15 @@ export function checkCanaryCount(repo) {
     return [{ level: 'FAIL', msg: `consistency: cannot count skills/: ${e.message}` }];
   }
   try {
-    const desc = JSON.parse(fs.readFileSync(path.join(repo, '.claude-plugin', 'plugin.json'), 'utf8').replace(/^\uFEFF/, '')).description || '';
-    const m = desc.match(/(\d+)\s+quality-canary/);
-    if (!m) {
+    // T-29q-1: read through the bounded reader, so a link or an oversize plugin.json is refused into the FAIL line below, never read through.
+    const pluginJson = readRepoFileBounded(path.join(repo, '.claude-plugin', 'plugin.json'), repo, MAX_DOC_BYTES);
+    if (pluginJson === null) throw new Error('refused, unreadable, not a plain file, or over the size bound');
+    const desc = JSON.parse(pluginJson.replace(/^\uFEFF/, '')).description || '';
+    const declared = qualityCanaryCount(desc);
+    if (declared === null) {
       out.push({ level: 'FAIL', msg: `consistency: plugin.json description has no "<N> quality-canary" count to cross-check` });
-    } else if (Number(m[1]) !== actual) {
-      out.push({ level: 'FAIL', msg: `consistency: plugin.json says ${m[1]} quality-canary skills but skills/ has ${actual}` });
+    } else if (Number(declared) !== actual) {
+      out.push({ level: 'FAIL', msg: `consistency: plugin.json says ${declared} quality-canary skills but skills/ has ${actual}` });
     }
   } catch (e) {
     out.push({ level: 'FAIL', msg: `consistency: plugin.json unreadable: ${e.message}` });
@@ -210,7 +261,7 @@ export function checkAgentCount(repo) {
   let defined;
   try {
     const tsrc = fs.readFileSync(path.join(repo, 'scripts', 'lib', 'targets.mjs'), 'utf8');
-    defined = (tsrc.match(/^\s+[a-zA-Z]+:\s+path\./gm) || []).length;
+    defined = countAgentTargetLines(tsrc);
     if (defined === 0) return [{ level: 'FAIL', msg: 'consistency: no agent targets found in scripts/lib/targets.mjs' }];
   } catch (e) {
     return [{ level: 'FAIL', msg: `consistency: targets.mjs unreadable: ${e.message}` }];
@@ -282,10 +333,10 @@ export function checkVersionPins(repo) {
   return out;
 }
 
-// 1d. The JSONC comment-stripper regex is hand-duplicated in jsonc.mjs (ESM) and
+// 1d. The JSONC comment stripper is hand-duplicated in jsonc.mjs (ESM) and
 // hooks/_shared/node-config.js (CJS — Phoenix self-contained, can't require()).
 // Each has its own test, but no test reads BOTH; a divergence in one would not be
-// mechanically caught. This extracts the regex literal from each and fails if they
+// mechanically caught. This extracts the stripper's function text from each and fails if they
 // differ — the "two copies silently drift" class, mechanized (no runtime change).
 //
 // THIRD COPY (PS, deliberately NOT in this literal compare): hooks/_shared/ps-config.ps1
@@ -295,30 +346,38 @@ export function checkVersionPins(repo) {
 // instead: the cross-stripper equivalence fixtures in scripts/lib/jsonc.test.mjs are
 // mirrored by scripts/lib/ps-config.test.ps1 (H4), so the PS port must produce identical
 // parse results on the same inputs. Do NOT fake a literal compare here.
-const JSONC_REGEX_RE = /\.replace\((\/"\(\?:[\s\S]*?\/g),/;
+// Pins the stripper's text: from its declaration to the closing brace at column 0. A copy that changes any byte of the
+// declaration or the body diverges. (The header of jsonc.mjs does not repeat the declaration text, so the first match is the declaration.)
+const JSONC_FN_START = 'function stripJsonc(';
 export function checkJsoncRegexSync(repo) {
   const out = [];
   const sources = [
     'scripts/lib/jsonc.mjs',
     'hooks/_shared/node-config.js',
+    'hooks/coalmine-conductor.js',
+    'hooks/rot-canary-stop.js',
+    'hooks/rot-canary-touch.js',
   ];
   const literals = [];
   for (const rel of sources) {
     const p = path.join(repo, rel);
     let body;
     try { body = fs.readFileSync(p, 'utf8'); } catch (e) {
-      out.push({ level: 'FAIL', msg: `consistency: ${rel} unreadable for jsonc-regex sync: ${e.message}` });
+      out.push({ level: 'FAIL', msg: `consistency: ${rel} unreadable for jsonc-stripper sync: ${e.message}` });
       return out;
     }
-    const m = body.match(JSONC_REGEX_RE);
-    if (!m) {
-      out.push({ level: 'FAIL', msg: `consistency: could not locate the JSONC stripper regex in ${rel}` });
+    const a = body.indexOf(JSONC_FN_START);
+    const b = a < 0 ? -1 : body.indexOf('\n}\n', a);
+    if (a < 0 || b < 0) {
+      out.push({ level: 'FAIL', msg: `consistency: could not locate the JSONC stripper function in ${rel}` });
       return out;
     }
-    literals.push({ rel, lit: m[1] });
+    literals.push({ rel, lit: body.slice(a, b + 2) });
   }
-  if (literals[0].lit !== literals[1].lit) {
-    out.push({ level: 'FAIL', msg: `consistency: JSONC stripper regex DIVERGED — ${literals[1].rel} differs from ${literals[0].rel} (keep the two copies in sync)` });
+  for (const copy of literals.slice(1)) {
+    if (copy.lit !== literals[0].lit) {
+      out.push({ level: 'FAIL', msg: `consistency: JSONC stripper function DIVERGED — ${copy.rel} differs from ${literals[0].rel} (keep the copies in sync)` });
+    }
   }
   return out;
 }
@@ -368,7 +427,11 @@ export function checkDoctrineMirrors(repo) {
   // function as the machine that keeps them so. The gate enforced a weaker standard than
   // the constitution it implements. Read raw bytes; the CRLF strip survives below only to
   // CLASSIFY a mismatch, never to hide one.
-  const read = (abs) => { try { return fs.readFileSync(abs); } catch (e) { return e; } };
+  // T-29q-1: the bounded reader, contained to the mirror root the file was walked from. A refused read (a link, a non-file, over the bound) is an Error, as before.
+  const read = (abs, root) => {
+    const bytes = readRepoBytesBounded(abs, root, MAX_DOC_BYTES);
+    return bytes === null ? new Error('refused, unreadable, not a plain file, or over the size bound') : bytes;
+  };
   const side = (root) => { try { return new Map([...walkMd(root)].map((f) => [f.rel, f.abs])); } catch (e) { return e; } };
   const a = side(claudeRoot);
   const b = side(agentsRoot);
@@ -394,7 +457,7 @@ export function checkDoctrineMirrors(repo) {
       out.push({ level: 'FAIL', msg: `consistency: doctrine '${rel}' UNMIRRORED — present in ${have}/ but MISSING from ${missing}/ (the two agent populations would read different rulebooks)` });
       continue;
     }
-    const [ba, bb] = [read(pa), read(pb)];
+    const [ba, bb] = [read(pa, claudeRoot), read(pb, agentsRoot)];
     for (const [body, root] of [[ba, MIRROR_ROOTS[0]], [bb, MIRROR_ROOTS[1]]]) {
       if (body instanceof Error) out.push({ level: 'FAIL', msg: `consistency: ${root}/${rel} unreadable: ${body.message}` });
     }
@@ -621,8 +684,17 @@ export function checkTracked(repo) {
 // ".agents/rules/ecc/x.md" points nowhere inside CoalMine once the real check ran one
 // directory up. checkDoctrineMirrors itself stays untouched (still just "compare two
 // roots"); the disclosure lives here, next to the topology decision that makes it necessary.
-export function checkAll(repo) {
-  const mirrorBase = resolveMirrorBase(repo);
+// CWK-142: true when `base` holds at least one rule home. The CLI's fail-loud rule uses it:
+// a base with neither home compares nothing, so it must be a FAIL, never a PASS.
+export function hasRuleHome(base) {
+  return MIRROR_ROOTS.some((r) => {
+    try { return fs.statSync(path.join(base, r)).isDirectory(); } catch { return false; }
+  });
+}
+
+// CWK-142: `opts.mirrorBase` names the base the doctrine-mirror check compares (the CLI's --base
+// or an umbrella cwd); absent, it is resolveMirrorBase(repo) exactly as before.
+export function checkAll(repo, { mirrorBase = resolveMirrorBase(repo) } = {}) {
   const mirrorFindings = checkDoctrineMirrors(mirrorBase).map((f) => (
     mirrorBase === repo ? f : { ...f, msg: `${f.msg} [checked at ${mirrorBase}]` }
   ));

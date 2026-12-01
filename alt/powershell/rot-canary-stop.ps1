@@ -1,8 +1,9 @@
+#Requires -Version 5.1
 # Code-Health Tier 2 (Stop)
 # At a natural stop, if code was edited this session, nudge the agent to run /rot-canary QUICK
 # on the touched files. Loop-guarded (stop_hook_active), one-shot per edit-batch, kill-switchable.
 # NAMED DIVERGENCE from the Node twin (deliberate, not a port gap): this fallback covers the
-# code-rot SCAN only — it has neither the quiet memory-drift advisory (v3.12.0/v3.12.3, which
+# code-rot SCAN only - it has neither the quiet memory-drift advisory (v3.12.0/v3.12.3, which
 # rides a Stop JSON channel this English-only text nudge does not emit), the os.tmpdir()
 # scratch-space exclude (v3.12.2), nor the scanExcludePaths lab-tooling scan-scope exclude
 # (2026-07-30). A Node-less box gets the scan; the rest stays Node-only.
@@ -17,7 +18,7 @@ function Get-RcMode {
   return 'auto'
 }
 
-# <coalmine-shared: ps-config> — synced from hooks/_shared/ps-config.ps1 by build-plugin; edit the partial, not this block
+# <coalmine-shared: ps-config> - synced from hooks/_shared/ps-config.ps1 by build-plugin; edit the partial, not this block
 function Find-GitRoot {
   $dir = (Get-Location).Path
   while ($true) {
@@ -32,7 +33,7 @@ function Remove-JsoncComments {
   # Port of Node stripJsonc: strips // and /* */ comments OUTSIDE strings only.
   # The regex alternation matches either a quoted string (consuming \" or any non-quote/non-backslash
   # char, so a value ending in \\ terminates the string correctly instead of leaking escape state)
-  # or a // line comment, or a /* */ block comment — comments outside strings become empty string.
+  # or a // line comment, or a /* */ block comment - comments outside strings become empty string.
   param([string]$Text)
   $result = [System.Text.StringBuilder]::new($Text.Length)
   $i = 0
@@ -49,10 +50,10 @@ function Remove-JsoncComments {
         elseif ($sc -eq '"') { break }
       }
     } elseif ($c -eq '/' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '/') {
-      # // line comment — skip to end of line
+      # // line comment - skip to end of line
       while ($i -lt $len -and $Text[$i] -ne "`n") { $i++ }
     } elseif ($c -eq '/' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '*') {
-      # /* */ block comment — skip to */
+      # /* */ block comment - skip to */
       $i += 2
       while ($i -lt $len -and -not ($Text[$i] -eq '*' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '/')) { $i++ }
       if ($i -lt $len) { $i += 2 }
@@ -160,27 +161,27 @@ function Load-CoalmineConfig {
   # Two-level (Node twin parity): global ~/.claude/.coalmine.json overlaid per key
   # by the project <gitroot>/.coalmine.json (project wins). __proto__/constructor/
   # prototype keys dropped at merge for parity with the Node guard.
-  # SAFER-VALUE-WINS GUARD (corrected 2026-07-09 — the old blanket "no guard
+  # SAFER-VALUE-WINS GUARD (corrected 2026-07-09 - the old blanket "no guard
   # needed" verdict was HALF-WRONG): `updateMode` IS read by a hook (the Node
   # conductor) and drives a real consent escalation (an 'auto' check spends
-  # tokens + networks unsolicited) — an untrusted project config must not flip
-  # an explicit global 'off' up to 'auto'. Guarded below (Node≡PS parity),
-  # mirroring CoalWash's mergeSafety. `autoFixMode` is the one true exception:
-  # read by the AGENT from the raw file, never by any hook via this merge, so a
-  # hook-side guard for IT would protect nothing — that half of the old verdict
-  # stands.
-  # TWO DEFECTS CLOSED (board #112, 2026-08-13, Node≡PS parity with `47b25bc`):
+  # tokens + networks unsolicited) - an untrusted project config must not flip
+  # an explicit global 'off' up to 'auto'. Guarded below (Node-PS parity),
+  # mirroring CoalWash's mergeSafety. `autoFixMode` joined at 16f (CWK2-044 row 17,
+  # Node parity): the AGENT still reads it itself, so the merge clamps what the hooks
+  # compute and the skill text applies the same rule to the agent's own read (a
+  # mitigation, never "closed"). A project value may only LOWER it.
+  # TWO DEFECTS CLOSED (board #112, 2026-08-13, Node-PS parity with `47b25bc`):
   # (1) `if (-not $globalCfg) { return $projectCfg }` returned the RAW project
-  # config with ZERO merge/clamp applied — worse than the Node original, since
+  # config with ZERO merge/clamp applied - worse than the Node original, since
   # not even the shallow-merge loop ran. Both early returns removed; the merge
   # now always runs, and an absent global reads as the SAFER_ENUM key's schema
   # default, never "return project raw" or "anything goes". (2) `[array]::IndexOf`
-  # on .NET strings is ordinal (case-sensitive) — the same case-fold hole as the
+  # on .NET strings is ordinal (case-sensitive) - the same case-fold hole as the
   # Node CW-H5 shape, letting a project 'AUTO' miss the lookup and ride the
   # earlier shallow-merge unclamped. Both sides are now lowercased before the
   # lookup.
   # THREE MORE KEYS CLOSED (board #113, 2026-08-13, corrected in the same unit's
-  # findings-back after INSPECT) — `enableConductor`/`rotCanaryMode`/`disabledCanaries`
+  # findings-back after INSPECT) - `enableConductor`/`rotCanaryMode`/`disabledCanaries`
   # join the same clamp mechanism, PLUS their legacy aliases `conductor`/`mode`/`disable`
   # (found auditing the read sites: a project setting the CANONICAL key unconditionally
   # shadows a global set under the LEGACY name, bypassing a clamp that never looks at
@@ -220,15 +221,16 @@ function Load-CoalmineConfig {
       $merged[$prop.Name] = $prop.Value
     }
   }
-  # Constrain whenever the PROJECT sets the key (via either name) — an absent
+  # Constrain whenever the PROJECT sets the key (via either name) - an absent
   # global is its schema default, never "no preference to defend" (board #112).
   # Case-fold both sides before the ordered lookup so a differently-cased project
   # value cannot dodge the CLAMP DECISION (irrelevant to the STORED result on
-  # this platform — see the header note above).
+  # this platform - see the header note above).
   $saferEnum = @{
     updateMode = @{ order = @('off', 'remind', 'ask', 'auto'); default = 'ask' } # index 0 = safest; default = config-schema.mjs's declared factory default
     rotCanaryMode = @{ order = @('off', 'manual', 'auto'); default = 'auto'; legacy = 'mode' }
     enableConductor = @{ order = @($false, $true); default = $true; legacy = 'conductor' } # boolean pair -- compared directly below, never .ToLower()'d
+    autoFixMode = @{ order = @('off', 'interactive', 'safe'); default = 'interactive' } # `safe` is the loudest: index 0 = off (16f row 17, Node parity)
   }
   foreach ($key in $saferEnum.Keys) {
     $spec = $saferEnum[$key]
@@ -260,8 +262,8 @@ function Load-CoalmineConfig {
   }
   # Same effective-value resolution as $saferEnum above (via either the new or
   # legacy key name), but the safer direction for an array is UNION (dedup), not
-  # "pick one side" — either side may add. disabledCanaries: more entries = more
-  # disabled = quieter, the same QUIETEN-only direction hooks-safety.md §9 already
+  # "pick one side" - either side may add. disabledCanaries: more entries = more
+  # disabled = quieter, the same QUIETEN-only direction hooks-safety.md section 9 already
   # requires of scanExcludePaths on the Node side (scanExcludePaths itself has no
   # PS consumer -- not ported).
   $unionArrayKeys = @{ disabledCanaries = @{ default = @(); legacy = 'disable' } }
@@ -280,36 +282,45 @@ function Load-CoalmineConfig {
 }
 
 function Test-ValidSessionId {
-  # Phoenix #10 (sandbox): allowlist session_id — a traversal-shaped sid (e.g. ..\..\x)
+  # Phoenix #10 (sandbox): allowlist session_id - a traversal-shaped sid (e.g. ..\..\x)
   # must not escape $env:TEMP via Join-Path. Non-conforming -> fail-silent (Phoenix #4).
   param([string]$Sid)
   return ($Sid -and $Sid -match '^[A-Za-z0-9_-]+$')
 }
 # </coalmine-shared: ps-config>
 
+# 3.26.2 (c69, hooks-safety.md section 9, removal edge): the sweep age comes from the GLOBAL config, and a project file may only RAISE it.
+# Node twin: getTempSweepStaleDays in hooks/rot-canary-stop.js. Floor 1; a non-number (string, bool, null) is ignored; factory 7.
+function Get-TempSweepDays {
+  param($Cfg)
+  if ($null -eq $Cfg) { return $null }
+  $v = $Cfg.tempSweepStaleDays
+  if ($v -is [int] -or $v -is [long] -or $v -is [double]) { return [Math]::Max(1, [int][Math]::Floor([double]$v)) }
+  return $null
+}
+function Get-TempSweepStaleDays {
+  $base = 7
+  $g = Get-TempSweepDays (Read-CoalmineConfigFile (Join-Path (Join-Path $env:USERPROFILE '.claude') '.coalmine.json'))
+  if ($null -ne $g) { $base = $g }
+  $projRoot = Find-GitRoot
+  $p = Get-TempSweepDays (Read-CoalmineConfigFile (Join-Path $projRoot '.coalmine.json') $projRoot)
+  if ($null -ne $p -and $p -gt $base) { return $p }
+  return $base
+}
+
 try {
   $cfg = Load-CoalmineConfig
-  $staleDays = 7
+  $staleDays = Get-TempSweepStaleDays
   if ($cfg) {
     $disabled = if ($null -ne $cfg.disabledCanaries) { $cfg.disabledCanaries } else { $cfg.disable } # legacy key honored
     # Node parity: force to an array. ConvertFrom-Json PRESERVES a single-element array,
     # but the if-expression assignment above enumerates a single-element Object[] into a
-    # scalar String — so an old `-is [array]` guard dropped {"disabledCanaries":["rot-canary"]}
+    # scalar String - so an old `-is [array]` guard dropped {"disabledCanaries":["rot-canary"]}
     # to @() and the kill-switch silently no-op'd. @($disabled) re-wraps a scalar (and $null) safely.
     $disabledArr = @($disabled)
     if ($disabledArr -contains 'rot-canary' -or $disabledArr -contains 'all') { exit 0 }
     $rcCfgMode = if ($null -ne $cfg.rotCanaryMode) { $cfg.rotCanaryMode } else { $cfg.mode } # legacy key honored
     if ($rcCfgMode -eq 'off' -or $rcCfgMode -eq 'manual') { exit 0 }
-    # Clamp at read time to a positive integer (floor 1, not 0; Node≡PS parity) — the
-    # schema bound (min:1) is enforced only by verify.mjs, never at hook read time. A
-    # raw 0 pushes the cutoff to "now": the sweep below runs BEFORE this session's own
-    # .touched/.smells/.scanned markers are read, so a marker written earlier THIS
-    # session already has a write-time < "now" and 0 deletes it too — silently
-    # suppressing this session's own end-of-scan nudge, on top of deleting every
-    # concurrent session's fresh temp. A negative value pushes the cutoff further into
-    # the future (same bug, worse); a non-numeric value → the default 7.
-    $tsd = $cfg.tempSweepStaleDays -as [double]
-    if ($null -ne $tsd) { $staleDays = [Math]::Max(1, [int][Math]::Floor($tsd)) }
   }
   if ((Get-RcMode) -ne 'auto') { exit 0 }
 
@@ -373,7 +384,7 @@ try {
     $rawMark = ([System.IO.File]::ReadAllText($scanned)).Trim()
     if ($rawMark -match '^\d+$') { $stored = [long]$rawMark }
     if ($touchedTicks -le $stored) {
-      # Batch already acknowledged on a previous stop — state no longer needed.
+      # Batch already acknowledged on a previous stop - state no longer needed.
       foreach ($f in @($touched, "$base.smells", $scanned)) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
       exit 0
     }
@@ -382,7 +393,7 @@ try {
   if (-not $files) { exit 0 }
 
   # autoScanFileCap and autoScanFileCapSlice implementation.
-  # Clamp at read time to a positive integer (Node≡PS parity) — the schema bound
+  # Clamp at read time to a positive integer (Node-PS parity) - the schema bound
   # (min:1) is enforced only by verify.mjs, never at hook read time. Without this,
   # {0} emits an empty-list nudge and {-1}/non-int makes Select-Object -First throw.
   $fileCap = 10
@@ -407,10 +418,13 @@ try {
     $sm = [System.IO.File]::ReadAllLines("$base.smells") | Where-Object { $_ } | Sort-Object -Unique
     if ($sm) { $smellText = "`nTripwires flagged at edit time:`n" + ($sm -join "`n") }
   }
-  # Acknowledgement marker — stores the .touched ticks captured at nudge time.
+  # Acknowledgement marker - stores the .touched ticks captured at nudge time.
   [System.IO.File]::WriteAllText($scanned, [string]$touchedTicks)
+  # study q21: only the exact "1" is attended. Any other value means no user can answer, so report only.
+  # This surface reads no autoFixMode yet, so it carries no mode sentences (a named gap, not this change).
+  $fixClause = if ($env:CLAUDE_CODE_SESSION_ATTENDED -eq '1') { 'If findings exist and a user is present, end by offering the fix menu via your question tool - never fix without a chosen option.' } else { 'No user can answer this session, so report only, with no fixes and no offers.' }
   $list = ($files | ForEach-Object { "  - $_" }) -join "`n"
-  $reason = "Code-health auto-check (session end): code files were edited this session. Before stopping, invoke the rot-canary skill at DEPTH=QUICK with SCOPE = these touched files + their direct callers:`n$list$smellText$capNotice`n`nReport CONFIRMED findings only (severity table; one line if none). If findings exist and a user is present, end by offering the fix menu via your question tool - never fix without a chosen option. (Disable: create ~/.claude/.rot-canary-off)"
+  $reason = "Code-health auto-check (session end): code files were edited this session. Before stopping, invoke the rot-canary skill at DEPTH=QUICK with SCOPE = these touched files + their direct callers:`n$list$smellText$capNotice`n`nReport CONFIRMED findings only (severity table; one line if none). $fixClause (Disable: create ~/.claude/.rot-canary-off)"
   $out = @{ decision = 'block'; reason = $reason } | ConvertTo-Json -Compress
   Write-Output $out
   exit 0

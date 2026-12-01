@@ -24,12 +24,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded, readRepoBytesBounded } from './repo-fs.mjs';
+import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded, readRepoBytesBounded, repoEntryKind } from './repo-fs.mjs';
 
 export const MANIFEST_NAME = '.coalmine-manifest.json';
 
-export function hashFile(p) {
-  return createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+// c36 item 3.2: the file is hashed in chunks, never whole in memory. No size cap here on purpose: the R18b test records the hash of a
+// file over MAX_DOC_BYTES, and the refusal of an oversize installed file belongs to the verifier (ownedByManifest reads it bounded). The
+// root defaults to the file's own folder, so a link at the file is refused.
+export function hashFile(p, root = path.dirname(p)) {
+  if (repoEntryKind(p, root) !== 'file') throw new Error(`${p} is missing or not a plain file`);
+  const hash = createHash('sha256');
+  const chunk = Buffer.alloc(64 * 1024);
+  const fd = fs.openSync(p, 'r');
+  try {
+    for (let n = fs.readSync(fd, chunk, 0, chunk.length, null); n > 0; n = fs.readSync(fd, chunk, 0, chunk.length, null)) hash.update(chunk.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
 }
 
 // Walk each installed skill dir and hash every file. Keys are POSIX-style
@@ -69,7 +81,10 @@ export function hashInstalledTree(destDir, skillNames) {
 
 // Re-hash the installed tree and compare to the manifest's recorded hashes.
 // Returns { ok, findings[], checked } — findings carry { level, msg }.
-export function verifyAgainstManifest(destDir) {
+// c36 item 3.4: the most bytes one integrity pass reads, across every entry. A pass that would read past it stops, and says so.
+export const VERIFY_BYTE_BUDGET = 64 * 1024 * 1024;
+
+export function verifyAgainstManifest(destDir, { byteBudget = VERIFY_BYTE_BUDGET } = {}) {
   const findings = [];
   let manifest;
   try {
@@ -87,6 +102,8 @@ export function verifyAgainstManifest(destDir) {
     return { ok: true, findings: [{ level: 'SKIP', msg: 'manifest predates integrity hashes (reinstall to enable) — check skipped' }], checked: 0 };
   }
   let checked = 0;
+  let reads = 0; // file reads the pass made (witness: an alias set reads once)
+  let bytesRead = 0;
   const hashedByPath = new Map();
   const destAbs = path.resolve(destDir);
   for (const [rel, want] of Object.entries(recorded)) {
@@ -102,10 +119,9 @@ export function verifyAgainstManifest(destDir) {
       continue;
     }
     checked++;
-    // R14 / CSV-3: alias keys that resolve to one file are read and hashed once.
-    let got = hashedByPath.get(p);
-    const bytes = got === undefined ? readRepoBytesBounded(p, destAbs, MAX_DOC_BYTES) : undefined;
-    if (got === undefined && bytes === null) {
+    // c36 item 3.4: the containment and link check runs on EVERY key, metadata only, before any dedupe, so a link at one alias can never
+    // ride on the hash of the real file. Only then do keys that resolve to one real file (a case or 8.3 alias) share one read and one hash.
+    if (repoEntryKind(p, destAbs) !== 'file') {
       let present = false;
       try { fs.lstatSync(p); present = true; } catch { /* absent */ }
       findings.push({ level: 'FAIL', msg: present
@@ -113,8 +129,29 @@ export function verifyAgainstManifest(destDir) {
         : `installed file MISSING: ${rel}` });
       continue;
     }
-    if (got === undefined) { got = createHash('sha256').update(bytes).digest('hex'); hashedByPath.set(p, got); }
+    let key;
+    try { key = fs.realpathSync.native(p); } catch {
+      // The file went away between the kind check and here: the same REFUSED line as any other unreadable installed file.
+      findings.push({ level: 'FAIL', msg: `installed file REFUSED (a link out of the target, not a regular file, or over ${MAX_DOC_BYTES} bytes): ${rel}` });
+      continue;
+    }
+    let got = hashedByPath.get(key);
+    if (got === undefined) {
+      if (bytesRead >= byteBudget) {
+        findings.push({ level: 'FAIL', msg: `integrity pass stopped: ${bytesRead} bytes read reached the ${byteBudget}-byte budget before ${rel}; the entries from here on are not checked` });
+        break;
+      }
+      const bytes = readRepoBytesBounded(p, destAbs, MAX_DOC_BYTES);
+      reads++;
+      if (bytes === null) {
+        findings.push({ level: 'FAIL', msg: `installed file REFUSED (a link out of the target, not a regular file, or over ${MAX_DOC_BYTES} bytes): ${rel}` });
+        continue;
+      }
+      bytesRead += bytes.length;
+      got = createHash('sha256').update(bytes).digest('hex');
+      hashedByPath.set(key, got);
+    }
     if (got !== want) findings.push({ level: 'FAIL', msg: `installed file TAMPERED (hash changed): ${rel}` });
   }
-  return { ok: findings.every((f) => f.level !== 'FAIL'), findings, checked };
+  return { ok: findings.every((f) => f.level !== 'FAIL'), findings, checked, reads, bytesRead };
 }

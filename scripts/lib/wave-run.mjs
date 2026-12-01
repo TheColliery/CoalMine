@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // wave-run.mjs -- run a room's enumerated test files in waves admitted by the LIVE machine reading (BB-87, owner 2026-10-08).
 //
-//   node scripts/lib/wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--cpu-max N] [--mem-min N] [--serial] -- <test files...>
+//   node scripts/lib/wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] -- <test files...>
+//   (--file-timeout-ms is the clock of one TEST, passed to node --test as --test-timeout; --file-clock-ms is the wall clock of one FILE)
 //
 // WHY: a serial runner is safe and slow; every file at once saturates the box (AGENTS.md THE MACHINE BOUND). This runs each file as its own child,
 //   node --test --test-reporter=tap --test-timeout=<file clock> --test-force-exit <file>
@@ -35,7 +36,7 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const STATUS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', VACUOUS: 'VACUOUS', SKIP: 'SKIP', NOT_RUN: 'NOT-RUN' });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -74,7 +75,8 @@ function namesFile(name, file) {
 
 // One finished child to one status. `killedBy` is a reason the runner itself ended the child.
 export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
-  const out = (status, reason, parsed, failing = []) => ({ file, status, reason, counts: parsed ? parsed.counts : null, failing });
+  // `skipped` names every top-level test the file skipped, so a skipped leg is named, never only counted (order 2026-11-07b: a room's link legs read CANNOT-TELL).
+  const out = (status, reason, parsed, failing = []) => ({ file, status, reason, counts: parsed ? parsed.counts : null, failing, skipped: parsed ? parsed.results.filter((r) => r.directive === 'SKIP').map((r) => r.name) : [] });
   if (killedBy) return out(STATUS.FAIL, killedBy, null);
   if (signal) return out(STATUS.FAIL, `died by signal ${signal}`, null);
   const p = parseTap(stdout);
@@ -94,6 +96,13 @@ export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
   if (p.counts.pass === 0 && p.counts.skipped > 0) return out(STATUS.SKIP, `all ${p.counts.skipped} test(s) skipped`, p);
   return out(STATUS.PASS, '', p);
 }
+
+// One `SKIPPED <file>: <test name>` line per skipped test, in roster order. The test name is the file's own text, so it goes out through JSON.stringify (CWE-117): a
+// newline in it cannot forge a line a reader of this output would parse. A room that calls runWaves itself prints these lines before its summary, as main() does.
+// One `TIME <file>: <seconds> s` line per file that ran, in roster order, on EVERY run (green included): the wall time from its start to its exit, so a room sizes its
+// per-file clock from a measured file and not a guess (20a, c176). A file that never started (missing, not run) has none.
+export const timeLines = (results) => results.filter((r) => Number.isFinite(r.ms)).map((r) => `TIME ${r.name ?? r.file}: ${(r.ms / 1000).toFixed(1)} s`);
+export const skippedLines = (results) => results.flatMap((r) => (r.skipped ?? []).map((t) => `SKIPPED ${r.name ?? r.file}: ${JSON.stringify(t)}`));
 
 // ---- the summary: one line, five counts, reconciled against the roster ---------------------------------------------------------------------
 export function summarize(results, roster) {
@@ -122,12 +131,13 @@ export function nodeOptionsWithHeap(caller, heapMb) {
 
 // ---- the reading: the byte-equal core, called as a child -------------------------------------------------------------------------------
 // Exit 0 BREATHE, 1 WAIT, 2 or anything unreadable UNMEASURED (never blocks, counted), 64 the core refused its arguments (a bug of ours, thrown).
-export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'), timeoutMs, cpuMax, memMin } = {}) {
+// env: the reader child's environment (a test hands it the sandbox's, t345 #4); with none the child inherits the runner's, as it always did
+export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'), timeoutMs, cpuMax, memMin, env } = {}) {
   return ({ running }) => new Promise((resolve, reject) => {
     const args = [readerPath, '--json', '--running', String(running)];
     if (cpuMax !== undefined) args.push('--cpu-max', String(cpuMax));
     if (memMin !== undefined) args.push('--mem-min', String(memMin));
-    execFile(process.execPath, args, { timeout: timeoutMs, encoding: 'utf8', windowsHide: true }, (err, stdout) => {
+    execFile(process.execPath, args, { timeout: timeoutMs, encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
       const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
       if (code === EXIT_USAGE) { reject(new Error(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
       let raw = null;
@@ -147,10 +157,12 @@ function killTree(child) {
 const posInt = (n) => Number.isInteger(n) && n > 0;
 
 export async function runWaves(opts) {
-  const { files, cwd = process.cwd(), env = process.env, heapMb, fileTimeoutMs, deadlineMs, fileClockMs, serial = false, onEvent = () => {} } = opts;
+  // timers: the setTimeout/clearTimeout pair the FILE clock runs on (19c, UMB4-048): a test hands its own, fired by the run's events, so the clock's policy is tested with no wall time;
+  // timers.now (default Date.now) times each file (20a)
+  const { files, cwd = process.cwd(), env = process.env, heapMb, fileTimeoutMs, deadlineMs, fileClockMs, serial = false, onEvent = () => {}, timers = { setTimeout, clearTimeout } } = opts;
   if (!Array.isArray(files) || files.length === 0) throw new UsageError('no test files were given');
   for (const [k, v] of [['heapMb', heapMb], ['fileTimeoutMs', fileTimeoutMs], ['deadlineMs', deadlineMs]]) {
-    if (!posInt(v)) throw new UsageError(`${k} must be a positive integer: the heap cap, the clock per file and the whole-run deadline are the room's numbers, and a run with no finite clock is refused`);
+    if (!posInt(v)) throw new UsageError(`${k} must be a positive integer: the heap cap, the clock per test (node --test's --test-timeout) and the whole-run deadline are the room's numbers, and a run with no finite clock is refused`);
   }
   if (fileClockMs !== undefined && !posInt(fileClockMs)) throw new UsageError('fileClockMs must be a positive integer when given: it is the wall clock of one file, in milliseconds');
   const dupe = files.find((f, i) => files.indexOf(f) !== i);
@@ -168,7 +180,9 @@ export async function runWaves(opts) {
     if (realCwd === null) return f;
     let rel;
     try { rel = path.relative(realCwd, fs.realpathSync.native(path.resolve(cwd, f))); } catch { return f; }
-    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : f;
+    // a relative path leaves the root when its FIRST SEGMENT is `..`; a lexical startsWith('..') also read a real folder named `..cfg` as outside (CWK2-050, the exemplar's escapesRoot)
+    const escapes = rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+    return rel && !escapes ? rel.split(path.sep).join('/') : f;
   };
 
   const results = new Map();
@@ -186,6 +200,7 @@ export async function runWaves(opts) {
   let deadlineHit = false;
 
   const start = (file) => {
+    const t0 = (timers.now ?? Date.now)();
     const child = spawn(process.execPath, ['--test', '--test-reporter=tap', `--test-timeout=${fileTimeoutMs}`, '--test-force-exit', file], {
       cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
     });
@@ -196,7 +211,7 @@ export async function runWaves(opts) {
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
     const entry = { child, killed: null };
-    const clock = fileClockMs === undefined ? null : setTimeout(() => {
+    const clock = fileClockMs === undefined ? null : timers.setTimeout(() => {
       if (!entry.killed) { entry.killed = `killed at the file clock (${fileClockMs} ms)`; killTree(child); }
     }, fileClockMs);
     running.set(file, entry);
@@ -206,12 +221,13 @@ export async function runWaves(opts) {
       const finish = (code, signal, startError) => {
         if (finished) return;
         finished = true;
-        if (clock) clearTimeout(clock);
+        if (clock) timers.clearTimeout(clock);
         running.delete(file);
         const r = startError
           ? { file, status: STATUS.FAIL, reason: `could not start: ${startError}`, counts: null, failing: [] }
           : classifyFile({ file, code, signal, stdout: out, killedBy: entry.killed });
         r.name = display(file);
+        r.ms = (timers.now ?? Date.now)() - t0;
         if (r.status === STATUS.FAIL || r.status === STATUS.VACUOUS) { r.stdout = out; r.stderr = err; }
         results.set(file, r);
         onEvent({ type: 'exit', file, status: r.status, running: running.size });
@@ -274,7 +290,7 @@ const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms
   --cpu-max N          WAIT when CPU busy is at or above N percent (passed to the core only when given)
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
-  Prints FAIL/VACUOUS/NOT-RUN lines and ONE summary line on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage.
+  Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage.
   Example: node scripts/lib/wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- scripts/a.test.mjs scripts/b.test.mjs
 `;
 
@@ -315,10 +331,36 @@ async function main() {
     process.stdout.write(`${r.status} ${r.name}: ${r.reason}\n`);
     if (r.stdout || r.stderr) process.stderr.write(`--- ${r.name} (${r.status}) ---\n${r.stdout ?? ''}${r.stderr ?? ''}\n`);
   }
+  for (const line of skippedLines(run.results)) process.stdout.write(`${line}\n`);
+  for (const line of timeLines(run.results)) process.stdout.write(`${line}\n`);
   process.stdout.write(`${run.summary.line}\n`);
   process.exitCode = run.exitCode;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// dev:ino of what a path names, or null where the volume gives none (stat fails, or answers ino 0: a zero id would make any two files one)
+function fileIdentity(p) {
+  try {
+    const s = fs.statSync(p, { bigint: true });
+    return s.ino === 0n ? null : `${s.dev}:${s.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function isMainModule(url) {
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(url);
+  try {
+    return fs.realpathSync.native(self) === fs.realpathSync.native(process.argv[1]);
+  } catch {
+    // the real path cannot be resolved: compare file identity (stat follows a link, so a symlinked temp folder still matches); where stat gives no identity (it fails, or a volume answers ino 0) the
+    // plain paths are the last resort
+    const a = fileIdentity(self);
+    const b = fileIdentity(process.argv[1]);
+    return a !== null && b !== null ? a === b : path.resolve(self) === path.resolve(process.argv[1]);
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   main().catch((e) => { process.stderr.write(`wave-run: crashed (${e && e.message ? e.message : 'error'})\n`); process.exitCode = 2; });
 }

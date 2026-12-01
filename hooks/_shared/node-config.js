@@ -160,44 +160,90 @@ function isContained(child, parent) {
 // them refused wherever it points, a target inside the project included; `root` itself is not walked, so a project opened through a linked
 // path still reads its own files; a `..` segment is refused outright, because the lexical walk cannot see which link it would climb out of.
 // (2) ENTRY PIN: the entry's realpath (`.native` on both sides) must stay inside its own folder's realpath, which refuses a FILE symlink that
-// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. Residual, named: the check and
-// the later open are two steps, so a link swapped in between is not caught here (the fd re-check below only re-checks kind and size).
-function folderChainIsPlain(p, root) {
-  if (p.split(/[\\/]/).includes('..')) return false;
+// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. The link is resolved ONCE (resolveInsideFolder),
+// and its identity is read from that resolved path (T-29nj-1), never from a second stat of the name. The open is then compared with that identity (dev and ino,
+// T-76). The limit, where it stops, is written at the open in readRepoBytesAndStat and readRepoFileBounded.
+// T-29qn-1 (29qn): the entry's own folder is pinned by the chain walk and the pin is compared again with the folder the realpath lands in. One swap of that
+// folder to a junction after the walk moves the realpath into the swapped target, so the compare refuses it before the identity is taken (resolveInsideFolder),
+// and a link entry is compared a second time after its identity is read (entryIdentity). The check and the open stay in these functions, one code path for both readers.
+function folderChainPin(p, root) {
+  if (p.split(/[\\/]/).includes('..')) return { ok: false, folder: null };
   const rel = path.relative(root, p);
-  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return false;
+  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return { ok: false, folder: null };
   let cur = root;
+  let folder = null; // the entry's own folder, the last one walked; null when the entry sits directly in `root`, which is not walked
   for (const part of rel.split(path.sep).slice(0, -1)) {
     cur = path.join(cur, part);
-    try { if (fs.lstatSync(cur).isSymbolicLink()) return false; } catch { return false; }
+    let st;
+    try { st = fs.lstatSync(cur, { bigint: true }); } catch { return { ok: false, folder: null }; }
+    if (st.isSymbolicLink()) return { ok: false, folder: null };
+    folder = { dev: st.dev, ino: st.ino };
   }
-  return true;
+  return { ok: true, folder };
 }
-function entryInsideItsFolder(p, root) {
-  if (path.relative(root, p) === '') return true; // the root itself is not walked
-  if (!folderChainIsPlain(p, root)) return false;
+// Is `dirPath` the folder the chain walk pinned? No pin (the root is not walked) and an ino of 0 on either side (a volume that reports none) skip the compare.
+function folderIs(dirPath, folder) {
+  if (folder === null) return true;
+  const st = fs.lstatSync(dirPath, { bigint: true });
+  if (!st.isDirectory()) return false;
+  if (folder.ino === 0n || st.ino === 0n) return true;
+  return st.dev === folder.dev && st.ino === folder.ino;
+}
+// The entry's realpath, with the folder it resolved into, or null. ONE realpath of the entry: the caller takes the entry's identity from the path returned here,
+// never from a second resolution of the name (T-29nj-1). The folder is compared after its realpath is taken and before the entry's own (T-29qn-1).
+function resolveInsideFolder(p, root) {
   try {
+    if (path.relative(root, p) === '') return { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    const chain = folderChainPin(p, root);
+    if (!chain.ok) return null;
     const realFolder = fs.realpathSync.native(path.dirname(p));
+    if (!folderIs(realFolder, chain.folder)) return null;
     const real = fs.realpathSync.native(p);
-    return real !== realFolder && isContained(real, realFolder);
-  } catch { return false; }
-}
-function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
-  try {
-    const lst = fs.lstatSync(p);
-    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
-    if (root != null && !entryInsideItsFolder(p, root)) return null;
-    const st = lst.isSymbolicLink() ? fs.statSync(p) : lst;
-    if (st.isFile()) return 'file';
-    if (st.isDirectory()) return 'dir';
-    return null;
+    return real !== realFolder && isContained(real, realFolder) ? { real, realFolder, folder: chain.folder } : null;
   } catch { return null; }
 }
+function identityOf(st) { // dev and ino as bigint, so a 64-bit file id is never rounded
+  return st.isFile() ? { kind: 'file', dev: st.dev, ino: st.ino } : { kind: 'dir', dev: st.dev, ino: st.ino };
+}
+// (T-76, 29nj) The entry's kind and identity. A plain entry: its one lstat. A link: the path resolveInsideFolder resolved (taken once), read by an lstat that must
+// say regular file or directory (a link there is refused). Never a second stat of the name, so a link retargeted after the realpath is not the file read.
+// T-29qn-1: a link's folder is compared again after that lstat, so a swap made between the resolution and the lstat is refused as well.
+function entryIdentity(p, root) {
+  try {
+    const lst = fs.lstatSync(p, { bigint: true });
+    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
+    if (!lst.isSymbolicLink()) {
+      if (root != null && resolveInsideFolder(p, root) === null) return null;
+      return identityOf(lst);
+    }
+    const resolved = root != null ? resolveInsideFolder(p, root) : { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    if (resolved === null) return null;
+    const rst = fs.lstatSync(resolved.real, { bigint: true });
+    if (!rst.isFile() && !rst.isDirectory()) return null;
+    if (resolved.realFolder !== null && !folderIs(resolved.realFolder, resolved.folder)) return null;
+    return identityOf(rst);
+  } catch { return null; }
+}
+function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
+  const id = entryIdentity(p, root);
+  return id === null ? null : id.kind;
+}
+// The opened handle is the entry the check took (T-76). ino 0 on either side (a volume that reports none) skips the compare, as the name check did.
+function sameHandle(fst, id) {
+  if (fst.ino === 0n || id.ino === 0n) return true;
+  return fst.dev === id.dev && fst.ino === id.ino;
+}
 function readRepoFileBounded(file, root, maxBytes, prefixOnly) {
-  if (repoEntryKind(file, root) !== 'file') return null;
+  const id = entryIdentity(file, root);
+  if (id === null || id.kind !== 'file') return null;
   let fd;
   try {
+    // THE LIMIT (T-29nj-1; the reader's own statement). Closed: a file or link swapped or retargeted after its identity was taken is refused by the compare
+    // below. NOT closed: a timed multi-swap of a FOLDER in the chain, back and forth around the kind check and this open. Node has no handle-relative open (no
+    // *at() call), and /proc/self/fd exists on Linux only (measured in TheColliery/scratchpad/dispatch/29np-t82-answer.md). Also not closed: a swap of the
+    // resolved file's own name before its identity is read, which is the window a plain file has.
     fd = fs.openSync(file, REPO_READ_FLAGS);
+    if (!sameHandle(fs.fstatSync(fd, { bigint: true }), id)) return null; // T-76: the name changed between the check and the open; refused, never read
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return null;
     if (st.size > maxBytes && !prefixOnly) return null;
@@ -227,6 +273,52 @@ function readCfgFile(file, root) {
   return readCfgResult(file, root).cfg;
 }
 
+function stripJsonc(content, counter) {
+  const n = content.length;
+  let out = '';
+  let from = 0; // start of the text not yet copied to out
+  let i = 0;
+  let steps = 0;
+  while (i < n) {
+    steps++;
+    const c = content[i];
+    if (c === '"') {
+      // a string runs to its first unescaped quote, or to the end of the input; it is kept whole
+      i++;
+      while (i < n) {
+        steps++;
+        if (content[i] === '\\') i += 2;
+        else if (content[i++] === '"') break;
+      }
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '/') {
+      out += content.slice(from, i);
+      i += 2;
+      while (i < n) {
+        steps++;
+        const d = content[i];
+        if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') break;
+        i++;
+      }
+      from = i;
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '*') {
+      let j = i + 2;
+      while (j < n && !(content[j] === '*' && content[j + 1] === '/')) { steps++; j++; }
+      if (j >= n) break; // unclosed: the rest of the input is kept as it is
+      out += content.slice(from, i);
+      i = j + 2;
+      from = i;
+      continue;
+    }
+    i++;
+  }
+  out += content.slice(from);
+  if (counter) counter.steps += steps;
+  return out;
+}
 // UMB-174 (b) + R6 AMENDMENT 2: the same read, plus WHY a config that exists was not
 // used, so the conductor can say so on its one sanctioned SessionStart line instead of
 // staying silent. `reason` is one of the flock's four, or null:
@@ -247,7 +339,7 @@ function readCfgResult(file, root) {
   let parsed;
   try {
     const content = raw.replace(/^\uFEFF/, '');
-    const cleanJson = content.replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ''));
+    const cleanJson = stripJsonc(content);
     parsed = JSON.parse(cleanJson);
   } catch { return { cfg: null, reason: 'malformed JSON' }; }
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { cfg: parsed, reason: null };
@@ -321,10 +413,11 @@ function cfgOpenVerdict(file) {
 // hook (the conductor) and drives a real consent escalation (an 'auto' check
 // spends tokens + networks unsolicited) — an untrusted project config must not
 // be able to flip an explicit global 'off' up to 'auto'. Guarded below,
-// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` is the one
-// true exception: it is read by the AGENT from the raw file, never by any hook
-// via this merge, so a hook-side guard for IT would protect nothing — that half
-// of the old verdict stands.
+// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` joined the
+// merge at 16f (CWK2-044 row 17): the AGENT still reads it itself, so the merge
+// clamps what the HOOKS compute and EMIT (autoFixLine, in the conductor and the stop hook) and the skill text
+// applies the same rule to the agent's own read -- a MITIGATION, never "closed"
+// (hooks-safety.md section 9, THE CEILING). A project value may only LOWER it.
 // TWO DEFECTS CLOSED (board #112, 2026-08-13 — audited CoalWash's current
 // `mergeSafety`/config-load.mjs and CoalBoard's current
 // hooks/coalboard-conductor.js SAFER_ENUM before writing this, per
@@ -419,6 +512,9 @@ const SAFER_ENUM = {
   // QUIETEN (`true`→`false`). No legacy alias: the key is new, it has never shipped under
   // another name.
   scanEverything: { order: [false, true], default: false },
+  // autoFixMode (16f, CWK2-044 row 17; the chief's ruling (a)): `safe` (auto-apply fixes) is the LOUDEST value, so index 0 is `off`. A project config may only move it toward
+  // safer, `safe` counts only from the user's own global config, and an absent global is the schema default `interactive` (not "anything goes"). No legacy alias.
+  autoFixMode: { order: ['off', 'interactive', 'safe'], default: 'interactive' },
 };
 // UNION-MERGE KEYS (hooks-safety.md section 9): a strArr key here is QUIETEN-only —
 // more entries can only REDUCE what a hook acts on, never escalate spend/consent — so
@@ -499,6 +595,23 @@ function loadCfg(base) {
         merged[key] = result;
         if (legacy) merged[legacy] = result; // mirror so an OR-shaped read site (enableConductor/conductor) can't be fooled by a stale legacy field
       }
+      // autoFixNote is derived below, never read from a config: a config that supplies one would otherwise reach autoFixLine() unchanged.
+      delete merged.autoFixNote;
+      // 16f row 17: what the merge decided for autoFixMode, for autoFixLine() in the conductor and the stop hook. Only when a config sets the key at all.
+      try {
+        const spec = SAFER_ENUM.autoFixMode;
+        const gRaw = globalCfg ? globalCfg.autoFixMode : undefined;
+        const pRaw = projectCfg ? projectCfg.autoFixMode : undefined;
+        if (gRaw !== undefined || pRaw !== undefined) {
+          const m = fold(merged.autoFixMode);
+          const mode = spec.order.includes(m) ? m : spec.default; // an unknown value (a junk GLOBAL, an absent one) reads as the schema default
+          const pValid = pRaw !== undefined && spec.order.includes(fold(pRaw));
+          const gValid = gRaw !== undefined && spec.order.includes(fold(gRaw));
+          const lowered = pValid && fold(pRaw) !== mode ? String(fold(pRaw)) : '';
+          const from = pValid && !lowered ? 'project' : gValid && fold(gRaw) === mode ? 'global' : 'default';
+          Object.defineProperty(merged, 'autoFixNote', { value: { mode, from, lowered, ignored: pRaw !== undefined && !pValid }, enumerable: false }); // not a config key: the conductor and the stop hook format it (autoFixLine)
+        }
+      } catch {}
       // Same effective-value resolution as SAFER_ENUM above (via either the
       // new or legacy key name), but the safer direction for an array is
       // UNION (dedup), not "pick one side" — either side may add.

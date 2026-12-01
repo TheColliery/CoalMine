@@ -24,7 +24,8 @@ function sandbox(t) {
   fs.writeFileSync(pre, [
     "import fs from 'node:fs';",
     'const N = Number(process.env.KILL_AT || 0);',
-    'if (N > 0) { const real = fs.copyFileSync; let n = 0; fs.copyFileSync = function (...a) { if (++n === N) process.kill(process.pid, "SIGKILL"); return real.apply(this, a); }; }',
+    // 29ao (T-29al-10): a skill file is published by a rename into the work folder's new/ tree (the bounded copy), so the Nth such rename is the Nth copy.
+    'if (N > 0) { const real = fs.renameSync; let n = 0; fs.renameSync = function (a, b) { if (/\\/new\\/[^/]+$/.test(String(b).replace(/\\\\/g, "/")) && ++n === N) process.kill(process.pid, "SIGKILL"); return real.call(this, a, b); }; }',
     'if (process.env.KILL_AT_SKILLMD === "1") { const real = fs.writeFileSync; fs.writeFileSync = function (f, ...a) { if (String(f).endsWith("SKILL.md")) process.kill(process.pid, "SIGKILL"); return real.call(this, f, ...a); }; }',
     'if (process.env.KILL_BEFORE_MARKER === "1") { const real = fs.writeFileSync; fs.writeFileSync = function (f, ...a) { if (String(f).endsWith(".coalmine-installing")) process.kill(process.pid, "SIGKILL"); return real.call(this, f, ...a); }; }',
     'if (process.env.KILL_BEFORE_MANIFEST_RENAME === "1") { const real = fs.renameSync; fs.renameSync = function (a, b) { if (String(b).endsWith(".coalmine-manifest.json")) process.kill(process.pid, "SIGKILL"); return real.call(this, a, b); }; }',
@@ -99,15 +100,18 @@ test('LOW-3: a REINSTALL killed mid-copy leaves every previously installed skill
   assert.deepEqual(dotEntries(dest), ['.coalmine-manifest.json']);
 });
 
-test('LOW-3: an uninstall after a killed first install removes the dead work folder and leaves nothing behind', (t) => {
+test('LOW-3: an uninstall after a killed first install removes the dead work folder; the complete folders it left are kept, named, exit 1', (t) => {
   const sb = sandbox(t);
   const proj = path.join(sb.dir, 'p'); fs.mkdirSync(proj);
   const dest = path.join(proj, 'skills');
   assert.ok(wasKilled(install(sb, proj, [dest], { KILL_AT: '3' })), 'control: killed');
   assert.ok(dotEntries(dest).some((n) => n.includes('.coalmine-tmp-')), 'control: the kill left a work folder');
   const un = install(sb, proj, ['--uninstall', dest]);
-  assert.equal(un.status, 0, un.stdout + un.stderr);
-  assert.deepEqual(fs.readdirSync(dest), [], 'nothing of CoalMine is left');
+  // 29ag: the killed run wrote no record, so the folders it finished are byte-identical copies with no proof of ownership. A byte
+  // match never authorizes a delete, so they are kept and named; the dead work folder is still swept by its own marker.
+  assert.equal(un.status, 1, `the unrecorded folders the killed install finished are kept (${un.stdout}${un.stderr})`);
+  assert.match(un.stdout + un.stderr, /\[kept\]/, 'a [kept] line names them');
+  assert.deepEqual(dotEntries(dest), [], 'nothing dot-named is left: the dead work folder is gone');
 });
 
 // ---- the in-process legs: the leftover sweep's refusals and the rename-failure branch (a fault-injection seam on fs.renameSync) ----
@@ -219,26 +223,50 @@ test('LOW-3: the copy is proven complete before the rename -- a missing source f
   const { from, shared } = fixtureSkill(sb);
   const to = path.join(sb.dir, 'skills', 'sk'); fs.mkdirSync(to, { recursive: true });
   fs.writeFileSync(path.join(to, 'old.md'), 'OLD');
-  const real = fs.copyFileSync;
-  fs.copyFileSync = function (a, b, ...r) { if (String(a).endsWith('skill-meta.json')) return undefined; return real.call(this, a, b, ...r); }; // a copy that "succeeds" and writes nothing
-  try { assert.throws(() => render.installSkillDir(from, to, shared), /incomplete/i); } finally { fs.copyFileSync = real; }
+  // 29ao (T-29al-10): a skill file is published by a rename (the bounded copy), so the fault is a publish that "succeeds" and writes nothing.
+  const real = fs.renameSync;
+  fs.renameSync = function (a, b) { if (String(b).endsWith('skill-meta.json')) { try { fs.rmSync(a, { force: true }); } catch {} return undefined; } return real.call(this, a, b); };
+  try { assert.throws(() => render.installSkillDir(from, to, shared), /incomplete/i); } finally { fs.renameSync = real; }
   assert.deepEqual(files(to), ['old.md']);
   assert.deepEqual(fs.readdirSync(path.join(sb.dir, 'skills')), ['sk']);
 });
 
 // ---- 15b: the two kill windows INSPECT 14a found (MEDIUM-1 the unmarked work folder, LOW-1 the manifest temp file) ----
-for (const [label, env, what] of [['the work folder marker write', { KILL_BEFORE_MARKER: '1' }, '.coalmine-tmp-'], ['the manifest rename', { KILL_BEFORE_MANIFEST_RENAME: '1' }, '.coalmine-manifest.json.coalmine-tmp-']]) {
+// 29ai: the expected exit code and whether the kill leaves complete skill folders are FIXED per leg here, before any run; neither is
+// read from the output the assert checks. Each leg also compares the skill folders and every byte in them before and after uninstall.
+// 29ak: each file is a Buffer, so the compare is byte for byte (a text decode folds every non-UTF-8 byte to U+FFFD).
+const treeOf = (dest) => Object.fromEntries(skillDirs(dest).map((s) => [s, Object.fromEntries(files(path.join(dest, s)).map((f) => [f, fs.readFileSync(path.join(dest, s, f))]))]));
+for (const [label, env, what, exit, leavesFolders] of [
+  ['the work folder marker write', { KILL_BEFORE_MARKER: '1' }, '.coalmine-tmp-', 0, false],
+  ['the manifest rename', { KILL_BEFORE_MANIFEST_RENAME: '1' }, '.coalmine-manifest.json.coalmine-tmp-', 1, true],
+]) {
   test(`15b: a first install killed at ${label} leaves a litter the next UNINSTALL removes`, (t) => {
     const sb = sandbox(t);
     const proj = path.join(sb.dir, 'p'); fs.mkdirSync(proj);
     const dest = path.join(proj, 'skills');
     assert.ok(wasKilled(install(sb, proj, [dest], env)), 'control: killed');
     assert.ok(dotEntries(dest).some((n) => n.includes(what)), `control: the kill left the litter this window leaves (${what})`);
+    const before = treeOf(dest);
+    assert.equal(Object.keys(before).length > 0, leavesFolders, `control: the kill ${leavesFolders ? 'left complete skill folders' : 'left no complete skill folder'}`);
     const un = install(sb, proj, ['--uninstall', dest]);
-    assert.equal(un.status, 0, un.stdout + un.stderr);
+    // 29ag: a complete folder a killed install left has no record, so it is kept (exit 1) rather than removed.
+    assert.equal(un.status, exit, `this leg's fixed expectation is exit ${exit} (${un.stdout}${un.stderr})`);
+    assert.deepEqual(treeOf(dest), before, 'the skill folders and every byte in them are unchanged by uninstall');
     assert.deepEqual(fs.readdirSync(dest).filter((n) => n.includes('.coalmine-tmp-')), [], 'the uninstall took the dead installer litter');
   });
 }
+
+// 29ak: treeOf compares bytes, not decoded text. A UTF-8 decode folds every non-UTF-8 byte to U+FFFD, so 0xFF and 0xFE would compare equal.
+test('29ak: the tree check tells 0xFF from 0xFE: two folders holding different non-UTF-8 bytes are not equal', (t) => {
+  const sb = sandbox(t);
+  const a = path.join(sb.dir, 'a');
+  const b = path.join(sb.dir, 'b');
+  fs.mkdirSync(path.join(a, 'skill'), { recursive: true });
+  fs.mkdirSync(path.join(b, 'skill'), { recursive: true });
+  fs.writeFileSync(path.join(a, 'skill', 'f.bin'), Buffer.from([0xff]));
+  fs.writeFileSync(path.join(b, 'skill', 'f.bin'), Buffer.from([0xfe]));
+  assert.notDeepStrictEqual(treeOf(a), treeOf(b), 'the byte check must not fold 0xFF and 0xFE together');
+});
 
 test('15b sweep: an EMPTY work folder with the installer exact name and a dead pid is removed (the kill landed before the marker write)', (t) => {
   const sb = sandbox(t);

@@ -2,6 +2,8 @@
 name: supply-chain-audit
 description: >-
   Software supply chain audit — dependencies (CVEs, maintenance, licenses, transitive risk), build/CI integrity (SHA-pinned actions, lockfile, CI-only release), artifact integrity (checksums, signing, SBOM). Triggers on: "/supply-chain-audit", "supply-chain-audit", "dependency audit". Run before adding a dep, before a release, or for periodic review. Reports; does not change deps unless asked.
+metadata:
+  author: HetCreep <info@thecolliery.org>
 ---
 
 # Supply-Chain Audit
@@ -94,4 +96,4 @@ Per-platform Heavy levers + Heavy-run durability: read `references/escalation.md
 
 **Entanglement:** after the report, if confirmed findings fall in another canary's domain, offer it once via `ask_question` (one line, max one offer): perf/N+1 → scale-canary · contract/serialization/config → drift-canary · failure-path/retry → resilience-audit · logging/metrics → telemetry-canary · coupling/DI → testability-canary · dependency/CVE → supply-chain-audit · unverified version-sensitive claim → source-grounding · missing/stale rule → gold-standard.
 
-**Self error-report:** if this skill misbehaves (contradictory instruction, broken procedure, wrong finding class), OFFER to file it at [the CoalMine issue form](https://github.com/TheColliery/CoalMine/issues/new/choose) with a user-reviewed summary — never auto-submit, never include unapproved code or paths.
+**Self error-report:** if this skill misbehaves (contradictory instruction, broken procedure, wrong finding class), OFFER to file it at [the CoalMine issue form](https://github.com/TheColliery/CoalMine/issues/new/choose) with a user-reviewed summary — never auto-submit, never include unapproved code or paths. A hook fault follows `references/problem-report.md`.

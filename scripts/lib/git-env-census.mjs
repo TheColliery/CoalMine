@@ -107,6 +107,9 @@ import { createHash } from 'node:crypto';
 // keeps GIT_INDEX_FILE by design) is a pin of the room that carries it, never of the canon: the canon test asserts that none ships. With the token census a file that defines its OWN gitEnv() is judged by
 // that body, never by the name (F42).
 export const CENSUS_EXEMPT = [];
+// The census's own work counter: one step per token or character a scan visits, so its test can show the work grows with the size of a file,
+// not with its square, without reading a clock (Deep Scan 2026-11-01: three scans walked the whole file again for every reference).
+export const CENSUS_WORK = { steps: 0 };
 
 // The git blob id of `text` (what `git hash-object` prints for that content), CRLF -> LF first so
 // a Windows autocrlf checkout of the same file pins the same row.
@@ -177,6 +180,34 @@ export function lexAmb(text, force = null) {
   let i = 0;
   if (text.startsWith('#!')) { while (i < text.length && !LINE_TERMINATORS.has(text[i])) i++; } // a shebang line is not code, and ends at any line terminator
   const push = (k, v, s) => toks.push({ k, v, i: s, ln: line });
+  // a new line starts at every ECMA-262 LineTerminator: LF, U+2028, U+2029, and a CR that is not the first half of a CRLF (19c, the courier 29ja F1: counting LF alone hid a
+  // lone CR after a return, so the census read the next line as its value)
+  const isNL = (j) => { const d = text[j]; return d === '\n' || (d === '\r' && text[j + 1] !== '\n') || (LINE_TERMINATORS.has(d) && d !== '\r'); };
+  // Where a regex body that starts at `from` ends: the index of its closing slash (outside a [class], a backslash escaping the next character), or -1 when a
+  // line terminator (LF, CR, U+2028, U+2029: a regex literal holds none) or the end comes first. Computed for every start in one backward pass the first time it is asked, so a line of slashes that never close is not
+  // searched again from every later slash (quadratic, Deep Scan 2026-11-01). close[2*j + s] = the answer from j with s = 1 inside a class.
+  let reClose = null;
+  const regexClose = (from) => {
+    if (reClose === null) {
+      const len = text.length;
+      reClose = new Int32Array(2 * len + 4).fill(-1);
+      const at = (j, s) => (j >= len ? -1 : reClose[2 * j + s]);
+      for (let j = len - 1; j >= 0; j--) {
+        CENSUS_WORK.steps++;
+        const d = text[j];
+        let out, inn;
+        if (LINE_TERMINATORS.has(d)) { out = -1; inn = -1; }
+        else if (d === '\\') { out = at(j + 2, 0); inn = at(j + 2, 1); }
+        else if (d === '[') { out = at(j + 1, 1); inn = out; }
+        else if (d === ']') { out = at(j + 1, 0); inn = out; }
+        else if (d === '/') { out = j; inn = at(j + 1, 1); }
+        else { out = at(j + 1, 0); inn = at(j + 1, 1); }
+        reClose[2 * j] = out;
+        reClose[2 * j + 1] = inn;
+      }
+    }
+    return from >= text.length ? -1 : reClose[2 * from];
+  };
   const regexAllowed = () => {
     const p = toks[toks.length - 1];
     if (!p) return true;
@@ -198,10 +229,11 @@ export function lexAmb(text, force = null) {
     let j = from;
     while (j < text.length) {
       const d = text[j];
-      if (d === '\\') { if (text[j + 1] === '\n') line++; j += 2; continue; }
+      // a backslash before a line terminator continues the template on the next line; before a CRLF it skips the CR here and the LF is counted on the next turn
+      if (d === '\\') { if (isNL(j + 1)) line++; j += 2; continue; }
       if (d === '`') { push('tpl', text.slice(from, j), from); i = j + 1; return; }
       if (d === '$' && text[j + 1] === '{') { push('tpl', text.slice(from, j), from); push('tplopen', '${', j); holes.push(braces); i = j + 2; return; }
-      if (d === '\n') line++;
+      if (isNL(j)) line++;
       j++;
     }
     push('tpl', text.slice(from), from);
@@ -210,21 +242,22 @@ export function lexAmb(text, force = null) {
   };
   while (i < text.length) {
     const c = text[i];
-    if (c === '\n') { line++; i++; continue; }
+    if (isNL(i)) { line++; i++; continue; }
     if (/\s/.test(c)) { i++; continue; }
     if (c === '/' && text[i + 1] === '/') { while (i < text.length && !LINE_TERMINATORS.has(text[i])) i++; continue; } // a // comment ends at CR, U+2028 and U+2029 as well as LF
     if (c === '/' && text[i + 1] === '*') {
       const e = text.indexOf('*/', i + 2);
       const stop = e === -1 ? text.length : e + 2;
       if (e === -1 && bad === null) bad = { kind: 'block comment', i, ln: line };
-      for (let j = i; j < stop; j++) if (text[j] === '\n') line++;
+      for (let j = i; j < stop; j++) if (isNL(j)) line++;
       i = stop;
       continue;
     }
     if (c === '"' || c === '\'') {
       const s = i;
       i++;
-      while (i < text.length && text[i] !== c && text[i] !== '\n') { if (text[i] === '\\') { if (text[i + 1] === '\n') line++; i++; } i++; }
+      // a string ends at LF or CR (U+2028 and U+2029 are allowed inside one); a backslash before a line terminator (CRLF as one) continues it on the next line
+      while (i < text.length && text[i] !== c && text[i] !== '\n' && text[i] !== '\r') { if (text[i] === '\\') { if (text[i + 1] === '\r' && text[i + 2] === '\n') { line++; i++; } else if (isNL(i + 1)) line++; i++; } i++; }
       push('str', text.slice(s + 1, i), s);
       if (text[i] === c) i++;
       continue;
@@ -249,17 +282,8 @@ export function lexAmb(text, force = null) {
       const p = toks[toks.length - 1];
       const maybe = !allowed && forced === undefined && !!p && p.k === 'p' && (p.v === ')' || p.v === '}' || p.v === '++' || p.v === '--');
       if (allowed || maybe) {
-        let j = i + 1;
-        let inClass = false;
-        let ok = false;
-        while (j < text.length && text[j] !== '\n') {
-          const d = text[j];
-          if (d === '\\') { j += 2; continue; }
-          if (d === '[') inClass = true;
-          else if (d === ']') inClass = false;
-          else if (d === '/' && !inClass) { ok = true; break; }
-          j++;
-        }
+        let j = regexClose(i + 1);
+        const ok = j >= 0;
         if (ok && allowed) {
           if (soft) amb.push({ i, ln: line, dir: 'div' });
           j++;
@@ -552,38 +576,78 @@ function directCallee(ctx, n) {
   return parts.length ? parts.join('.') : null;
 }
 
+const isOpenerTok = (t) => (t.k === 'p' && (t.v === '(' || t.v === '[' || t.v === '{')) || t.k === 'tplopen';
+const isCloserTok = (t) => (t.k === 'p' && (t.v === ')' || t.v === ']' || t.v === '}')) || t.k === 'tplclose';
+
+// Both questions below walk back from a token over the closed brackets before it to the brackets that enclose it. The walk is done ONCE per token array, in one
+// forward pass, and every lookup reads the result: walking back again for each reference went over every earlier statement each time, quadratic on a long file
+// (Deep Scan 2026-11-01). open[j] = the opener a backward walk that starts AT token j stops on (-1 at the start of the file or at a closer with no opener);
+// decide[o] = for an opener o, the first opener up its chain (o itself included) that settles inAssignTarget, or -1.
+const UP = new WeakMap();
+function upIndex(ctx) {
+  const { toks, m } = ctx;
+  let u = UP.get(toks);
+  if (u) return u;
+  const open = new Int32Array(toks.length);
+  const decide = new Int32Array(toks.length).fill(-1);
+  for (let j = 0; j < toks.length; j++) {
+    CENSUS_WORK.steps++;
+    const t = toks[j];
+    if (isCloserTok(t)) { const o = m.get(j); open[j] = o === undefined || o === 0 ? -1 : open[o - 1]; continue; }
+    if (!isOpenerTok(t)) { open[j] = j > 0 ? open[j - 1] : -1; continue; }
+    open[j] = j;
+    const c = m.get(j);
+    if (t.k === 'p' && (t.v === '[' || t.v === '{') && c !== undefined && isP(toks[c + 1], '=')) decide[j] = j;
+    else if (isP(t, '(') && isId(toks[j - 1], 'for')) decide[j] = j;
+    else { const up = j > 0 ? open[j - 1] : -1; decide[j] = up < 0 ? -1 : decide[up]; }
+  }
+  u = { open, decide };
+  UP.set(toks, u);
+  return u;
+}
+
 // The index of the nearest bracket that encloses token n and is still open there, or -1.
 function nearestOpener(ctx, n) {
-  const { toks, m } = ctx;
-  for (let j = n - 1; j >= 0; j--) {
-    const t = toks[j];
-    if ((t.k === 'p' && (t.v === ')' || t.v === ']' || t.v === '}')) || t.k === 'tplclose') { const o = m.get(j); if (o === undefined) return -1; j = o; continue; }
-    if ((t.k === 'p' && (t.v === '(' || t.v === '[' || t.v === '{')) || t.k === 'tplopen') return j;
-  }
-  return -1;
+  CENSUS_WORK.steps++;
+  return n > 0 ? upIndex(ctx).open[n - 1] : -1;
 }
 
 // true when token n is inside the target of a destructuring assignment ({ a: x.y } = o, [x.y] = a) or the left of a for-in / for-of head.
 function inAssignTarget(ctx, n) {
+  const { toks } = ctx;
+  CENSUS_WORK.steps++;
+  const { open, decide } = upIndex(ctx);
+  const s = n > 0 ? open[n - 1] : -1;
+  const j = s < 0 ? -1 : decide[s];
+  if (j < 0) return false;
+  if (!isP(toks[j], '(')) return true; // a [ or { whose closer is followed by =
+  // the ( of a for head: n is on its left when the head's first top-level `of`, `in` or `;` is an `of` or `in` and comes after n
+  const kw = forHeadKeyword(ctx, j);
+  return kw !== null && kw.binds && n < kw.at;
+}
+
+// For the ( of a for head at j: { at, binds } for its first top-level `of`, `in` or `;` (binds: it is `of` or `in`), or null when the head has none or
+// does not close. Found once per head and cached, so asking it for every reference in the head is linear, never a walk to the head's end each time.
+const FOR_KW = new WeakMap();
+function forHeadKeyword(ctx, j) {
   const { toks, m } = ctx;
-  let j = n - 1;
-  while (j >= 0) {
-    const t = toks[j];
-    if ((t.k === 'p' && (t.v === ')' || t.v === ']' || t.v === '}')) || t.k === 'tplclose') { const o = m.get(j); if (o === undefined) return false; j = o - 1; continue; }
-    if (t.k === 'p' && (t.v === '[' || t.v === '{')) { const c = m.get(j); if (c !== undefined && isP(toks[c + 1], '=')) return true; }
-    else if (isP(t, '(') && isId(toks[j - 1], 'for')) {
-      const c = m.get(j);
-      if (c === undefined) return false;
-      for (let k = n; k < c; k++) {
-        if ((toks[k].k === 'p' && (toks[k].v === '(' || toks[k].v === '[' || toks[k].v === '{')) || toks[k].k === 'tplopen') { const e = m.get(k); if (e === undefined) return false; k = e; continue; }
-        if (isP(toks[k], ';')) return false;
-        if (isId(toks[k], 'of') || isId(toks[k], 'in')) return true;
-      }
-      return false;
+  let cache = FOR_KW.get(toks);
+  if (!cache) { cache = new Map(); FOR_KW.set(toks, cache); }
+  if (cache.has(j)) return cache.get(j);
+  let found = null;
+  const c = m.get(j);
+  if (c !== undefined) {
+    for (let k = j + 1; k < c; k++) {
+      CENSUS_WORK.steps++;
+      if (isOpenerTok(toks[k])) { const e = m.get(k); if (e === undefined) break; k = e; continue; }
+      if (isP(toks[k], ';')) { found = { at: k, binds: false }; break; }
+      // `of` is not reserved, so the head's first token can be an object named `of` (`for (of.GIT_DIR of ...)`), never the keyword (t340)
+      const keyword = k > j + 1;
+      if (keyword && (isId(toks[k], 'of') || isId(toks[k], 'in'))) { found = { at: k, binds: true }; break; }
     }
-    j--;
   }
-  return false;
+  cache.set(j, found);
+  return found;
 }
 
 // A callback method is read-only only when its one argument is an arrow with at most one parameter: a third parameter hands
@@ -840,11 +904,26 @@ function helperReturns(ctx, name) {
   const out = [];
   for (let n = body.block[0]; n < body.block[1]; n++) {
     if (isId(toks[n], 'return')) {
+      // a line break right after return ends the statement (JavaScript inserts the semicolon), so the value on the next line is never returned (t346 F15)
+      if (n + 1 < body.block[1] && toks[n + 1].ln > toks[n].ln) return `${name} has a return followed by a line break, which returns undefined (the next line is not its value), and Node then gives the child the parent's whole environment`;
       const e = Math.min(exprEnd(ctx, n + 1, true, true), body.block[1]); // a comma in a return is the comma operator: the value is the last operand, so the whole statement is read (F46)
       if (e > n + 1) out.push([n + 1, e]);
+      else return `${name} has a return with no value, which hands the child undefined, and Node then gives it the parent's whole environment`;
     }
   }
-  return out.length ? out : `${name} returns nothing this census can read`;
+  if (!out.length) return `${name} returns nothing this census can read`;
+  // Every way out must return a value (Deep Scan 2026-11-01): the body's last statement at its own level is a return or a throw that nothing makes conditional
+  // (it opens the body or follows a ; or a closed block), or the body can end with no return and hand the child undefined.
+  const [b0, b1] = body.block;
+  let last = -1;
+  for (let k = b0; k < b1; k++) {
+    if (isOpenerTok(toks[k])) { const e = m.get(k); if (e === undefined) break; k = e; continue; }
+    if ((isId(toks[k], 'return') || isId(toks[k], 'throw')) && (k === b0 || isP(toks[k - 1], ';') || isP(toks[k - 1], '}'))) last = k;
+  }
+  let tail = last < 0 ? -1 : Math.min(exprEnd(ctx, last + 1, true, true), b1);
+  while (tail >= 0 && tail < b1 && isP(toks[tail], ';')) tail++;
+  if (tail !== b1) return `${name} can end without returning a value (its last statement is not a return), which hands the child undefined, and Node then gives it the parent's whole environment`;
+  return out;
 }
 
 function judgeCall(ctx, a, b, st) {
@@ -868,14 +947,19 @@ function judgeCall(ctx, a, b, st) {
   if (typeof rets === 'string') return rets;
   ctx.memo.add(name);
   try {
+    // each return is judged on its own: with the flags shared, one return's GIT_CONFIG_NOSYSTEM covered every other return of the helper (14h, CoalMine 09a row 12).
+    // The helper's cover is then the cover of EVERY return: a covered return beside a bare {} once lent its cover to the whole call, so
+    // { ...h(x), PATH: process.env.PATH } passed while the {} path spawned git on the system config (CoalFace 18a, census-vec.mjs).
+    let ambient = false, nosys = false, trusted = false, covered = true;
     for (const [ra, rb] of rets) {
-      // each return is judged on its own: with the flags shared, one return's GIT_CONFIG_NOSYSTEM covered every other return of the helper (14h, CoalMine 09a row 12)
       const sub = { ...st, ambient: false, nosys: false, trusted: false };
       const r = judgeExpr(ctx, ra, rb, sub);
       if (r) return `${name}() returns an env the census refuses: ${r}`;
       if (rets.length > 1 && sub.ambient && !sub.nosys && !sub.trusted) return `${name}() has a return that reads process.env but sets no GIT_CONFIG_NOSYSTEM: '1' (the helper has ${rets.length} returns, and each is judged alone)`;
-      st.ambient = st.ambient || sub.ambient; st.nosys = st.nosys || sub.nosys; st.trusted = st.trusted || sub.trusted;
+      ambient = ambient || sub.ambient; nosys = nosys || sub.nosys; trusted = trusted || sub.trusted; covered = covered && (sub.nosys || sub.trusted);
     }
+    st.ambient = st.ambient || ambient;
+    if (covered) { st.nosys = st.nosys || nosys; st.trusted = st.trusted || trusted; }
   } finally { ctx.memo.delete(name); }
   return null;
 }
@@ -973,11 +1057,18 @@ function scanOne(rel, ctx, accept) {
     if (close === undefined) { findings.push(`${rel}:${t.ln} unbalanced parens scanning a ${t.v}('git', ...) call -- census cannot verify it`); continue; }
     // The env must be a top-level member of an OBJECT ARGUMENT of this call (the options), never one nested in the args array
     // or in another value: a decoy env elsewhere in the call would be judged while the real options inherit process.env.
+    // Only the argument Node reads as the options counts (Deep Scan 2026-11-01: an env in an ignored argument certified a call that inherits the parent's
+    // environment): the second argument when it is an object literal (spawnSync(cmd, options)), else the third (spawnSync(cmd, args, options)).
+    const args = [];
+    for (let ca = open + 1; ca < close;) { const ce = Math.min(exprEnd(ctx, ca, false), close); args.push([ca, ce]); ca = ce + 1; }
+    const isObjArg = (x) => !!x && isP(toks[x[0]], '{') && m.get(x[0]) === x[1] - 1;
+    const optArg = isObjArg(args[1]) ? args[1] : args[2];
+    // an env in an object argument Node ignores is refused by itself: it proves nothing, and a reader takes it for the options (F48)
+    const decoy = args.find((x) => x !== optArg && isObjArg(x) && toks.slice(x[0] + 1, x[1] - 1).some((tk, k) => (isId(tk, 'env') || (tk.k === 'str' && tk.v === 'env')) && nearestOpener(ctx, x[0] + 1 + k) === x[0]));
+    if (decoy) { findings.push(`${rel}:${t.ln} ${t.v}('git', ...) has an env: in an argument Node does not read as the options (the options are the second argument when it is an object, else the third) -- the census cannot count it`); continue; }
     const sites = [];
-    let ca = open + 1;
-    while (ca < close) {
-      const ce = Math.min(exprEnd(ctx, ca, false), close);
-      if (isP(toks[ca], '{') && m.get(ca) === ce - 1) {
+    for (const [ca, ce] of optArg ? [optArg] : []) {
+      if (isObjArg([ca, ce])) {
         const found = [];
         let spread = false;
         for (let k = ca + 1; k < ce - 1;) {
@@ -989,7 +1080,6 @@ function scanOne(rel, ctx, accept) {
         }
         for (const x of found) sites.push({ ...x, spread });
       }
-      ca = ce + 1;
     }
     if (!sites.length) { findings.push(`${rel}:${t.ln} ${t.v}('git', ...) carries no 'env:' -- must route through gitEnv() (CWK-133/C-4)`); continue; }
     for (const s of sites) fileSites.add(s.shorthand ? s.j : s.b - s.a === 1 ? s.a : -1);
@@ -1056,16 +1146,48 @@ export function censusGitSpawns(files, exempt = CENSUS_EXEMPT) {
 
 // Real filesystem walk of scripts/**/*.mjs, `rel` relative to `repo` so a finding names the
 // exact path the reviewer's own manual census used (a forward-slash path under the repository's scripts folder).
+// It reads regular files only, each within MAX_SOURCE_BYTES (ours, far above any script the flock ships): a symlink or junction the listing shows under
+// scripts/, a .mjs that is not a regular file and a .mjs past the budget are refused by name with a throw, never followed, skipped or read. The walk trusts
+// the listing's types for a FOLDER: a folder swapped to a link after it is listed is walked through (readdirSync follows it), and every file read under
+// it is still checked as below and read under the budget (Deep Scan 2026-11-01: a .mjs link
+// to an endless device made the census read without end). The open refuses a link where the platform can (O_NOFOLLOW) and never waits on a pipe
+// (O_NONBLOCK); after it, the descriptor must be a regular file and the file the name names NOW (a name that is a link, or holds another file, is refused
+// before any read, on every platform). The size is checked on the descriptor, and the read itself stops at the budget plus one byte, so a file that grows
+// after the check is refused too. The same shape as release-notes.mjs's readChangelog.
+export const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+const LINK_OPEN_ERRORS = new Set(['ELOOP', 'EMLINK', 'EFTYPE']); // what an O_NOFOLLOW open of a link fails with (Linux and macOS, FreeBSD, NetBSD)
 export function collectScriptsMjs(repo) {
   const scriptsDir = path.join(repo, 'scripts');
   const files = [];
   (function walk(d) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (e.name.endsWith('.mjs')) {
-        files.push({ rel: path.relative(repo, p).replace(/\\/g, '/'), text: fs.readFileSync(p, 'utf8') });
-      }
+      const rel = path.relative(repo, p).replace(/\\/g, '/');
+      if (e.isSymbolicLink()) throw new Error(`${rel} is a symlink or junction: the census refuses it by name and never follows it`);
+      if (e.isDirectory()) { walk(p); continue; }
+      if (!e.name.endsWith('.mjs')) continue;
+      if (!e.isFile()) throw new Error(`${rel} is not a regular file: the census refuses it by name and never reads it`);
+      const linkRefused = () => new Error(`${rel} is a symlink or junction: the census refuses it by name and never follows it`);
+      let fd;
+      try { fd = fs.openSync(p, OPEN_FLAGS); } catch (err) { throw err && LINK_OPEN_ERRORS.has(err.code) ? linkRefused() : err; }
+      try {
+        const st = fs.fstatSync(fd, { bigint: true });
+        const named = fs.lstatSync(p, { bigint: true });
+        if (named.isSymbolicLink()) throw linkRefused();
+        if (!st.isFile()) throw new Error(`${rel} is not a regular file: the census refuses it by name and never reads it`);
+        if (named.dev !== st.dev || named.ino !== st.ino) throw new Error(`${rel} changed between the listing and the read: the census refuses it by name and never reads it`);
+        if (st.size > MAX_SOURCE_BYTES) throw new Error(`${rel} is ${st.size} bytes, past the census budget of ${MAX_SOURCE_BYTES}: refused by name, not read`);
+        const chunks = [];
+        let total = 0;
+        const chunk = Buffer.alloc(65536);
+        for (let n; (n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, MAX_SOURCE_BYTES + 1 - total), null)) > 0;) {
+          chunks.push(Buffer.from(chunk.subarray(0, n)));
+          total += n;
+          if (total > MAX_SOURCE_BYTES) throw new Error(`${rel} is more than ${MAX_SOURCE_BYTES} bytes by the read (it grew after the size check), past the census budget of ${MAX_SOURCE_BYTES}: refused by name, not used`);
+        }
+        files.push({ rel, text: Buffer.concat(chunks).toString('utf8') });
+      } finally { fs.closeSync(fd); }
     }
   })(scriptsDir);
   return files;

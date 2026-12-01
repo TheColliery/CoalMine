@@ -20,21 +20,38 @@
 // test took 10.6 s (secret-scan.test.mjs, "a tag chain longer than the bound FAILS CLOSED") and the slowest file 47.7 s wall (secret-scan.test.mjs; next render.test.mjs 41.5 s,
 // install.test.mjs 39.5 s). 120 s is about 2.5 times the slowest file. A synchronous block is cut by that call's own `timeout`, not by this flag.
 // FILE_CLOCK_MS is the wall clock of ONE file, the clock that reaches a hang before the file's first test (which --test-timeout never does). Waves put several files on the box at once,
-// so a file's wall can be longer than its serial 47.7 s; 240 s is about five times it and twice the per-test clock.
+// so a file's wall can be longer than its serial 47.7 s. 240 s (the 2026-10-08 figure) was sized from one box; it was cut on CI, so FILE_CLOCK_MS is now sized from the
+// runner (29ix, 2026-11-18). CI READINGS, Node 22, commit a58bfcc, the slowest file of each leg (run ids and job ids of CI run 44351624973, attempt 1, and its re-run,
+// attempt 2, the same commit): Windows secret-gate.test.mjs 232,811 ms (job 134968603135) and 129,501 ms (job 134974365263); macOS 176,370 ms (job 134968603003)
+// and 139,744 ms (job 134974365136); Ubuntu 217,782 ms (job 134968603263) and 181,522 ms (job 134974365053). Other repos, same runner class, from their CI runs:
+// CoalBoard macOS 224.9 s, CoalLedger Windows 187.8 s. 420 s holds 1.8 times the largest reading held here (232.8 s) and 1.87 times CoalBoard's macOS reading; the
+// gate job's 15-minute timeout and this whole-run deadline (600 s) stay above it.
 // RUN_TIMEOUT_MS is the whole run: the serial suite took 249 s (test.mjs) and 271 s (sum of the files' walls) on the same busy box, waves finish sooner, and 600 s stays under the gate job's
 // 15-minute timeout-minutes in ci.yml.
 export const HEAP_MB = 2048;
 export const TEST_TIMEOUT_MS = 120000;
-export const FILE_CLOCK_MS = 240000;
+export const FILE_CLOCK_MS = 420000;
 export const RUN_TIMEOUT_MS = 600000;
 export const OUTER_GRACE_MS = 30000;
 export const OUTER_TIMEOUT_MS = RUN_TIMEOUT_MS + TEST_TIMEOUT_MS + OUTER_GRACE_MS;
 export const RUN_KILL_SIGNAL = 'SIGKILL';
+export const TEST_RUN = 'scripts/lib/test-run.mjs';
+// The canon wave runner the room's runner calls (test-run.mjs); the plan no longer starts it directly.
 export const WAVE_RUN = 'scripts/lib/wave-run.mjs';
 
-export function testSpawnPlan(tests, baseEnv) {
+// THE NODE 22 MAPPING (the head's ruling, the c113 bounce of 2026-11-18, on the CI cut measured in CoalMine jobs 134464623316 and 134467705581). On Node 22
+// --test-timeout clocks the WHOLE FILE, so the per-test value of 120 s cut the file at 120 s: tests 1 to 44 of secret-gate.test.mjs took about 44 s, then test 45
+// ("wide text past the decode bound") ran at least about 77 s (five gate runs over a 9 MiB blob) before the clock ended the file. The same cut hit the older blob
+// in CoalLedger (fc9dc14, job 133162505764), so returning to an older blob is no fix. The cut test is canon: its cost is couriered upward to the canon owner, never
+// edited in this room. The flag therefore carries FILE_CLOCK_MS on Node 22 (the file clock this room already holds) and TEST_TIMEOUT_MS on Node 24 and later. The
+// boundary is "before Node 24", not "Node 22 exactly": a line before 24 clocks the whole file too, and no such line is in the matrix.
+export function fileTimeoutFlagMs(nodeMajor) {
+  return nodeMajor < 24 ? FILE_CLOCK_MS : TEST_TIMEOUT_MS;
+}
+
+export function testSpawnPlan(tests, baseEnv, nodeMajor = Number(process.versions.node.split('.')[0])) {
   return {
-    args: [WAVE_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(TEST_TIMEOUT_MS), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--', ...tests],
+    args: [TEST_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(fileTimeoutFlagMs(nodeMajor)), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--', ...tests],
     env: { ...baseEnv },
     timeout: OUTER_TIMEOUT_MS,
     killSignal: RUN_KILL_SIGNAL,

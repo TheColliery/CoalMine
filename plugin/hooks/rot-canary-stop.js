@@ -11,6 +11,8 @@
 // paths rely on — or a bundler, which Phoenix #2 (zero-dep) forbids. The over-run is the
 // cost of that shipping model, not of low cohesion: the file is one hook's single Stop path.
 // N is HISTORY (dates this judgement); `wc -l` is the live count.
+'use strict';
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -204,44 +206,90 @@ function isContained(child, parent) {
 // them refused wherever it points, a target inside the project included; `root` itself is not walked, so a project opened through a linked
 // path still reads its own files; a `..` segment is refused outright, because the lexical walk cannot see which link it would climb out of.
 // (2) ENTRY PIN: the entry's realpath (`.native` on both sides) must stay inside its own folder's realpath, which refuses a FILE symlink that
-// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. Residual, named: the check and
-// the later open are two steps, so a link swapped in between is not caught here (the fd re-check below only re-checks kind and size).
-function folderChainIsPlain(p, root) {
-  if (p.split(/[\\/]/).includes('..')) return false;
+// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. The link is resolved ONCE (resolveInsideFolder),
+// and its identity is read from that resolved path (T-29nj-1), never from a second stat of the name. The open is then compared with that identity (dev and ino,
+// T-76). The limit, where it stops, is written at the open in readRepoBytesAndStat and readRepoFileBounded.
+// T-29qn-1 (29qn): the entry's own folder is pinned by the chain walk and the pin is compared again with the folder the realpath lands in. One swap of that
+// folder to a junction after the walk moves the realpath into the swapped target, so the compare refuses it before the identity is taken (resolveInsideFolder),
+// and a link entry is compared a second time after its identity is read (entryIdentity). The check and the open stay in these functions, one code path for both readers.
+function folderChainPin(p, root) {
+  if (p.split(/[\\/]/).includes('..')) return { ok: false, folder: null };
   const rel = path.relative(root, p);
-  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return false;
+  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return { ok: false, folder: null };
   let cur = root;
+  let folder = null; // the entry's own folder, the last one walked; null when the entry sits directly in `root`, which is not walked
   for (const part of rel.split(path.sep).slice(0, -1)) {
     cur = path.join(cur, part);
-    try { if (fs.lstatSync(cur).isSymbolicLink()) return false; } catch { return false; }
+    let st;
+    try { st = fs.lstatSync(cur, { bigint: true }); } catch { return { ok: false, folder: null }; }
+    if (st.isSymbolicLink()) return { ok: false, folder: null };
+    folder = { dev: st.dev, ino: st.ino };
   }
-  return true;
+  return { ok: true, folder };
 }
-function entryInsideItsFolder(p, root) {
-  if (path.relative(root, p) === '') return true; // the root itself is not walked
-  if (!folderChainIsPlain(p, root)) return false;
+// Is `dirPath` the folder the chain walk pinned? No pin (the root is not walked) and an ino of 0 on either side (a volume that reports none) skip the compare.
+function folderIs(dirPath, folder) {
+  if (folder === null) return true;
+  const st = fs.lstatSync(dirPath, { bigint: true });
+  if (!st.isDirectory()) return false;
+  if (folder.ino === 0n || st.ino === 0n) return true;
+  return st.dev === folder.dev && st.ino === folder.ino;
+}
+// The entry's realpath, with the folder it resolved into, or null. ONE realpath of the entry: the caller takes the entry's identity from the path returned here,
+// never from a second resolution of the name (T-29nj-1). The folder is compared after its realpath is taken and before the entry's own (T-29qn-1).
+function resolveInsideFolder(p, root) {
   try {
+    if (path.relative(root, p) === '') return { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    const chain = folderChainPin(p, root);
+    if (!chain.ok) return null;
     const realFolder = fs.realpathSync.native(path.dirname(p));
+    if (!folderIs(realFolder, chain.folder)) return null;
     const real = fs.realpathSync.native(p);
-    return real !== realFolder && isContained(real, realFolder);
-  } catch { return false; }
-}
-function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
-  try {
-    const lst = fs.lstatSync(p);
-    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
-    if (root != null && !entryInsideItsFolder(p, root)) return null;
-    const st = lst.isSymbolicLink() ? fs.statSync(p) : lst;
-    if (st.isFile()) return 'file';
-    if (st.isDirectory()) return 'dir';
-    return null;
+    return real !== realFolder && isContained(real, realFolder) ? { real, realFolder, folder: chain.folder } : null;
   } catch { return null; }
 }
+function identityOf(st) { // dev and ino as bigint, so a 64-bit file id is never rounded
+  return st.isFile() ? { kind: 'file', dev: st.dev, ino: st.ino } : { kind: 'dir', dev: st.dev, ino: st.ino };
+}
+// (T-76, 29nj) The entry's kind and identity. A plain entry: its one lstat. A link: the path resolveInsideFolder resolved (taken once), read by an lstat that must
+// say regular file or directory (a link there is refused). Never a second stat of the name, so a link retargeted after the realpath is not the file read.
+// T-29qn-1: a link's folder is compared again after that lstat, so a swap made between the resolution and the lstat is refused as well.
+function entryIdentity(p, root) {
+  try {
+    const lst = fs.lstatSync(p, { bigint: true });
+    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
+    if (!lst.isSymbolicLink()) {
+      if (root != null && resolveInsideFolder(p, root) === null) return null;
+      return identityOf(lst);
+    }
+    const resolved = root != null ? resolveInsideFolder(p, root) : { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    if (resolved === null) return null;
+    const rst = fs.lstatSync(resolved.real, { bigint: true });
+    if (!rst.isFile() && !rst.isDirectory()) return null;
+    if (resolved.realFolder !== null && !folderIs(resolved.realFolder, resolved.folder)) return null;
+    return identityOf(rst);
+  } catch { return null; }
+}
+function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
+  const id = entryIdentity(p, root);
+  return id === null ? null : id.kind;
+}
+// The opened handle is the entry the check took (T-76). ino 0 on either side (a volume that reports none) skips the compare, as the name check did.
+function sameHandle(fst, id) {
+  if (fst.ino === 0n || id.ino === 0n) return true;
+  return fst.dev === id.dev && fst.ino === id.ino;
+}
 function readRepoFileBounded(file, root, maxBytes, prefixOnly) {
-  if (repoEntryKind(file, root) !== 'file') return null;
+  const id = entryIdentity(file, root);
+  if (id === null || id.kind !== 'file') return null;
   let fd;
   try {
+    // THE LIMIT (T-29nj-1; the reader's own statement). Closed: a file or link swapped or retargeted after its identity was taken is refused by the compare
+    // below. NOT closed: a timed multi-swap of a FOLDER in the chain, back and forth around the kind check and this open. Node has no handle-relative open (no
+    // *at() call), and /proc/self/fd exists on Linux only (measured in TheColliery/scratchpad/dispatch/29np-t82-answer.md). Also not closed: a swap of the
+    // resolved file's own name before its identity is read, which is the window a plain file has.
     fd = fs.openSync(file, REPO_READ_FLAGS);
+    if (!sameHandle(fs.fstatSync(fd, { bigint: true }), id)) return null; // T-76: the name changed between the check and the open; refused, never read
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return null;
     if (st.size > maxBytes && !prefixOnly) return null;
@@ -271,6 +319,52 @@ function readCfgFile(file, root) {
   return readCfgResult(file, root).cfg;
 }
 
+function stripJsonc(content, counter) {
+  const n = content.length;
+  let out = '';
+  let from = 0; // start of the text not yet copied to out
+  let i = 0;
+  let steps = 0;
+  while (i < n) {
+    steps++;
+    const c = content[i];
+    if (c === '"') {
+      // a string runs to its first unescaped quote, or to the end of the input; it is kept whole
+      i++;
+      while (i < n) {
+        steps++;
+        if (content[i] === '\\') i += 2;
+        else if (content[i++] === '"') break;
+      }
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '/') {
+      out += content.slice(from, i);
+      i += 2;
+      while (i < n) {
+        steps++;
+        const d = content[i];
+        if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') break;
+        i++;
+      }
+      from = i;
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '*') {
+      let j = i + 2;
+      while (j < n && !(content[j] === '*' && content[j + 1] === '/')) { steps++; j++; }
+      if (j >= n) break; // unclosed: the rest of the input is kept as it is
+      out += content.slice(from, i);
+      i = j + 2;
+      from = i;
+      continue;
+    }
+    i++;
+  }
+  out += content.slice(from);
+  if (counter) counter.steps += steps;
+  return out;
+}
 // UMB-174 (b) + R6 AMENDMENT 2: the same read, plus WHY a config that exists was not
 // used, so the conductor can say so on its one sanctioned SessionStart line instead of
 // staying silent. `reason` is one of the flock's four, or null:
@@ -291,7 +385,7 @@ function readCfgResult(file, root) {
   let parsed;
   try {
     const content = raw.replace(/^\uFEFF/, '');
-    const cleanJson = content.replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ''));
+    const cleanJson = stripJsonc(content);
     parsed = JSON.parse(cleanJson);
   } catch { return { cfg: null, reason: 'malformed JSON' }; }
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { cfg: parsed, reason: null };
@@ -365,10 +459,11 @@ function cfgOpenVerdict(file) {
 // hook (the conductor) and drives a real consent escalation (an 'auto' check
 // spends tokens + networks unsolicited) — an untrusted project config must not
 // be able to flip an explicit global 'off' up to 'auto'. Guarded below,
-// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` is the one
-// true exception: it is read by the AGENT from the raw file, never by any hook
-// via this merge, so a hook-side guard for IT would protect nothing — that half
-// of the old verdict stands.
+// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` joined the
+// merge at 16f (CWK2-044 row 17): the AGENT still reads it itself, so the merge
+// clamps what the HOOKS compute and EMIT (autoFixLine, in the conductor and the stop hook) and the skill text
+// applies the same rule to the agent's own read -- a MITIGATION, never "closed"
+// (hooks-safety.md section 9, THE CEILING). A project value may only LOWER it.
 // TWO DEFECTS CLOSED (board #112, 2026-08-13 — audited CoalWash's current
 // `mergeSafety`/config-load.mjs and CoalBoard's current
 // hooks/coalboard-conductor.js SAFER_ENUM before writing this, per
@@ -463,6 +558,9 @@ const SAFER_ENUM = {
   // QUIETEN (`true`→`false`). No legacy alias: the key is new, it has never shipped under
   // another name.
   scanEverything: { order: [false, true], default: false },
+  // autoFixMode (16f, CWK2-044 row 17; the chief's ruling (a)): `safe` (auto-apply fixes) is the LOUDEST value, so index 0 is `off`. A project config may only move it toward
+  // safer, `safe` counts only from the user's own global config, and an absent global is the schema default `interactive` (not "anything goes"). No legacy alias.
+  autoFixMode: { order: ['off', 'interactive', 'safe'], default: 'interactive' },
 };
 // UNION-MERGE KEYS (hooks-safety.md section 9): a strArr key here is QUIETEN-only —
 // more entries can only REDUCE what a hook acts on, never escalate spend/consent — so
@@ -543,6 +641,23 @@ function loadCfg(base) {
         merged[key] = result;
         if (legacy) merged[legacy] = result; // mirror so an OR-shaped read site (enableConductor/conductor) can't be fooled by a stale legacy field
       }
+      // autoFixNote is derived below, never read from a config: a config that supplies one would otherwise reach autoFixLine() unchanged.
+      delete merged.autoFixNote;
+      // 16f row 17: what the merge decided for autoFixMode, for autoFixLine() in the conductor and the stop hook. Only when a config sets the key at all.
+      try {
+        const spec = SAFER_ENUM.autoFixMode;
+        const gRaw = globalCfg ? globalCfg.autoFixMode : undefined;
+        const pRaw = projectCfg ? projectCfg.autoFixMode : undefined;
+        if (gRaw !== undefined || pRaw !== undefined) {
+          const m = fold(merged.autoFixMode);
+          const mode = spec.order.includes(m) ? m : spec.default; // an unknown value (a junk GLOBAL, an absent one) reads as the schema default
+          const pValid = pRaw !== undefined && spec.order.includes(fold(pRaw));
+          const gValid = gRaw !== undefined && spec.order.includes(fold(gRaw));
+          const lowered = pValid && fold(pRaw) !== mode ? String(fold(pRaw)) : '';
+          const from = pValid && !lowered ? 'project' : gValid && fold(gRaw) === mode ? 'global' : 'default';
+          Object.defineProperty(merged, 'autoFixNote', { value: { mode, from, lowered, ignored: pRaw !== undefined && !pValid }, enumerable: false }); // not a config key: the conductor and the stop hook format it (autoFixLine)
+        }
+      } catch {}
       // Same effective-value resolution as SAFER_ENUM above (via either the
       // new or legacy key name), but the safer direction for an array is
       // UNION (dedup), not "pick one side" — either side may add.
@@ -576,6 +691,108 @@ function loadCfg(base) {
   return _cfg;
 }
 // </coalmine-shared: node-config>
+// <coalmine-shared: debug-hatch> — synced from hooks/_shared/debug-hatch.js by build-plugin; edit the partial, not this block
+// Debug hatch (CWK3-007 stage 1): an opt-in diagnostic record for a fail-silent hook. OFF unless COALMINE_DEBUG is set.
+// A hook that crashed, a hook whose guard refused and a hook that found nothing are otherwise indistinguishable from outside
+// (hooks-safety.md §4.1). This partial is copied into each hook by build-plugin (region 'debug-hatch'); it stays self-contained.
+// Writes go to one file and its one rotated copy under ~/.claude/coal/coalmine/, never stdout or stderr, and nothing it records can carry a payload value:
+// every field passes hatchClean, so a path, a newline or free text becomes the word 'redacted'.
+const HATCH_ON = !!process.env.COALMINE_DEBUG;
+const HATCH_MAX_BYTES = 256 * 1024;
+const HATCH_FILE = 'debug-hatch.jsonl';
+const HATCH_OLD = 'debug-hatch.1.jsonl';
+const HATCH_SAFE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const HATCH_OPEN_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
+  | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+function hatchDir() { return path.join(os.homedir(), '.claude', 'coal', 'coalmine'); }
+function hatchClean(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 'redacted';
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string' && HATCH_SAFE.test(v)) return v;
+  return 'redacted';
+}
+function hatch(ev, fields) {
+  if (!HATCH_ON) return;
+  try {
+    const rec = Object.assign({}, fields || {}, {
+      timestamp: new Date().toISOString(),
+      severity: ev === 'crash' ? 'ERROR' : 'INFO',
+      hook: path.basename(__filename, '.js'),
+      plat: process.platform,
+      node: process.version,
+      ev,
+    });
+    for (const k of Object.keys(rec)) rec[k] = hatchClean(rec[k]);
+    const line = JSON.stringify(rec) + '\n';
+    const dir = hatchDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const live = path.join(dir, HATCH_FILE);
+    let size = 0;
+    try {
+      const st = fs.lstatSync(live);
+      if (!st.isFile()) return;
+      size = st.size;
+    } catch (e) { if (!e || e.code !== 'ENOENT') return; }
+    // Rotate BEFORE the write that would cross the bound: the newest lines always survive, and the two files together stay under 2 x the bound.
+    if (size + Buffer.byteLength(line) > HATCH_MAX_BYTES) fs.renameSync(live, path.join(dir, HATCH_OLD));
+    let fd;
+    try {
+      fd = fs.openSync(live, HATCH_OPEN_FLAGS, 0o600);
+      if (!fs.fstatSync(fd).isFile()) return;
+      fs.writeSync(fd, line);
+    } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+    }
+  } catch { /* the hatch never throws: a diagnostic must not take the host down */ }
+}
+function hatchGuard(name) { hatch('guard', { guard: name }); return undefined; }
+function hatchCrash(e) {
+  if (!HATCH_ON) return;
+  try {
+    const base = path.basename(__filename);
+    const fields = { err: e && e.name, at: 'unknown' };
+    if (e && typeof e.code === 'string') fields.code = e.code;
+    // The first frame naming THIS hook: basename and line only, so no directory and no message text reach the record.
+    const stack = e && typeof e.stack === 'string' ? e.stack : '';
+    for (const ln of stack.split('\n')) {
+      if (!/^\s+at /.test(ln)) continue;
+      const i = ln.indexOf(base + ':');
+      if (i === -1) continue;
+      const m = /^(\d{1,7})/.exec(ln.slice(i + base.length + 1));
+      if (m) { fields.at = base + ':' + m[1]; break; }
+    }
+    hatch('crash', fields);
+  } catch { /* swallowed: see hatch() */ }
+}
+// </coalmine-shared: debug-hatch>
+// <coalmine-shared: debug-hatch-sweep> — synced from hooks/_shared/debug-hatch-sweep.js by build-plugin; edit the partial, not this block
+// Debug hatch collector (CWK3-007 stage 1, c61). Synced into the Stop hook ONLY, below its 'debug-hatch' region (hatchDir, HATCH_FILE, HATCH_OLD)
+// and its 'node-config' region (readCfgFile). Each file has its own try, and the whole swallows: a collector that throws must never take the
+// host down (Phoenix #4). It removes the hatch's own two files once they are older than tempSweepStaleDays in the GLOBAL config (7 unless set).
+// It runs whether COALMINE_DEBUG is set or not, and it never depends on the temp folder or the canary's mode: sweepStale calls it first.
+// The days are read only once a file is found, so a machine with no hatch file pays no config read.
+// A project file arrives with a clone, so it has no say over a file in the user's home (hooks-safety.md §9, a removal edge): global value, else the factory 7.
+function hatchStaleDays() {
+  const cfg = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+  const v = cfg && cfg.tempSweepStaleDays;
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.floor(v)) : 7;
+}
+function sweepHatch() {
+  try {
+    const dir = hatchDir();
+    let staleMs = null;
+    for (const name of [HATCH_FILE, HATCH_OLD]) {
+      try {
+        const file = path.join(dir, name);
+        const st = fs.lstatSync(file);
+        if (!st.isFile()) continue; // a link or a folder is not the hatch's file: leave it
+        if (staleMs === null) staleMs = hatchStaleDays() * 24 * 60 * 60 * 1000;
+        if (Date.now() - st.mtimeMs > staleMs) fs.unlinkSync(file);
+      } catch { /* this file stays; the other one is still tried */ }
+    }
+  } catch { /* the collector never throws */ }
+}
+// </coalmine-shared: debug-hatch-sweep>
 // <coalmine-shared: markers> — synced from hooks/_shared/markers.js by build-plugin; edit the partial, not this block
 // R14 / CWK-158 item 8 (CSV-4, CSV-6, CSV-7, B-u1-L6): the per-session temp markers
 // (.touched .smells .scanned .memmoved) used to sit FLAT in os.tmpdir(), where on a shared
@@ -658,7 +875,7 @@ function writeMarkerAtomic(file, text) { // wx temp in the same dir, then rename
 // env locale, then regional characters in project docs (per hooks-safety.md section 5).
 function detectLang() {
   try {
-    const cfg = loadCfg();
+    const cfg = loadCfg(AG_BASE);
     if (cfg && typeof cfg.language === 'string' && Object.hasOwn(TRANSLATIONS, cfg.language.toLowerCase())) { // R14 / B-u1-L4: own keys only, so 'constructor' is not a language
       return cfg.language.toLowerCase();
     }
@@ -670,7 +887,7 @@ function detectLang() {
     if (langEnv.includes('zh') || langEnv.includes('cn')) return 'zh';
     if (langEnv.includes('es')) return 'es';
 
-    const root = findGitRoot(process.cwd());
+    const root = findGitRoot(projBase());
     for (const file of ['README.md', 'MEMORY.md', 'AGENTS.md']) {
       const p = path.join(root, file);
       if (fs.existsSync(p)) {
@@ -694,26 +911,34 @@ function cleanupSession(base) {
     try { fs.unlinkSync(f); } catch {}
   }
 }
+// The days come from the GLOBAL config, and a project file may only RAISE them (hooks-safety.md §9, a removal edge):
+// a cloned repo ships its own .coalmine.json, and a lower project value would widen what this sweep deletes across
+// every project on the machine. Floor 1 on both layers: a raw 0 pushes the cutoff to "now", and sweepStale() runs
+// BEFORE this session's own .touched/.smells/.scanned markers are read, so 0 deletes this session's markers too.
+// A negative or fractional value skews the cutoff the same way; NaN/non-finite is ignored. Factory 7 otherwise.
+function tempSweepDaysOf(cfg) {
+  const v = cfg && cfg.tempSweepStaleDays;
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.floor(v)) : null;
+}
 function getTempSweepStaleDays() {
+  let base = 7;
   try {
-    const cfg = loadCfg();
-    // Clamp at read time to a positive integer (floor 1, not 0) — the schema bound
-    // (min:1) is enforced only by verify.mjs over the factory config, never at hook
-    // read time. A raw 0 pushes the cutoff to "now": sweepStale() runs BEFORE this
-    // session's own .touched/.smells/.scanned markers are read below, so a marker
-    // written earlier THIS session already has an mtime < "now" and 0 deletes it too
-    // — silently suppressing this session's own end-of-scan nudge, on top of
-    // deleting every concurrent session's fresh temp. A negative value pushes the
-    // cutoff further into the future (same bug, worse); a fractional value skews
-    // the cutoff. NaN/non-finite → the factory default (7), matching the schema.
-    if (cfg && typeof cfg.tempSweepStaleDays === 'number' && Number.isFinite(cfg.tempSweepStaleDays)) {
-      return Math.max(1, Math.floor(cfg.tempSweepStaleDays));
-    }
+    const globalDays = tempSweepDaysOf(readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null));
+    if (globalDays !== null) base = globalDays;
   } catch {}
-  return 7;
+  try {
+    const projRoot = findGitRoot(projBase());
+    const projectDays = tempSweepDaysOf(readCfgFile(projectConfigPath(projRoot), projRoot));
+    if (projectDays !== null && projectDays > base) return projectDays;
+  } catch {}
+  return base;
 }
 function sweepStale(canaryActive) {
+  sweepHatch();
   try {
+    // The sweep reaches into the markers folder by name, so it runs only when that folder passes ensureMarkerDir's owner,
+    // type and mode checks. A folder another local account made, or one left open to group or other users, is left alone.
+    if (!ensureMarkerDir()) return;
     const tmp = os.tmpdir();
     // Deterministic throttle (Phoenix #8 — no randomness): the marker file's mtime
     // gates the whole-tmpdir scan to at most once per 24h on this machine. The
@@ -956,14 +1181,14 @@ function sweepStale(canaryActive) {
 //   touch hook never wrote to `.touched`.
 function scanEverythingOn() {
   try {
-    const cfg = loadCfg();
+    const cfg = loadCfg(AG_BASE);
     return !!(cfg && cfg.scanEverything === true); // strict: only a real boolean true arms it
   } catch { return false; }
 }
 function getScanExcludePaths() {
   try {
     if (scanEverythingOn()) return []; // no fragments = the filter below never runs, skippedCount stays 0
-    const cfg = loadCfg();
+    const cfg = loadCfg(AG_BASE);
     if (cfg && Array.isArray(cfg.scanExcludePaths)) {
       return cfg.scanExcludePaths.filter((x) => typeof x === 'string' && x);
     }
@@ -1009,7 +1234,7 @@ function matchesFragment(path, frag) {
 // Unresolvable = the lexical pair (never half of each); with two spellings that pair can still climb out and fall back to the absolute path below (reach: an existing file whose realpath fails; the all-skipped notice still prints).
 function projectRelative(filePath) {
   try {
-    let root = findGitRoot(process.cwd());
+    let root = findGitRoot(projBase());
     let file = filePath;
     try {
       const realRoot = fs.realpathSync.native(root);
@@ -1026,6 +1251,56 @@ function matchesAnyExcludeFragment(filePath, fragments) {
   return fragments.some((frag) => matchesFragment(normalized, frag.toLowerCase()));
 }
 
+// UMB3-195 (the owner's two-condition rule): the Stop report's fix clause follows the EFFECTIVE autoFixMode (the value the merge already clamped, autoFixNote) and
+// tells the agent to sort each finding's file THROWAWAY or INSTRUMENT before anything is fixed or offered. The English sentences are repeated word for word in
+// skills/rot-canary/SKILL.md; scripts/lib/stop-reason-modes.test.mjs pins every language.
+const FIX_SORT = {
+  en: ' Sort each finding\'s file: THROWAWAY (made for one job: a probe, a scratch script, a one-off harness) or INSTRUMENT (still used or shipped); unsure means INSTRUMENT. Never fix a throwaway, and never delete one on your own.',
+  th: ' จัดไฟล์ของแต่ละปัญหาเป็น THROWAWAY (สร้างไว้ใช้งานครั้งเดียว: ไฟล์ทดลอง สคริปต์ชั่วคราว หรือ harness ใช้ครั้งเดียว) หรือ INSTRUMENT (ยังใช้งานอยู่หรือ ship จริง) ถ้าไม่แน่ใจให้ถือเป็น INSTRUMENT ห้ามแก้ไฟล์ THROWAWAY และห้ามลบเองโดยไม่ได้ถาม',
+  ja: '各問題のファイルを THROWAWAY（一度きりの作業用: プローブ、スクラッチスクリプト、使い捨てのハーネス）または INSTRUMENT（現在も使用中または出荷対象）に分類してください。判断がつかない場合は INSTRUMENT とします。THROWAWAY は修正せず、独断で削除もしないでください。',
+  zh: '将每个问题所在的文件归类为 THROWAWAY（为一次性任务而写：探针、临时脚本、一次性测试工具）或 INSTRUMENT（仍在使用或会发布）；不确定时按 INSTRUMENT 处理。不要修复 THROWAWAY，也不要自行删除它。',
+  es: ' Clasifique el archivo de cada hallazgo como THROWAWAY (hecho para una sola tarea: una sonda, un script temporal, un arnés de un solo uso) o INSTRUMENT (aún en uso o publicado); si hay duda, es INSTRUMENT. Nunca corrija un THROWAWAY ni lo borre por su cuenta.',
+};
+const FIX_MODE = {
+  en: {
+    off: ' autoFixMode is off: report only, with no fixes and no offers.',
+    interactive: ' autoFixMode is interactive: end by offering the fix menu for instruments and a cleanup choice for each throwaway through your question tool; never fix without a chosen option.',
+    safe: ' autoFixMode is safe: apply safe instrument fixes without a menu; offer unsafe ones and each throwaway cleanup via your question tool.',
+    unattended: ' No user can answer this session, so report only, with no fixes and no offers, whatever autoFixMode says.',
+  },
+  th: {
+    off: ' autoFixMode เป็น off: รายงานอย่างเดียว ไม่แก้และไม่เสนอตัวเลือก',
+    interactive: ' autoFixMode เป็น interactive: ให้จบด้วยการเสนอเมนูแก้ไขสำหรับ INSTRUMENT และตัวเลือกการเก็บกวาดสำหรับแต่ละ THROWAWAY ผ่านเครื่องมือคำถาม ห้ามแก้โดยไม่มีตัวเลือกที่ถูกเลือก',
+    safe: ' autoFixMode เป็น safe: แก้จุดที่แก้ได้อย่างปลอดภัยใน INSTRUMENT ได้เลยโดยไม่ต้องแสดงเมนู แล้วเสนอจุดที่ไม่ปลอดภัยและตัวเลือกการเก็บกวาดสำหรับแต่ละ THROWAWAY ผ่านเครื่องมือคำถาม',
+    unattended: ' เซสชันนี้ไม่มีผู้ใช้ตอบคำถามได้ จึงรายงานอย่างเดียว ไม่แก้และไม่เสนอตัวเลือก ไม่ว่า autoFixMode จะเป็นค่าใด',
+  },
+  ja: {
+    off: 'autoFixMode は off: 報告のみで、修正も提案もしません。',
+    interactive: 'autoFixMode は interactive: INSTRUMENT の修正メニューと各 THROWAWAY の後片付けの選択肢を質問ツールで提示して終了 — 選択なしの修正は禁止。',
+    safe: 'autoFixMode は safe: INSTRUMENT の安全な修正はメニューなしで適用し、安全でない修正と各 THROWAWAY の後片付けの選択肢を質問ツールで提示してください。',
+    unattended: 'このセッションには回答できるユーザーがいないため、autoFixMode の値にかかわらず報告のみで、修正も提案もしません。',
+  },
+  zh: {
+    off: 'autoFixMode 为 off：只报告，不修复，也不提供选项。',
+    interactive: 'autoFixMode 为 interactive：最后用问题工具为 INSTRUMENT 提供修复菜单，并为每个 THROWAWAY 提供清理选项 — 未经选择不得修改。',
+    safe: 'autoFixMode 为 safe：对 INSTRUMENT 直接应用安全修复，无需菜单；用问题工具提供不安全的修复和每个 THROWAWAY 的清理选项。',
+    unattended: '本会话没有能回答的用户，因此无论 autoFixMode 为何值，都只报告，不修复，也不提供选项。',
+  },
+  es: {
+    off: ' autoFixMode es off: solo informe, sin correcciones ni ofertas.',
+    interactive: ' autoFixMode es interactive: termine ofreciendo con su herramienta de preguntas el menú de correcciones para los INSTRUMENT y una opción de limpieza para cada THROWAWAY; nunca corrija sin una opción elegida.',
+    safe: ' autoFixMode es safe: aplique sin menú las correcciones seguras a los INSTRUMENT y ofrezca con su herramienta de preguntas las correcciones no seguras y una opción de limpieza para cada THROWAWAY.',
+    unattended: ' Ningún usuario puede responder en esta sesión, así que solo informe, sin correcciones ni ofertas, sea cual sea autoFixMode.',
+  },
+};
+// SORT, then the mode's sentence. A user who can answer (attended) gets the mode's own text; anyone else gets the unattended text, except off, which keeps its own. An unknown language reads as English, an unknown mode as the factory default (SAFER_ENUM.autoFixMode.default).
+function fixClause(lang, mode, attended) {
+  const l = Object.hasOwn(FIX_MODE, lang) ? lang : 'en';
+  const modes = FIX_MODE[l];
+  const m = SAFER_ENUM.autoFixMode.order.includes(mode) ? mode : SAFER_ENUM.autoFixMode.default;
+  return FIX_SORT[l] + (m === 'off' || attended ? modes[m] : modes.unattended);
+}
+
 const TRANSLATIONS = {
   en: {
     smellPrefix: '\n\nTripwires flagged at edit time:\n',
@@ -1034,11 +1309,11 @@ const TRANSLATIONS = {
     scanExcludeNotice: '\n\n({N} file(s) skipped per scanExcludePaths — lab/throwaway tooling only, never shipped code; autopilot is still running)',
     allExcludedNotice: 'Scan scope: all {N} touched file(s) were skipped per scanExcludePaths — no code-health scan ran this session. A suppressed scan is not a clean one; scan them by narrowing scanExcludePaths, or invoke rot-canary manually. (Set scanEverything to true to bypass every scope cut at once.)',
     scanEverythingNotice: 'Scan scope: scanEverything is ON — every SCAN-scope cut was bypassed for this run (scanExcludePaths ignored, autoScanFileCap not applied). Still narrower than "everything": files the touch hook never recorded are not here (non-code extensions, anything under the temp dir), and a file over tripwireMaxFileSizeKb was recorded but not pre-flagged at edit time. Set scanEverything to false to restore your normal scan scope.',
-    reason: (list, smellText) =>
+    reason: (list, smellText, mode, attended) =>
       'Code-health auto-check (session end): code files were edited this session. Before stopping, ' +
       'invoke the rot-canary skill at DEPTH=QUICK with SCOPE = these touched files + their direct callers:\n' +
       list + smellText +
-      '\n\nReport CONFIRMED findings only (severity table; one line if none). If findings exist and a user is present, end by offering the fix menu via your question tool — never fix without a chosen option. (Disable: create ~/.claude/.rot-canary-off)',
+      '\n\nReport CONFIRMED findings only (severity table; one line if none).' + fixClause('en', mode, attended) + ' (Disable: create ~/.claude/.rot-canary-off)',
   },
   th: {
     smellPrefix: '\n\nสัญญาณเตือนความเสี่ยงที่พบขณะแก้ไข:\n',
@@ -1047,11 +1322,11 @@ const TRANSLATIONS = {
     scanExcludeNotice: '\n\n(ข้าม {N} ไฟล์ตาม scanExcludePaths — เฉพาะเครื่องมือแล็ป/ของชั่วคราว ไม่ใช่โค้ดที่ ship จริง ระบบยังทำงานปกติ)',
     allExcludedNotice: 'ขอบเขตสแกน: ไฟล์ที่แก้ทั้ง {N} ไฟล์ถูกข้ามตาม scanExcludePaths — เซสชันนี้ไม่ได้สแกน code-health เลย การสแกนที่ถูกระงับไม่เท่ากับสแกนแล้วสะอาด ถ้าต้องการสแกน ให้ลดขอบเขต scanExcludePaths หรือเรียก rot-canary เอง (ตั้ง scanEverything เป็น true เพื่อข้ามตัวจำกัดขอบเขตทั้งหมด)',
     scanEverythingNotice: 'ขอบเขตสแกน: scanEverything เปิดอยู่ — รอบนี้ข้ามตัวจำกัดขอบเขตของการสแกนทั้งหมด (ไม่สนใจ scanExcludePaths และไม่ใช้ autoScanFileCap) แต่ยังแคบกว่า "ทั้งหมด": ไฟล์ที่ touch hook ไม่เคยบันทึกจะไม่อยู่ในนี้ (นามสกุลที่ไม่ใช่โค้ด และไฟล์ใต้โฟลเดอร์ temp) ส่วนไฟล์ที่ใหญ่เกิน tripwireMaxFileSizeKb ถูกบันทึกแต่ไม่ได้ตรวจตอนแก้ไข ตั้ง scanEverything เป็น false เพื่อกลับไปขอบเขตเดิม',
-    reason: (list, smellText) =>
+    reason: (list, smellText, mode, attended) =>
       'ระบบตรวจสอบสุขภาพโค้ดอัตโนมัติ (สิ้นสุดเซสชัน): มีการแก้ไขไฟล์โค้ดในเซสชันนี้ ก่อนที่คุณจะหยุดทำงาน ' +
       'โปรดเรียกใช้สกิล rot-canary ที่ DEPTH=QUICK โดยระบุ SCOPE = ไฟล์ที่แก้ไขเหล่านี้ + ไฟล์ที่เรียกใช้งานโดยตรง:\n' +
       list + smellText +
-      '\n\nรายงานเฉพาะปัญหาที่ยืนยันแล้ว (ตารางความรุนแรง; ไม่มีก็สรุปบรรทัดเดียว) หากพบปัญหาและผู้ใช้อยู่ในเซสชัน ให้จบด้วยการเสนอเมนูแก้ไขผ่านเครื่องมือคำถาม — ห้ามแก้โดยไม่มีตัวเลือกที่ถูกเลือก (ปิดระบบนี้: สร้าง ~/.claude/.rot-canary-off)',
+      '\n\nรายงานเฉพาะปัญหาที่ยืนยันแล้ว (ตารางความรุนแรง; ไม่มีก็สรุปบรรทัดเดียว)' + fixClause('th', mode, attended) + ' (ปิดระบบนี้: สร้าง ~/.claude/.rot-canary-off)',
   },
   ja: {
     smellPrefix: '\n\n編集時に検出されたリスク警告:\n',
@@ -1060,11 +1335,11 @@ const TRANSLATIONS = {
     scanExcludeNotice: '\n\n(scanExcludePaths により{N}ファイルをスキップ — ラボ/使い捨てツールのみが対象、出荷コードは対象外。自動チェックは正常に動作中)',
     allExcludedNotice: 'スキャン範囲: 編集された {N} ファイルすべてが scanExcludePaths によりスキップされ、このセッションでは code-health スキャンが一度も実行されていません。抑制されたスキャンは「問題なし」ではありません。scanExcludePaths を狭めるか、rot-canary を手動で実行してください。（scanEverything を true にすれば、すべての範囲除外を一括でバイパスできます。）',
     scanEverythingNotice: 'スキャン範囲: scanEverything が有効です — 今回の実行ではスキャン範囲の除外をすべてバイパスしました（scanExcludePaths を無視し、autoScanFileCap を適用せず）。ただし「すべて」よりは狭い範囲です。touch フックが記録しなかったファイルは含まれません（コード以外の拡張子、一時ディレクトリ配下）。また tripwireMaxFileSizeKb を超えるファイルは記録されますが、編集時の事前チェックは行われません。通常のスキャン範囲に戻すには scanEverything を false にしてください。',
-    reason: (list, smellText) =>
+    reason: (list, smellText, mode, attended) =>
       'コードヘルス自動チェック（セッション終了）: このセッションでコードファイルが編集されました。終了する前に、' +
       'DEPTH=QUICKでrot-canaryスキルを実行し、SCOPE = これらの編集されたファイル + 直接的呼び出し元を指定してください:\n' +
       list + smellText +
-      '\n\n確認済みの問題のみ報告（重要度テーブル; なければ1行で）。問題がありユーザーが在席なら、質問ツールで修正メニューを提示して終了 — 選択なしの修正は禁止。（無効化: ~/.claude/.rot-canary-off を作成）',
+      '\n\n確認済みの問題のみ報告（重要度テーブル; なければ1行で）。' + fixClause('ja', mode, attended) + '（無効化: ~/.claude/.rot-canary-off を作成）',
   },
   zh: {
     smellPrefix: '\n\n编辑时标记的风险警告：\n',
@@ -1073,11 +1348,11 @@ const TRANSLATIONS = {
     scanExcludeNotice: '\n\n(根据 scanExcludePaths 跳过了 {N} 个文件 — 仅限实验室/一次性工具，绝不包括已发布代码；自动检查仍在正常运行)',
     allExcludedNotice: '扫描范围：本次触及的 {N} 个文件全部因 scanExcludePaths 被跳过，本会话未运行任何 code-health 扫描。被抑制的扫描不等于扫描通过；请收窄 scanExcludePaths，或手动调用 rot-canary。（将 scanEverything 设为 true 即可一次性绕过所有范围限制。）',
     scanEverythingNotice: '扫描范围：scanEverything 已开启 — 本次运行绕过了所有扫描范围限制（忽略 scanExcludePaths，不应用 autoScanFileCap）。但仍窄于“全部”：touch 钩子从未记录的文件不在其中（非代码扩展名、临时目录下的文件），超过 tripwireMaxFileSizeKb 的文件会被记录但不会在编辑时预检。将 scanEverything 设为 false 即可恢复正常扫描范围。',
-    reason: (list, smellText) =>
+    reason: (list, smellText, mode, attended) =>
       '代码健康自动检查（会话结束）：此会话中编辑了代码文件。在停止之前，请运行 DEPTH=QUICK 的 rot-canary 技能，' +
       '并将 SCOPE 设置为这些被编辑的文件及其直接调用者：\n' +
       list + smellText +
-      '\n\n仅报告已确认的问题（严重性表格；没有则一行说明）。若有问题且用户在场，最后用问题工具提供修复菜单 — 未经选择不得修改。（停用: 创建 ~/.claude/.rot-canary-off）',
+      '\n\n仅报告已确认的问题（严重性表格；没有则一行说明）。' + fixClause('zh', mode, attended) + '（停用: 创建 ~/.claude/.rot-canary-off）',
   },
   es: {
     smellPrefix: '\n\nAlertas de riesgo marcadas al editar:\n',
@@ -1086,19 +1361,37 @@ const TRANSLATIONS = {
     scanExcludeNotice: '\n\n({N} archivo(s) omitido(s) según scanExcludePaths — solo herramientas de laboratorio/desechables, nunca código publicado; el autopiloto sigue funcionando)',
     allExcludedNotice: 'Alcance del análisis: los {N} archivo(s) tocados fueron omitidos según scanExcludePaths — no se ejecutó ningún análisis de code-health en esta sesión. Un análisis suprimido no equivale a uno limpio; redúzca scanExcludePaths o invoque rot-canary manualmente. (Ponga scanEverything en true para omitir todos los recortes de alcance a la vez.)',
     scanEverythingNotice: 'Alcance del análisis: scanEverything está ACTIVADO — se omitieron todos los recortes del alcance de ANÁLISIS en esta ejecución (scanExcludePaths ignorado, autoScanFileCap no aplicado). Aún así es más estrecho que "todo": los archivos que el hook de registro nunca anotó no están aquí (extensiones que no son código, cualquier cosa bajo el directorio temporal), y un archivo mayor que tripwireMaxFileSizeKb se registra pero no se pre-marca al editar. Ponga scanEverything en false para restaurar su alcance habitual.',
-    reason: (list, smellText) =>
+    reason: (list, smellText, mode, attended) =>
       'Autocomprobación de salud del código (fin de sesión): se editaron archivos de código en esta sesión. Antes de detenerse, ' +
       'invoque la habilidad rot-canary con DEPTH=QUICK y SCOPE = estos archivos modificados + sus llamadores directos:\n' +
       list + smellText +
-      '\n\nInforme solo hallazgos CONFIRMADOS (tabla de gravedad; una línea si no hay nada). Si hay hallazgos y el usuario está presente, termine ofreciendo el menú de correcciones — nunca corrija sin una opción elegida. (Desactivar: cree ~/.claude/.rot-canary-off)',
+      '\n\nInforme solo hallazgos CONFIRMADOS (tabla de gravedad; una línea si no hay nada).' + fixClause('es', mode, attended) + ' (Desactivar: cree ~/.claude/.rot-canary-off)',
   },
 };
+
+// 16f row 17 (CWK2-044): the one line a hook EMITS so the agent reads the effective autoFixMode instead of merging it itself (hooks-safety.md section 9: where the hook already
+// computes the clamped value, emit it). Empty unless a config sets the key. It lives here and in the conductor, not in the shared region, because the touch hook never reads it.
+function autoFixLine(cfg) {
+  const a = cfg && cfg.autoFixNote;
+  if (!a) return '';
+  const why = a.lowered ? `a project "${a.lowered}" is lowered to "${a.mode}"; "safe" counts only from the global config`
+    : a.ignored ? 'an unusable project value is ignored; "safe" counts only from the global config'
+    : a.from === 'project' ? 'from the project config; "safe" counts only from the global config'
+    : a.from === 'global' ? 'from the global config' : 'the factory default';
+  return `[CoalMine] autoFixMode in effect: ${a.mode} (${why})`;
+}
+
+// UMB3-195: the mode the Stop report's fix clause names. autoFixNote is the merge's clamped value and is set only when a config sets the key; with no config it is the factory default.
+function effectiveAutoFixMode(cfg) {
+  const a = cfg && cfg.autoFixNote;
+  return a && typeof a.mode === 'string' ? a.mode : SAFER_ENUM.autoFixMode.default;
+}
 
 // Per-project calibration: .coalmine.json at root may disable this canary or
 // override the mode for the project (principle 9 - calibrate, never assume).
 function projectOverride() {
   try {
-    const cfg = loadCfg();
+    const cfg = loadCfg(AG_BASE);
     if (!cfg) return null;
     const disabled = cfg.disabledCanaries !== undefined ? cfg.disabledCanaries : cfg.disable; // legacy key honored
     if (Array.isArray(disabled) && (disabled.includes('rot-canary') || disabled.includes('all'))) return 'off';
@@ -1108,7 +1401,32 @@ function projectOverride() {
   return null;
 }
 
+// 16f row 22 (CWK2-044, PR #36 thread): in Antigravity mode (the event name arrives as argv[2]) the engine runs this hook with its own cwd (the hooks.json folder), so the project
+// must come from the payload's workspacePaths[0], the field the touch hook and the conductor already read. A plugin folder OUTSIDE the project made the stop hook read the plugin
+// folder's project instead. Claude Code never passes argv[2]: its path is unchanged (cwd).
+let AG_BASE; // undefined = the process cwd (Claude Code, and Antigravity when the payload names no workspace)
+function projBase() { return AG_BASE === undefined ? process.cwd() : AG_BASE; }
+let PRE_RAW = null; // the stdin text, when it had to be read before the mode gates (Antigravity only)
+function agBaseFromStdin() {
+  if (!process.argv[2]) return;
+  try {
+    PRE_RAW = fs.readFileSync(0, 'utf8');
+    const pi = JSON.parse(PRE_RAW.trim());
+    const ws = pi && Array.isArray(pi.workspacePaths) ? pi.workspacePaths[0] : undefined;
+    if (typeof ws === 'string' && ws) AG_BASE = ws;
+  } catch {}
+}
+
+// 29am (T-29al-3): a record is one line. A name or marker line that holds a C0 control, DEL or a line or paragraph separator
+// would write or read a second record line, so the touch hook refuses such a name and the Stop hook skips such a marker line.
+const UNSAFE_RECORD_CHARS = new RegExp('[\\x00-\\x1f\\x7f-\\x9f' + String.fromCharCode(0x2028, 0x2029) + ']');
+function markerLines(raw) {
+  return raw.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l && !UNSAFE_RECORD_CHARS.test(l));
+}
+
 function main() {
+  hatch('start', { argv: process.argv[2] ? 'adapter' : 'plain' });
+  agBaseFromStdin();
   // The sweep runs on EVERY stop, BEFORE the mode gates — but what it may touch
   // is ownership-split (see sweepStale): the CONDUCTOR's once-per-session
   // markers are always collected (their only collector is this hook; gating
@@ -1121,16 +1439,17 @@ function main() {
   const ov = projectOverride();
   const canaryActive = ov !== 'off' && ov !== 'manual' && rcMode() === 'auto';
   sweepStale(canaryActive);
-  if (!canaryActive) return;
+  if (!canaryActive) return hatchGuard('canary-inactive');
 
   let raw = '';
-  try { raw = fs.readFileSync(0, 'utf8'); } catch { return; }
-  if (!raw) return;
+  try { raw = PRE_RAW !== null ? PRE_RAW : fs.readFileSync(0, 'utf8'); } catch { return hatchGuard('stdin-unreadable'); }
+  if (!raw) return hatchGuard('stdin-empty');
 
   let input;
   // trim() also strips a leading BOM some shells prepend when piping stdin.
-  try { input = JSON.parse(raw.trim()); } catch { return; }
-  if (!input || input.stop_hook_active) return;
+  try { input = JSON.parse(raw.trim()); } catch { return hatchGuard('stdin-bad-json'); }
+  if (!input) return hatchGuard('stdin-not-object');
+  if (input.stop_hook_active) return hatchGuard('stop-hook-active');
 
   // conversationId = the CURRENT AG spec's session field (re-derived 2026-07-23);
   // session_id/sessionId stay as the CC + legacy fallbacks. MUST match the touch
@@ -1141,18 +1460,18 @@ function main() {
   // AG constraint: Antigravity's session-key format is undocumented — a sid outside this
   // allowlist nudges nothing there (safe degrade; fail-closed over widening without
   // evidence. The 2026-07-12 AG pilot's cadence DID fire, so real AG sids passed it).
-  if (!sid || typeof sid !== 'string' || !/^[A-Za-z0-9_-]+$/.test(sid)) return;
+  if (!sid || typeof sid !== 'string' || !/^[A-Za-z0-9_-]+$/.test(sid)) return hatchGuard('no-session-id');
 
   // R14 (CSV-4/6/7): the session markers live in the owner-only <tmpdir>/coalmine/ subdir and are
   // read bounded + non-blocking (markers region above): a FIFO planted at one cannot hang this hook.
   const base = markerBase(sid);
-  if (!base) return;
+  if (!base) return hatchGuard('no-marker-dir');
   const touched = base + '.touched';
   const touchedRaw = readMarker(touched);
-  if (touchedRaw === null) return;
+  if (touchedRaw === null) return hatchGuard('no-touched-marker');
 
   let touchedMtime = 0;
-  try { touchedMtime = fs.statSync(touched).mtimeMs; } catch { return; }
+  try { touchedMtime = fs.statSync(touched).mtimeMs; } catch { return hatchGuard('touched-unstatable'); }
 
   const scanned = base + '.scanned';
   try {
@@ -1165,16 +1484,16 @@ function main() {
       if (touchedMtime <= lastMtime) {
         // Batch already acknowledged on a previous stop — state no longer needed.
         cleanupSession(base);
-        return;
+        return hatchGuard('already-acknowledged');
       }
     }
   } catch {}
 
   let files = [];
   try {
-    files = [...new Set(touchedRaw.split('\n').filter(Boolean).map((x) => path.normalize(x)))];
-  } catch { return; }
-  if (!files.length) return; // no recorded edit → nothing moved this session
+    files = [...new Set(markerLines(touchedRaw).map((x) => path.normalize(x)))];
+  } catch { return hatchGuard('files-unparsed'); }
+  if (!files.length) return hatchGuard('no-recorded-edit'); // no recorded edit → nothing moved this session
 
   const lang = detectLang();
   const t = (Object.hasOwn(TRANSLATIONS, lang) && TRANSLATIONS[lang]) || TRANSLATIONS.en;
@@ -1212,10 +1531,10 @@ function main() {
   // repo satisfies the drift check for a code edit in another.
   let driftText = '';
   try {
-    const cfg = loadCfg();
+    const cfg = loadCfg(AG_BASE);
     if (!(cfg && cfg.memoryDriftNudge === false)
         && !markerExists(base + '.memmoved')
-        && fs.existsSync(path.join(findGitRoot(process.cwd()), 'MEMORY.md'))) {
+        && fs.existsSync(path.join(findGitRoot(projBase()), 'MEMORY.md'))) {
       driftText = t.memoryDrift || TRANSLATIONS.en.memoryDrift;
     }
   } catch {}
@@ -1261,7 +1580,7 @@ function main() {
   }
 
   // Nothing extant to scan, no drift, and nothing suppressed → nothing to surface this stop.
-  if (!extant.length && !driftText && !suppressedText) return;
+  if (!extant.length && !driftText && !suppressedText) return hatch('done', { files: 0, drift: false, reported: false });
 
   // ---- Loud scan report (UNCHANGED) — built only when files still exist on disk ----
   let reason = '';
@@ -1270,7 +1589,7 @@ function main() {
     let fileCap = 10;
     let fileCapSlice = 5;
     try {
-      const cfg = loadCfg();
+      const cfg = loadCfg(AG_BASE);
       // Clamp at read time to a positive integer — the schema bound (min:1) is enforced
       // only by verify.mjs over the factory config, never at hook read time. Without this,
       // {0} emits an empty-list nudge and {-1}/non-int silently drops the last touched file.
@@ -1304,7 +1623,7 @@ function main() {
       const smellsRaw = readMarker(base + '.smells');
       if (smellsRaw !== null) {
         // B-u1-L6: each line is a path + findings the model reads inside the block reason; strip control characters.
-        const sm = [...new Set(smellsRaw.split('\n').map((x) => x.replace(/[\u0000-\u001f\u007f]/g, ' ')).filter(Boolean))].sort();
+        const sm = [...new Set(markerLines(smellsRaw))].sort();
         if (sm.length) {
           smellText = t.smellPrefix + sm.map((x) => '  ' + x).join('\n');
         }
@@ -1317,7 +1636,15 @@ function main() {
     }
 
     const list = scan.map((x) => '  - ' + x).join('\n');
-    reason = t.reason(list, smellText) + capNoticeText + skipNoticeText;
+    // 16f row 17: the effective autoFixMode rides the scan report the agent acts on, only when a config sets the key.
+    let autoFixText = '';
+    try { const af = autoFixLine(loadCfg(AG_BASE)); if (af) autoFixText = '\n\n' + af; } catch {}
+    // UMB3-195: the fix clause follows the same effective mode the line above reports (the Antigravity Stop branch shares this one reason).
+    let fixMode = SAFER_ENUM.autoFixMode.default;
+    try { fixMode = effectiveAutoFixMode(loadCfg(AG_BASE)); } catch {}
+    // study q21: whether a user can answer is the machine's to decide. Only the exact "1" is attended; the Antigravity branch (an event-name argv) never is.
+    const attendedSession = process.env.CLAUDE_CODE_SESSION_ATTENDED === '1' && !process.argv[2];
+    reason = t.reason(list, smellText, fixMode, attendedSession) + capNoticeText + skipNoticeText + autoFixText;
   }
 
   // Acknowledgement marker — store the mtime of .touched when we started the check
@@ -1378,7 +1705,7 @@ function main() {
   if (agStop) {
     if (reason && acked && engineFinished) process.stdout.write(JSON.stringify({ decision: 'continue', reason }) + '\n');
     else process.stdout.write('{}\n');
-    return;
+    return hatch('done', { files: extant.length, drift: !!driftText, reported: !!reason, lane: 'ag' });
   }
   const out = {};
   if (reason) { out.decision = 'block'; out.reason = reason; }
@@ -1389,7 +1716,8 @@ function main() {
   if (suppressedText) quiet.push(suppressedText.trim());
   if (driftText) quiet.push(driftText.trim());
   if (quiet.length) { out.systemMessage = quiet.join('\n\n'); }
+  hatch('done', { files: extant.length, drift: !!driftText, reported: !!reason, lane: 'cc' });
   process.stdout.write(JSON.stringify(Object.keys(out).length ? out : {}));
 }
 
-try { main(); } catch {}
+try { main(); } catch (e) { hatchCrash(e); }

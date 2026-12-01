@@ -243,7 +243,14 @@ export function collectSurfaces(repo, plan, io) {
     if (row.dir) {
       const abs = io.join(repo, row.root);
       if (row.kind === 'md') {
-        for (const f of io.walkMd(abs)) surfaces.push({ label: io.rel(f), text: io.read(f) });
+        const docs = new Set();
+        for (const f of io.walkMd(abs)) {
+          // 29am (T-29al-6): two names for one document are one document: read it once, by its realpath when the caller can name it.
+          const key = io.realpath ? io.realpath(f) : f;
+          if (docs.has(key)) continue;
+          docs.add(key);
+          surfaces.push({ label: io.rel(f), text: io.read(f) });
+        }
       } else {
         const keep = row.ext ? (n) => row.ext.test(n) : () => true;
         for (const f of io.walkSrc(abs, keep)) {
@@ -311,9 +318,17 @@ export const PENDING_POINTERS = [
 // hardcoded args. The one REAL non-0/1 exit reproduced on this box (129, an unknown
 // option) needed a flag verify.mjs never passes -- proving the branch is possible
 // for git to take, not that verify.mjs's own call can be driven there today.
+// STATUS FIRST (CW-018): the status a run PRODUCED is read before its error. A spawnSync result can carry a real
+// status AND an error -- EPIPE, when a stdin write loses the race to git's early exit (a core.bare repository exits
+// 128 before it reads stdin). Reading error first called a git that RAN and ANSWERED "failed to spawn", and read a
+// 0 or 1 that arrived with an error as clean, when the write had broken and the answer may cover only part of the
+// fed paths. So: no status = the spawn itself failed; another status = git's own answer; a 0 or 1 beside an error =
+// a partial answer, which fails closed.
 export function classifyCheckIgnoreResult(ci) {
-  if (ci.error) {
-    return { ok: false, message: `git check-ignore --stdin failed to spawn: ${ci.error.message}` };
+  if (ci.status === null || ci.status === undefined) {
+    const signal = ci.signal ? ` (killed by ${ci.signal})` : '';
+    const detail = ci.error ? `: ${ci.error.message}` : '';
+    return { ok: false, message: `git check-ignore --stdin failed to spawn${signal}${detail}` };
   }
   if (ci.status !== 0 && ci.status !== 1) {
     const stderrLine = typeof ci.stderr === 'string' ? ci.stderr.split('\n')[0].trim() : '';
@@ -322,12 +337,19 @@ export function classifyCheckIgnoreResult(ci) {
       message: `git check-ignore --stdin exited ${ci.status}${stderrLine ? ` -- ${stderrLine}` : ''} -- cannot tell which cited roots are gitignored`,
     };
   }
+  if (ci.error) {
+    return {
+      ok: false,
+      message: `git check-ignore --stdin exited ${ci.status}, but its stdin write failed (${ci.error.message}): the answer may be partial, so no path is trusted`,
+    };
+  }
   // NAMED BOUND (CWK-090 findings-back LOW-1) -- exit 0 means AT LEAST ONE fed path
   // matched, but a non-string or empty-of-content stdout here would still answer
   // ok with zero recovered roots: git said something matched, this classifier would
   // conclude nothing did. UNREACHABLE today, on both halves -- `encoding: 'utf8'`
-  // makes `ci.stdout` a string whenever the spawn itself did not error (caught by the
-  // branch above), and verify.mjs never passes `-q` (the one flag that pairs a
+  // makes `ci.stdout` a string whenever the spawn itself did not error (an absent
+  // status is caught by the first branch, an error beside a 0 or 1 by the
+  // partial-answer branch), and verify.mjs never passes `-q` (the one flag that pairs a
   // silent, empty stdout with exit 0). A stated bound, not a guard: adding a branch
   // for a case nothing can reach is the over-hardening this room's own rules ban,
   // the same register as the two NAMED BOUNDs already carrying that exact phrase --
@@ -549,8 +571,15 @@ export function looksPathShaped(tok) {
 
 // `docs/x.md:12` and `scripts/` both name a real thing; the suffix and the trailing
 // slash are punctuation, not part of the path.
+// 29am (T-29al-6): a counted loop, not /\/+$/ (which restarted at every slash of a long run). counter.steps counts the slashes read.
+export function stripTrailingSlashes(s, counter = { steps: 0 }) {
+  let e = s.length;
+  while (e > 0 && s[e - 1] === '/') { e--; counter.steps++; }
+  return s.slice(0, e);
+}
+
 function normalise(tok) {
-  return tok.replace(/:\d+(-\d+)?$/, '').replace(/\/+$/, '');
+  return stripTrailingSlashes(tok.replace(/:\d+(-\d+)?$/, ''));
 }
 
 export function checkPointers({

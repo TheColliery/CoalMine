@@ -1,3 +1,4 @@
+// 29ap: named divergence from the canon template, on purpose: this room's own keys for .coalmine.json.
 // Single source of truth for every .coalmine.json key.
 // verify.mjs validates against it; configure.mjs builds its CLI flags, parsing,
 // and help text from it — a key added here is automatically validated,
@@ -22,7 +23,7 @@ export const CONFIG_SCHEMA = [
   { key: 'autoScanFileCapSlice', type: 'int', min: 1, max: 1000, flags: ['-y'], help: 'Number of most-recently-modified files kept (a file count, not a fraction) when autoScanFileCap is exceeded (default: 5)' },
   { key: 'tripwireMaxFileSizeKb', type: 'int', min: 1, max: 102400, flags: ['-s', '--tripwire-cap'], help: 'Max file size in KB for the tripwire scan (default: 100)' },
   { key: 'tripwireMaxLines', type: 'int', min: 1, max: 100000, flags: ['-n'], help: 'Line count that flags a source file as a smell; test files and files declaring the over-run (top-of-file "ponytail:/waiver: <N> lines" comment) are exempt (default: 800)' },
-  { key: 'tempSweepStaleDays', type: 'int', min: 1, max: 3650, flags: ['-w'], help: 'Age in days before session temp files are swept (default: 7)' },
+  { key: 'tempSweepStaleDays', type: 'int', min: 1, max: 3650, flags: ['-w'], help: 'Age in days before session temp files are swept (default: 7). A project config can only raise it: a lower value counts only from the global config' },
   { key: 'watchedExtensions', type: 'strArr', lower: true, flags: ['-e'], help: 'Comma-separated file extensions the touch hook watches (empty = defaults)' },
   { key: 'scanExcludePaths', type: 'strArr', flags: ['--scan-exclude'], help: 'Comma-separated path fragments/globs (* wildcard, / separator on every OS) skipped by the session-end auto-scan — for throwaway lab tooling only (scratch probes, one-shot harnesses); shipped/tracked source is never excluded by this key (default: [])' },
   { key: 'scanEverything', type: 'bool', flags: ['--scan-everything'], help: 'Bypass EVERY scan-scope cut for the run — scanExcludePaths ignored, autoScanFileCap not applied (default: off). Positive polarity: true = more scanning. Does NOT re-enable a disabled canary, and does not reach the recording-side cuts (watchedExtensions, tmpdir) — those decide what is recorded, before a scan-time key can be read — nor the tripwireMaxFileSizeKb pre-flag cap' },
@@ -33,7 +34,7 @@ export const CONFIG_SCHEMA = [
   { key: 'disabledCanaries', type: 'strArr', lower: true, flags: ['-x', '--disable'], help: 'Comma-separated canaries to disable (or "all")' },
   { key: 'rotCanaryMode', type: 'enum', values: ['auto', 'manual', 'off'], flags: ['-m', '--mode'], help: 'rot-canary auto-scan mode (auto, manual, off)' },
   { key: 'memoryDriftNudge', type: 'bool', flags: ['--memory-drift-nudge'], help: 'Session-end advisory when code changed this session but no MEMORY.md was updated (default: on; quiet model-only note, not part of the scan report, never blocks)' },
-  { key: 'autoFixMode', type: 'enum', values: ['interactive', 'safe', 'off'], flags: ['-f'], help: 'Default fix-mode behavior (interactive, safe, off; default: interactive)' },
+  { key: 'autoFixMode', type: 'enum', values: ['interactive', 'safe', 'off'], flags: ['-f'], help: 'Default fix-mode behavior (interactive, safe, off; default: interactive). A project config can only lower it: safe counts only from the global config' },
   { key: 'updateMode', type: 'enum', values: ['ask', 'auto', 'remind', 'off'], flags: ['-u', '--update-mode'], help: 'Self-update behavior at session start (ask, auto, remind, off; default: ask)' },
   { key: 'updateCheckDays', type: 'int', min: 1, max: 365, flags: ['-p', '--update-days'], help: 'Days between self-update checks/reminders (1-365, default: 14; a value outside 1-365 falls back to 14)' },
   { key: 'schemaPaths', type: 'strArr', flags: ['--schemas'], help: 'Comma-separated glob paths to schemas/API specs' },

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Code-Health Tier 1 (PostToolUse: Write|Edit|MultiEdit) — cross-platform (Node).
 // Records touched code files for the session + flags unambiguous tripwires. Always non-blocking (exit 0).
+'use strict';
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -186,44 +188,90 @@ function isContained(child, parent) {
 // them refused wherever it points, a target inside the project included; `root` itself is not walked, so a project opened through a linked
 // path still reads its own files; a `..` segment is refused outright, because the lexical walk cannot see which link it would climb out of.
 // (2) ENTRY PIN: the entry's realpath (`.native` on both sides) must stay inside its own folder's realpath, which refuses a FILE symlink that
-// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. Residual, named: the check and
-// the later open are two steps, so a link swapped in between is not caught here (the fd re-check below only re-checks kind and size).
-function folderChainIsPlain(p, root) {
-  if (p.split(/[\\/]/).includes('..')) return false;
+// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. The link is resolved ONCE (resolveInsideFolder),
+// and its identity is read from that resolved path (T-29nj-1), never from a second stat of the name. The open is then compared with that identity (dev and ino,
+// T-76). The limit, where it stops, is written at the open in readRepoBytesAndStat and readRepoFileBounded.
+// T-29qn-1 (29qn): the entry's own folder is pinned by the chain walk and the pin is compared again with the folder the realpath lands in. One swap of that
+// folder to a junction after the walk moves the realpath into the swapped target, so the compare refuses it before the identity is taken (resolveInsideFolder),
+// and a link entry is compared a second time after its identity is read (entryIdentity). The check and the open stay in these functions, one code path for both readers.
+function folderChainPin(p, root) {
+  if (p.split(/[\\/]/).includes('..')) return { ok: false, folder: null };
   const rel = path.relative(root, p);
-  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return false;
+  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return { ok: false, folder: null };
   let cur = root;
+  let folder = null; // the entry's own folder, the last one walked; null when the entry sits directly in `root`, which is not walked
   for (const part of rel.split(path.sep).slice(0, -1)) {
     cur = path.join(cur, part);
-    try { if (fs.lstatSync(cur).isSymbolicLink()) return false; } catch { return false; }
+    let st;
+    try { st = fs.lstatSync(cur, { bigint: true }); } catch { return { ok: false, folder: null }; }
+    if (st.isSymbolicLink()) return { ok: false, folder: null };
+    folder = { dev: st.dev, ino: st.ino };
   }
-  return true;
+  return { ok: true, folder };
 }
-function entryInsideItsFolder(p, root) {
-  if (path.relative(root, p) === '') return true; // the root itself is not walked
-  if (!folderChainIsPlain(p, root)) return false;
+// Is `dirPath` the folder the chain walk pinned? No pin (the root is not walked) and an ino of 0 on either side (a volume that reports none) skip the compare.
+function folderIs(dirPath, folder) {
+  if (folder === null) return true;
+  const st = fs.lstatSync(dirPath, { bigint: true });
+  if (!st.isDirectory()) return false;
+  if (folder.ino === 0n || st.ino === 0n) return true;
+  return st.dev === folder.dev && st.ino === folder.ino;
+}
+// The entry's realpath, with the folder it resolved into, or null. ONE realpath of the entry: the caller takes the entry's identity from the path returned here,
+// never from a second resolution of the name (T-29nj-1). The folder is compared after its realpath is taken and before the entry's own (T-29qn-1).
+function resolveInsideFolder(p, root) {
   try {
+    if (path.relative(root, p) === '') return { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    const chain = folderChainPin(p, root);
+    if (!chain.ok) return null;
     const realFolder = fs.realpathSync.native(path.dirname(p));
+    if (!folderIs(realFolder, chain.folder)) return null;
     const real = fs.realpathSync.native(p);
-    return real !== realFolder && isContained(real, realFolder);
-  } catch { return false; }
-}
-function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
-  try {
-    const lst = fs.lstatSync(p);
-    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
-    if (root != null && !entryInsideItsFolder(p, root)) return null;
-    const st = lst.isSymbolicLink() ? fs.statSync(p) : lst;
-    if (st.isFile()) return 'file';
-    if (st.isDirectory()) return 'dir';
-    return null;
+    return real !== realFolder && isContained(real, realFolder) ? { real, realFolder, folder: chain.folder } : null;
   } catch { return null; }
 }
+function identityOf(st) { // dev and ino as bigint, so a 64-bit file id is never rounded
+  return st.isFile() ? { kind: 'file', dev: st.dev, ino: st.ino } : { kind: 'dir', dev: st.dev, ino: st.ino };
+}
+// (T-76, 29nj) The entry's kind and identity. A plain entry: its one lstat. A link: the path resolveInsideFolder resolved (taken once), read by an lstat that must
+// say regular file or directory (a link there is refused). Never a second stat of the name, so a link retargeted after the realpath is not the file read.
+// T-29qn-1: a link's folder is compared again after that lstat, so a swap made between the resolution and the lstat is refused as well.
+function entryIdentity(p, root) {
+  try {
+    const lst = fs.lstatSync(p, { bigint: true });
+    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
+    if (!lst.isSymbolicLink()) {
+      if (root != null && resolveInsideFolder(p, root) === null) return null;
+      return identityOf(lst);
+    }
+    const resolved = root != null ? resolveInsideFolder(p, root) : { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    if (resolved === null) return null;
+    const rst = fs.lstatSync(resolved.real, { bigint: true });
+    if (!rst.isFile() && !rst.isDirectory()) return null;
+    if (resolved.realFolder !== null && !folderIs(resolved.realFolder, resolved.folder)) return null;
+    return identityOf(rst);
+  } catch { return null; }
+}
+function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
+  const id = entryIdentity(p, root);
+  return id === null ? null : id.kind;
+}
+// The opened handle is the entry the check took (T-76). ino 0 on either side (a volume that reports none) skips the compare, as the name check did.
+function sameHandle(fst, id) {
+  if (fst.ino === 0n || id.ino === 0n) return true;
+  return fst.dev === id.dev && fst.ino === id.ino;
+}
 function readRepoFileBounded(file, root, maxBytes, prefixOnly) {
-  if (repoEntryKind(file, root) !== 'file') return null;
+  const id = entryIdentity(file, root);
+  if (id === null || id.kind !== 'file') return null;
   let fd;
   try {
+    // THE LIMIT (T-29nj-1; the reader's own statement). Closed: a file or link swapped or retargeted after its identity was taken is refused by the compare
+    // below. NOT closed: a timed multi-swap of a FOLDER in the chain, back and forth around the kind check and this open. Node has no handle-relative open (no
+    // *at() call), and /proc/self/fd exists on Linux only (measured in TheColliery/scratchpad/dispatch/29np-t82-answer.md). Also not closed: a swap of the
+    // resolved file's own name before its identity is read, which is the window a plain file has.
     fd = fs.openSync(file, REPO_READ_FLAGS);
+    if (!sameHandle(fs.fstatSync(fd, { bigint: true }), id)) return null; // T-76: the name changed between the check and the open; refused, never read
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return null;
     if (st.size > maxBytes && !prefixOnly) return null;
@@ -253,6 +301,52 @@ function readCfgFile(file, root) {
   return readCfgResult(file, root).cfg;
 }
 
+function stripJsonc(content, counter) {
+  const n = content.length;
+  let out = '';
+  let from = 0; // start of the text not yet copied to out
+  let i = 0;
+  let steps = 0;
+  while (i < n) {
+    steps++;
+    const c = content[i];
+    if (c === '"') {
+      // a string runs to its first unescaped quote, or to the end of the input; it is kept whole
+      i++;
+      while (i < n) {
+        steps++;
+        if (content[i] === '\\') i += 2;
+        else if (content[i++] === '"') break;
+      }
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '/') {
+      out += content.slice(from, i);
+      i += 2;
+      while (i < n) {
+        steps++;
+        const d = content[i];
+        if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') break;
+        i++;
+      }
+      from = i;
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '*') {
+      let j = i + 2;
+      while (j < n && !(content[j] === '*' && content[j + 1] === '/')) { steps++; j++; }
+      if (j >= n) break; // unclosed: the rest of the input is kept as it is
+      out += content.slice(from, i);
+      i = j + 2;
+      from = i;
+      continue;
+    }
+    i++;
+  }
+  out += content.slice(from);
+  if (counter) counter.steps += steps;
+  return out;
+}
 // UMB-174 (b) + R6 AMENDMENT 2: the same read, plus WHY a config that exists was not
 // used, so the conductor can say so on its one sanctioned SessionStart line instead of
 // staying silent. `reason` is one of the flock's four, or null:
@@ -273,7 +367,7 @@ function readCfgResult(file, root) {
   let parsed;
   try {
     const content = raw.replace(/^\uFEFF/, '');
-    const cleanJson = content.replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ''));
+    const cleanJson = stripJsonc(content);
     parsed = JSON.parse(cleanJson);
   } catch { return { cfg: null, reason: 'malformed JSON' }; }
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { cfg: parsed, reason: null };
@@ -347,10 +441,11 @@ function cfgOpenVerdict(file) {
 // hook (the conductor) and drives a real consent escalation (an 'auto' check
 // spends tokens + networks unsolicited) — an untrusted project config must not
 // be able to flip an explicit global 'off' up to 'auto'. Guarded below,
-// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` is the one
-// true exception: it is read by the AGENT from the raw file, never by any hook
-// via this merge, so a hook-side guard for IT would protect nothing — that half
-// of the old verdict stands.
+// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` joined the
+// merge at 16f (CWK2-044 row 17): the AGENT still reads it itself, so the merge
+// clamps what the HOOKS compute and EMIT (autoFixLine, in the conductor and the stop hook) and the skill text
+// applies the same rule to the agent's own read -- a MITIGATION, never "closed"
+// (hooks-safety.md section 9, THE CEILING). A project value may only LOWER it.
 // TWO DEFECTS CLOSED (board #112, 2026-08-13 — audited CoalWash's current
 // `mergeSafety`/config-load.mjs and CoalBoard's current
 // hooks/coalboard-conductor.js SAFER_ENUM before writing this, per
@@ -445,6 +540,9 @@ const SAFER_ENUM = {
   // QUIETEN (`true`→`false`). No legacy alias: the key is new, it has never shipped under
   // another name.
   scanEverything: { order: [false, true], default: false },
+  // autoFixMode (16f, CWK2-044 row 17; the chief's ruling (a)): `safe` (auto-apply fixes) is the LOUDEST value, so index 0 is `off`. A project config may only move it toward
+  // safer, `safe` counts only from the user's own global config, and an absent global is the schema default `interactive` (not "anything goes"). No legacy alias.
+  autoFixMode: { order: ['off', 'interactive', 'safe'], default: 'interactive' },
 };
 // UNION-MERGE KEYS (hooks-safety.md section 9): a strArr key here is QUIETEN-only —
 // more entries can only REDUCE what a hook acts on, never escalate spend/consent — so
@@ -525,6 +623,23 @@ function loadCfg(base) {
         merged[key] = result;
         if (legacy) merged[legacy] = result; // mirror so an OR-shaped read site (enableConductor/conductor) can't be fooled by a stale legacy field
       }
+      // autoFixNote is derived below, never read from a config: a config that supplies one would otherwise reach autoFixLine() unchanged.
+      delete merged.autoFixNote;
+      // 16f row 17: what the merge decided for autoFixMode, for autoFixLine() in the conductor and the stop hook. Only when a config sets the key at all.
+      try {
+        const spec = SAFER_ENUM.autoFixMode;
+        const gRaw = globalCfg ? globalCfg.autoFixMode : undefined;
+        const pRaw = projectCfg ? projectCfg.autoFixMode : undefined;
+        if (gRaw !== undefined || pRaw !== undefined) {
+          const m = fold(merged.autoFixMode);
+          const mode = spec.order.includes(m) ? m : spec.default; // an unknown value (a junk GLOBAL, an absent one) reads as the schema default
+          const pValid = pRaw !== undefined && spec.order.includes(fold(pRaw));
+          const gValid = gRaw !== undefined && spec.order.includes(fold(gRaw));
+          const lowered = pValid && fold(pRaw) !== mode ? String(fold(pRaw)) : '';
+          const from = pValid && !lowered ? 'project' : gValid && fold(gRaw) === mode ? 'global' : 'default';
+          Object.defineProperty(merged, 'autoFixNote', { value: { mode, from, lowered, ignored: pRaw !== undefined && !pValid }, enumerable: false }); // not a config key: the conductor and the stop hook format it (autoFixLine)
+        }
+      } catch {}
       // Same effective-value resolution as SAFER_ENUM above (via either the
       // new or legacy key name), but the safer direction for an array is
       // UNION (dedup), not "pick one side" — either side may add.
@@ -558,6 +673,80 @@ function loadCfg(base) {
   return _cfg;
 }
 // </coalmine-shared: node-config>
+// <coalmine-shared: debug-hatch> — synced from hooks/_shared/debug-hatch.js by build-plugin; edit the partial, not this block
+// Debug hatch (CWK3-007 stage 1): an opt-in diagnostic record for a fail-silent hook. OFF unless COALMINE_DEBUG is set.
+// A hook that crashed, a hook whose guard refused and a hook that found nothing are otherwise indistinguishable from outside
+// (hooks-safety.md §4.1). This partial is copied into each hook by build-plugin (region 'debug-hatch'); it stays self-contained.
+// Writes go to one file and its one rotated copy under ~/.claude/coal/coalmine/, never stdout or stderr, and nothing it records can carry a payload value:
+// every field passes hatchClean, so a path, a newline or free text becomes the word 'redacted'.
+const HATCH_ON = !!process.env.COALMINE_DEBUG;
+const HATCH_MAX_BYTES = 256 * 1024;
+const HATCH_FILE = 'debug-hatch.jsonl';
+const HATCH_OLD = 'debug-hatch.1.jsonl';
+const HATCH_SAFE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const HATCH_OPEN_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
+  | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+function hatchDir() { return path.join(os.homedir(), '.claude', 'coal', 'coalmine'); }
+function hatchClean(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 'redacted';
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string' && HATCH_SAFE.test(v)) return v;
+  return 'redacted';
+}
+function hatch(ev, fields) {
+  if (!HATCH_ON) return;
+  try {
+    const rec = Object.assign({}, fields || {}, {
+      timestamp: new Date().toISOString(),
+      severity: ev === 'crash' ? 'ERROR' : 'INFO',
+      hook: path.basename(__filename, '.js'),
+      plat: process.platform,
+      node: process.version,
+      ev,
+    });
+    for (const k of Object.keys(rec)) rec[k] = hatchClean(rec[k]);
+    const line = JSON.stringify(rec) + '\n';
+    const dir = hatchDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const live = path.join(dir, HATCH_FILE);
+    let size = 0;
+    try {
+      const st = fs.lstatSync(live);
+      if (!st.isFile()) return;
+      size = st.size;
+    } catch (e) { if (!e || e.code !== 'ENOENT') return; }
+    // Rotate BEFORE the write that would cross the bound: the newest lines always survive, and the two files together stay under 2 x the bound.
+    if (size + Buffer.byteLength(line) > HATCH_MAX_BYTES) fs.renameSync(live, path.join(dir, HATCH_OLD));
+    let fd;
+    try {
+      fd = fs.openSync(live, HATCH_OPEN_FLAGS, 0o600);
+      if (!fs.fstatSync(fd).isFile()) return;
+      fs.writeSync(fd, line);
+    } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+    }
+  } catch { /* the hatch never throws: a diagnostic must not take the host down */ }
+}
+function hatchGuard(name) { hatch('guard', { guard: name }); return undefined; }
+function hatchCrash(e) {
+  if (!HATCH_ON) return;
+  try {
+    const base = path.basename(__filename);
+    const fields = { err: e && e.name, at: 'unknown' };
+    if (e && typeof e.code === 'string') fields.code = e.code;
+    // The first frame naming THIS hook: basename and line only, so no directory and no message text reach the record.
+    const stack = e && typeof e.stack === 'string' ? e.stack : '';
+    for (const ln of stack.split('\n')) {
+      if (!/^\s+at /.test(ln)) continue;
+      const i = ln.indexOf(base + ':');
+      if (i === -1) continue;
+      const m = /^(\d{1,7})/.exec(ln.slice(i + base.length + 1));
+      if (m) { fields.at = base + ':' + m[1]; break; }
+    }
+    hatch('crash', fields);
+  } catch { /* swallowed: see hatch() */ }
+}
+// </coalmine-shared: debug-hatch>
 // <coalmine-shared: markers> — synced from hooks/_shared/markers.js by build-plugin; edit the partial, not this block
 // R14 / CWK-158 item 8 (CSV-4, CSV-6, CSV-7, B-u1-L6): the per-session temp markers
 // (.touched .smells .scanned .memmoved) used to sit FLAT in os.tmpdir(), where on a shared
@@ -626,7 +815,11 @@ function appendMarker(file, text) {
   let fd;
   try {
     fd = fs.openSync(file, MARKER_APPEND_FLAGS, 0o600);
-    if (!fs.fstatSync(fd).isFile()) return false;
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return false;
+    // 16f row 18 (CWK2-044; PR #36 thread, the reviewer's cure): the read side (readMarker) returns null for a marker over MARKER_MAX_BYTES, so an append that would cross the bound
+    // makes the WHOLE touched list unreadable at stop time. Refuse the append that would cross it: the new entry is dropped silently (Phoenix #4), the list already written stays readable.
+    if (st.size + Buffer.byteLength(text) > MARKER_MAX_BYTES) return false;
     fs.writeSync(fd, text);
     return true;
   } catch { return false; } finally {
@@ -830,20 +1023,25 @@ function isTestFile(absPath, baseDir) {
   return rel.split(path.sep).some((s) => TEST_DIR_SEGMENTS.has(s.toLowerCase()));
 }
 
+// 29am (T-29al-3): a record is one line. A name or marker line that holds a C0 control, DEL or a line or paragraph separator
+// would write or read a second record line, so the touch hook refuses such a name and the Stop hook skips such a marker line.
+const UNSAFE_RECORD_CHARS = new RegExp('[\\x00-\\x1f\\x7f-\\x9f' + String.fromCharCode(0x2028, 0x2029) + ']');
+
 function main() {
+  hatch('start', { argv: process.argv[2] ? 'adapter' : 'plain' });
   const ov = projectOverride();
-  if (ov === 'off') return;
-  if (rcMode() === 'off') return;
+  if (ov === 'off') return hatchGuard('project-off');
+  if (rcMode() === 'off') return hatchGuard('rc-mode-off');
   let raw = '';
-  try { raw = fs.readFileSync(0, 'utf8'); } catch { return; }
-  if (!raw) return;
+  try { raw = fs.readFileSync(0, 'utf8'); } catch { return hatchGuard('stdin-unreadable'); }
+  if (!raw) return hatchGuard('stdin-empty');
 
   let input;
   // trim() also strips a leading BOM some shells prepend when piping stdin.
-  try { input = JSON.parse(raw.trim()); } catch { return; }
+  try { input = JSON.parse(raw.trim()); } catch { return hatchGuard('stdin-bad-json'); }
 
   const f = extractEditedPath(input);
-  if (!f) return;
+  if (!f) return hatchGuard('no-edited-path');
   // Resolve a relative path against the payload's workspace when provided (AG launches
   // the hook with its own cwd = the hooks.json dir; CC's payload cwd equals
   // process.cwd(), so this is a no-op on CC — an absolute file_path ignores the base
@@ -859,7 +1057,9 @@ function main() {
   // anything is recorded, ahead of the MEMORY.md marker branch below (a temp-resident
   // MEMORY.md must not set .memmoved either — temp files count for nothing) and ahead
   // of the watched-extension gate.
-  if (isUnderTmpdir(normF)) return;
+  if (isUnderTmpdir(normF)) return hatchGuard('under-tmpdir');
+  // 29am (T-29al-3): refused before anything is recorded, like an over-size file; such a name is never scanned.
+  if (UNSAFE_RECORD_CHARS.test(normF)) return hatchGuard('unsafe-name');
 
   // No session key → no consumer (the stop hook bails without one). Record nothing.
   // conversationId = the CURRENT AG spec's session field (re-derived 2026-07-23);
@@ -873,7 +1073,7 @@ function main() {
   // AG constraint: Antigravity's session_id format is undocumented — a sid outside this
   // allowlist records nothing there (safe degrade; fail-closed over widening without
   // evidence. The 2026-07-12 AG pilot's cadence DID fire, so real AG sids passed it).
-  if (!sid || typeof sid !== 'string' || !/^[A-Za-z0-9_-]+$/.test(sid)) return;
+  if (!sid || typeof sid !== 'string' || !/^[A-Za-z0-9_-]+$/.test(sid)) return hatchGuard('no-session-id');
   // R14 (CSV-4/6/7): the markers live in the owner-only <tmpdir>/coalmine/ subdir (markers region above).
   // Resolved lazily below, so an unwatched file pays no mkdir/lstat on the Phoenix #3 happy path.
 
@@ -893,14 +1093,15 @@ function main() {
     // #66/#67 (a temp-dir write with no `mode`); found by the CWK-043 batch sweep, never
     // itself reported. The sid in the name is unpredictability, which that rule does not read.
     const mbase = markerBase(sid);
-    if (mbase) { try { fs.writeFileSync(mbase + '.memmoved', '', { flag: 'wx', mode: 0o600 }); } catch {} }
-    return; // .md is never in the watched code-extension set — nothing else to record
+    let marked = false;
+    if (mbase) { try { fs.writeFileSync(mbase + '.memmoved', '', { flag: 'wx', mode: 0o600 }); marked = true; } catch (e) { marked = !!e && e.code === 'EEXIST'; } }
+    return marked ? hatch('done', { memory: true }) : hatchGuard('memory-marker-failed'); // .md is never in the watched code-extension set — nothing else to record
   }
 
   const watchedExts = getWatchedExtensions();
-  if (!watchedExts.has(path.extname(normF).toLowerCase())) return;
+  if (!watchedExts.has(path.extname(normF).toLowerCase())) return hatchGuard('unwatched-extension');
   const base = markerBase(sid);
-  if (!base) return; // the marker dir is not ours / not trustworthy: record nothing (fail-silent)
+  if (!base) return hatchGuard('no-marker-dir'); // the marker dir is not ours / not trustworthy: record nothing (fail-silent)
   const touched = base + '.touched';
 
   let existing = [];
@@ -915,7 +1116,7 @@ function main() {
   // edited file paths. Letting the scanner's sink list draw our threat boundary would be the
   // tail wagging the dog (CWK-043 INSPECT M1). `mode` applies at CREATE only — the first
   // append makes the file 0o600, later appends leave it alone, which is what we want.
-  if (!existingCompare.includes(fCompare)) appendMarker(touched, normF + '\n');
+  const touchedOk = existingCompare.includes(fCompare) || appendMarker(touched, normF + '\n');
 
   // Tripwire scan — skip very large files to stay inside the latency budget
   // (Phoenix #3: ≤100ms with scan). Default cap 100KB (tripwireMaxFileSizeKb) to
@@ -925,7 +1126,7 @@ function main() {
   // over the bound = skipped. No containment root: the edited file may legitimately sit
   // outside the project (the touched list is not project-scoped).
   const text = readRepoFileBounded(normF, null, getTripwireMaxFileSizeKb() * 1024);
-  if (text === null) return;
+  if (text === null) return hatchGuard('unreadable-file');
   const lines = text.split(/\r?\n/);
 
   const smells = [];
@@ -951,6 +1152,8 @@ function main() {
     // hardened anyway — the threat, not the sink list, is the boundary.
     appendMarker(base + '.smells', `${normF}: ${smells.join('; ')}\n`);
   }
+  if (!touchedOk) return hatchGuard('touched-write-failed');
+  hatch('done', { recorded: true });
 }
 
-try { main(); } catch {}
+try { main(); } catch (e) { hatchCrash(e); }

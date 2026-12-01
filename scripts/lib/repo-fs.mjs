@@ -54,38 +54,78 @@ export function isContained(child, parent) {
 // them refused wherever it points, a target inside the project included; `root` itself is not walked, so a project opened through a linked
 // path still reads its own files; a `..` segment is refused outright, because the lexical walk cannot see which link it would climb out of.
 // (2) ENTRY PIN: the entry's realpath (`.native` on both sides) must stay inside its own folder's realpath, which refuses a FILE symlink that
-// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. Residual, named: the check and
-// the later open are two steps, so a link swapped in between is not caught here (the fd re-check below only re-checks kind and size).
-function folderChainIsPlain(p, root) {
-  if (p.split(/[\\/]/).includes('..')) return false;
+// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. The link is resolved ONCE (resolveInsideFolder),
+// and its identity is read from that resolved path (T-29nj-1), never from a second stat of the name. The open is then compared with that identity (dev and ino,
+// T-76). The limit, where it stops, is written at the open in readRepoBytesAndStat and readRepoFileBounded.
+// T-29qn-1 (29qn): the entry's own folder is pinned by the chain walk and the pin is compared again with the folder the realpath lands in. One swap of that
+// folder to a junction after the walk moves the realpath into the swapped target, so the compare refuses it before the identity is taken (resolveInsideFolder),
+// and a link entry is compared a second time after its identity is read (entryIdentity). The check and the open stay in these functions, one code path for both readers.
+function folderChainPin(p, root) {
+  if (p.split(/[\\/]/).includes('..')) return { ok: false, folder: null };
   const rel = path.relative(root, p);
-  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return false;
+  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return { ok: false, folder: null };
   let cur = root;
+  let folder = null; // the entry's own folder, the last one walked; null when the entry sits directly in `root`, which is not walked
   for (const part of rel.split(path.sep).slice(0, -1)) {
     cur = path.join(cur, part);
-    try { if (fs.lstatSync(cur).isSymbolicLink()) return false; } catch { return false; }
+    let st;
+    try { st = fs.lstatSync(cur, { bigint: true }); } catch { return { ok: false, folder: null }; }
+    if (st.isSymbolicLink()) return { ok: false, folder: null };
+    folder = { dev: st.dev, ino: st.ino };
   }
-  return true;
+  return { ok: true, folder };
 }
-function entryInsideItsFolder(p, root) {
-  if (path.relative(root, p) === '') return true; // the root itself is not walked
-  if (!folderChainIsPlain(p, root)) return false;
+// Is `dirPath` the folder the chain walk pinned? No pin (the root is not walked) and an ino of 0 on either side (a volume that reports none) skip the compare.
+function folderIs(dirPath, folder) {
+  if (folder === null) return true;
+  const st = fs.lstatSync(dirPath, { bigint: true });
+  if (!st.isDirectory()) return false;
+  if (folder.ino === 0n || st.ino === 0n) return true;
+  return st.dev === folder.dev && st.ino === folder.ino;
+}
+// The entry's realpath, with the folder it resolved into, or null. ONE realpath of the entry: the caller takes the entry's identity from the path returned here,
+// never from a second resolution of the name (T-29nj-1). The folder is compared after its realpath is taken and before the entry's own (T-29qn-1).
+function resolveInsideFolder(p, root) {
   try {
+    if (path.relative(root, p) === '') return { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    const chain = folderChainPin(p, root);
+    if (!chain.ok) return null;
     const realFolder = fs.realpathSync.native(path.dirname(p));
+    if (!folderIs(realFolder, chain.folder)) return null;
     const real = fs.realpathSync.native(p);
-    return real !== realFolder && isContained(real, realFolder);
-  } catch { return false; }
+    return real !== realFolder && isContained(real, realFolder) ? { real, realFolder, folder: chain.folder } : null;
+  } catch { return null; }
+}
+function identityOf(st) { // dev and ino as bigint, so a 64-bit file id is never rounded
+  return st.isFile() ? { kind: 'file', dev: st.dev, ino: st.ino } : { kind: 'dir', dev: st.dev, ino: st.ino };
+}
+// (T-76, 29nj) The entry's kind and identity. A plain entry: its one lstat. A link: the path resolveInsideFolder resolved (taken once), read by an lstat that must
+// say regular file or directory (a link there is refused). Never a second stat of the name, so a link retargeted after the realpath is not the file read.
+// T-29qn-1: a link's folder is compared again after that lstat, so a swap made between the resolution and the lstat is refused as well.
+function entryIdentity(p, root) {
+  try {
+    const lst = fs.lstatSync(p, { bigint: true });
+    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
+    if (!lst.isSymbolicLink()) {
+      if (root != null && resolveInsideFolder(p, root) === null) return null;
+      return identityOf(lst);
+    }
+    const resolved = root != null ? resolveInsideFolder(p, root) : { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    if (resolved === null) return null;
+    const rst = fs.lstatSync(resolved.real, { bigint: true });
+    if (!rst.isFile() && !rst.isDirectory()) return null;
+    if (resolved.realFolder !== null && !folderIs(resolved.realFolder, resolved.folder)) return null;
+    return identityOf(rst);
+  } catch { return null; }
 }
 export function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
-  try {
-    const lst = fs.lstatSync(p);
-    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
-    if (root != null && !entryInsideItsFolder(p, root)) return null;
-    const st = lst.isSymbolicLink() ? fs.statSync(p) : lst;
-    if (st.isFile()) return 'file';
-    if (st.isDirectory()) return 'dir';
-    return null;
-  } catch { return null; }
+  const id = entryIdentity(p, root);
+  return id === null ? null : id.kind;
+}
+// The opened handle is the entry the check took (T-76). ino 0 on either side (a volume that reports none) skips the compare, as the name check did.
+function sameHandle(fst, id) {
+  if (fst.ino === 0n || id.ino === 0n) return true;
+  return fst.dev === id.dev && fst.ino === id.ino;
 }
 
 // The file's text, or null (absent, refused, over the bound, unreadable). `prefixOnly`
@@ -98,11 +138,20 @@ export function readRepoFileBounded(file, root, maxBytes, prefixOnly = false) {
 
 // The same read, as raw bytes -- for a caller that hashes (a utf8 round trip would
 // change the digest of any non-UTF-8 byte sequence).
-export function readRepoBytesBounded(file, root, maxBytes, prefixOnly = false) {
-  if (repoEntryKind(file, root) !== 'file') return null;
+// (T-76) A regular file swapped in between the check and the open is refused: the opened handle's dev and ino are compared with the check's identity.
+// The one bounded reader, one descriptor: the bytes AND the fstat come from the same open file (29kk), so a caller
+// that keys an identity on the stat is keyed on the file it read, never on a name it stat'ed separately.
+export function readRepoBytesAndStat(file, root, maxBytes, prefixOnly = false) {
+  const id = entryIdentity(file, root);
+  if (id === null || id.kind !== 'file') return null;
   let fd;
   try {
+    // THE LIMIT (T-29nj-1; the reader's own statement). Closed: a file or link swapped or retargeted after its identity was taken is refused by the compare
+    // below. NOT closed: a timed multi-swap of a FOLDER in the chain, back and forth around the kind check and this open. Node has no handle-relative open (no
+    // *at() call), and /proc/self/fd exists on Linux only (measured in TheColliery/scratchpad/dispatch/29np-t82-answer.md). Also not closed: a swap of the
+    // resolved file's own name before its identity is read, which is the window a plain file has.
     fd = fs.openSync(file, OPEN_FLAGS);
+    if (!sameHandle(fs.fstatSync(fd, { bigint: true }), id)) return null; // T-76: the name changed between the check and the open; refused, never read
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return null;
     if (st.size > maxBytes && !prefixOnly) return null;
@@ -114,7 +163,7 @@ export function readRepoBytesBounded(file, root, maxBytes, prefixOnly = false) {
       if (n === 0) break;
       got += n;
     }
-    return got === want ? buf : buf.subarray(0, got);
+    return { bytes: got === want ? buf : buf.subarray(0, got), st };
   } catch {
     return null;
   } finally {
@@ -122,9 +171,64 @@ export function readRepoBytesBounded(file, root, maxBytes, prefixOnly = false) {
   }
 }
 
+// The bytes only, for a caller that does not key on the stat.
+export function readRepoBytesBounded(file, root, maxBytes, prefixOnly = false) {
+  const r = readRepoBytesAndStat(file, root, maxBytes, prefixOnly);
+  return r === null ? null : r.bytes;
+}
+
 // A refused write. `code` lets a caller tell a refusal from an ordinary I/O error.
 export class RepoWriteRefused extends Error {
   constructor(message) { super(message); this.code = 'COALMINE_WRITE_REFUSED'; }
+}
+
+// 17a (CWK2-042, the project-write folder pin; CoalLedger's mkdirRepoParents, v0.15.0-beta.7, ported). The write side follows the same literal pin as the 15b read side
+// (repoEntryKind): a link or junction at ANY component between the project root and the target's folder is refused wherever it points, a target INSIDE the project
+// included (the read side refuses to read that very path, so a config written there would be ignored by the hooks). `root` itself is not walked (a project opened through a
+// linked path still works, as for reads). Measured at main (scratchpad/r17a/witness-042.mjs): the OUTSIDE escape was already refused (checkRepoWriteTarget resolves the
+// nearest existing ancestor by realpath BEFORE the make), so nothing was made outside; the gap was the in-project link.
+// What a user is told for a refused FOLDER (a link, a junction or a file on the chain); the callers keep their file instruction for a refused FILE (17a INSPECT LOW-1).
+export const FOLDER_FIX = 'make that path a real folder inside the project (remove the link or the file that sits there) and re-run';
+// The instruction a read-only FILE carries (T-29mk-D2). A caller that prints link advice checks for this text and prints it instead, as it does for FOLDER_FIX.
+export const READONLY_FIX = 'make the file writable if you mean to change it';
+function escapesRoot(rel) { return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel); }
+// The reason a folder chain is refused, or null: only existing components are judged (a missing one has nothing under it). Used by checkRepoDirTarget, so every caller's
+// pre-check refuses before anything is written, and by mkdirRepoParents below.
+function folderChainWhy(dir, root) {
+  if (root == null) return null;
+  const rel = path.relative(root, dir);
+  if (rel === '') return null;
+  if (escapesRoot(rel)) return `${dir} is outside the project root ${root} -- ${FOLDER_FIX}`;
+  let cur = root;
+  for (const part of rel.split(path.sep)) {
+    cur = path.join(cur, part);
+    let st;
+    try { st = fs.lstatSync(cur); } catch (e) { if (e.code === 'ENOENT') return null; return `${cur} could not be inspected (${e.code}) -- ${FOLDER_FIX}`; }
+    if (st.isSymbolicLink()) return `${cur} is a link or junction on the path to ${dir}, and a link at any folder under the project root is refused wherever it points -- ${FOLDER_FIX}`;
+    if (!st.isDirectory()) return `${cur} exists and is not a directory -- ${FOLDER_FIX}`;
+  }
+  return null;
+}
+// Make `dir` (and its missing parents) under `root`, one component at a time with a plain NON-recursive mkdir, lstat-ing each component after it exists, so a refused target
+// makes nothing past a checked component. `root = null` (a user-chosen folder that is its own root) keeps the plain recursive make. Residual, named: the walk and the later write
+// are separate steps, so a folder swapped for a junction by a local process after the last re-check is caught only by writeRepoFile's realpath check on the nearest ancestor.
+export function mkdirRepoParents(dir, root) {
+  if (root == null) { fs.mkdirSync(dir, { recursive: true }); return; }
+  const rel = path.relative(root, dir);
+  if (rel === '') return;
+  if (escapesRoot(rel)) throw new RepoWriteRefused(`${dir} is outside the project root ${root} -- ${FOLDER_FIX}.`);
+  let cur = root;
+  for (const part of rel.split(path.sep)) {
+    cur = path.join(cur, part);
+    let st = null;
+    try { st = fs.lstatSync(cur); } catch (e) { if (e.code !== 'ENOENT') throw new RepoWriteRefused(`${cur} could not be inspected (${e.code}) -- ${FOLDER_FIX}.`); }
+    if (st === null) {
+      try { fs.mkdirSync(cur); } catch (e) { if (e.code !== 'EEXIST') throw new RepoWriteRefused(`${cur}: its folder could not be made (${e.code}) -- ${FOLDER_FIX}.`); }
+      try { st = fs.lstatSync(cur); } catch (e) { throw new RepoWriteRefused(`${cur} could not be inspected after it was made (${e.code}) -- ${FOLDER_FIX}.`); }
+    }
+    if (st.isSymbolicLink()) throw new RepoWriteRefused(`${cur} is a link or junction on the path to ${dir}, and a link at any folder under the project root is refused wherever it points -- ${FOLDER_FIX}.`);
+    if (!st.isDirectory()) throw new RepoWriteRefused(`${cur} exists and is not a directory -- ${FOLDER_FIX}.`);
+  }
 }
 
 function nearestExistingAncestor(p) {
@@ -143,15 +247,21 @@ export function checkRepoDirTarget(dir, root) {
   let rootReal;
   try { rootReal = fs.realpathSync.native(root); } catch { return `the root ${root} does not resolve`; }
   const anc = nearestExistingAncestor(path.resolve(dir));
-  if (anc === null) return `no existing directory above ${dir}`;
+  // Every reason below judges a FOLDER on the way to the target, so each carries the folder instruction (17a CI red 2: the ancestor-outside reason did not,
+  // and a linked folder or file at .claude was told nothing). The root's own failure, and the file-level reasons in checkRepoWriteTarget, keep their own text.
+  if (anc === null) return `no existing directory above ${dir} -- ${FOLDER_FIX}`;
   let ancReal;
-  try { ancReal = fs.realpathSync.native(anc); } catch { return `${anc} is a link that does not resolve`; }
-  if (!isContained(ancReal, rootReal)) return `${anc} resolves to ${ancReal}, outside ${rootReal}`;
-  return null;
+  try { ancReal = fs.realpathSync.native(anc); } catch { return `${anc} is a link that does not resolve -- ${FOLDER_FIX}`; }
+  if (!isContained(ancReal, rootReal)) return `${anc} resolves to ${ancReal}, outside ${rootReal} -- ${FOLDER_FIX}`;
+  return folderChainWhy(path.resolve(dir), path.resolve(root)); // 17a: a link anywhere under the root is refused, in-project included
 }
 
+// The room's one write-bit test (T-29mk-D2; BB-533 ruling 6 reuses it): a mode with no write bit. On Windows the read-only attribute reads as 0o444.
+export function isNoWriteMode(mode) { return (mode & 0o222) === 0; }
+
 // Is `target` a file CoalMine may (re)write inside `root`? null = yes, else the reason.
-export function checkRepoWriteTarget(target, root) {
+// `movedAside` (29nj N1): the caller MOVES this file (a rename keeps its bytes and mode) and never writes it, so a read-only file is not refused for that move.
+export function checkRepoWriteTarget(target, root, { movedAside = false } = {}) {
   const dirWhy = checkRepoDirTarget(path.dirname(path.resolve(target)), root);
   if (dirWhy) return dirWhy;
   let st;
@@ -165,21 +275,45 @@ export function checkRepoWriteTarget(target, root) {
     return `${target} is a symbolic link to ${to}`;
   }
   if (!st.isFile()) return `${target} exists but is not a regular file`;
+  // T-29mk-D2: a file with no write bit is refused by name, never chmodded and never replaced. Windows reports the read-only attribute as 0o444, so one check covers both.
+  // Stated limit (H3): a file made read-only AFTER this check is still replaced on POSIX, because the rename needs only the folder's write bit. Not closed here.
+  if (!movedAside && isNoWriteMode(st.mode)) return `${target} is read-only; nothing was written -- ${READONLY_FIX}`;
   return null;
 }
 
 // Write `content` to `target` inside `root`, or throw RepoWriteRefused. The temp sits in
 // the target's own directory (renameSync is same-device only -- guaranteed by construction).
-export function writeRepoFile(target, content, root) {
+// A rename that is refused over the target keeps the old file, removes the temp, and throws a named refusal (r30a c158, the head's ruling:
+// persisted state is never written in place). The in-place fallback below is OPT-IN, for the one caller whose measured case needs it: the
+// git-hook install, re-installing hooks from inside a running .githooks/pre-commit on Windows.
+export function writeRepoFile(target, content, root, { inPlaceFallback = false } = {}) {
   const why = checkRepoWriteTarget(target, root);
   if (why) throw new RepoWriteRefused(why);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
+  mkdirRepoParents(path.dirname(path.resolve(target)), path.resolve(root)); // 17a (CWK2-042): one component at a time, a link at any component refused
+  // The pid, not a random suffix: the installer's leftover sweep reads the pid to tell a dead writer's temp from a live one (render.mjs sweepInstallLeftovers).
   const tmp = `${target}.coalmine-tmp-${process.pid}`;
-  fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
+  let fd;
+  try { fd = fs.openSync(tmp, 'wx'); }
+  catch (e) {
+    // A leftover we did not create: never unlinked here, only named to the user.
+    if (e.code === 'EEXIST') throw new RepoWriteRefused(`${target}: a leftover file ${tmp} is in the way -- remove that file and re-run`);
+    throw e;
+  }
+  try {
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.closeSync(fd);
+  } catch (e) {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    try { fs.unlinkSync(tmp); } catch { /* best effort: this temp is ours, the write just failed */ }
+    throw e;
+  }
   try {
     fs.renameSync(tmp, target);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+    if (!inPlaceFallback) {
+      throw new RepoWriteRefused(`${target} could not be replaced (${e.code || e.message}): another process may hold it open. An existing file is kept as it was and nothing was written; close that process and re-run.`);
+    }
     // Windows refuses to rename over a file another process holds open without
     // FILE_SHARE_DELETE (EPERM/EBUSY/EACCES) -- measured: re-installing the git hooks
     // from inside a running `.githooks/pre-commit`. Fall back to an in-place write ONLY

@@ -9,20 +9,24 @@
 // runtime require of a sibling, which breaks the copy-one-file install, or a bundler, which
 // Phoenix #2 forbids). The over-run is the cost of that shipping model — the file is one
 // hook's SessionStart path across its three platform adapters. N is HISTORY; `wc -l` is live.
+'use strict';
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 // Onboarding offer is a separate line so .coalmine.json skipOnboarding can drop it.
 const ONBOARDING = '- gold-standard (important): no "coalmine: verified" stamp in .claude/rules/, .agents/rules/, AGENTS.md, or STANDARDS.md → offer /gold-standard ONCE this session (Run now / Queue / Skip; respect Skip). Re-offer when a stamp is past its revalidate date.';
+// study q21: whether a user can answer is the machine's to decide, the same rule as the Stop hook. Only the exact "1" is attended.
+const ROT_CANARY_FIX_TAIL = process.env.CLAUDE_CODE_SESSION_ATTENDED === '1' ? 'offer the fix menu if a user is present).' : 'report only: no user can answer this session).';
 const CONDUCTOR_HEAD = [
   '[CoalMine] 9 quality canaries installed. Conduct them (answer in the USER\'S language; offer via your question tool; never auto-run costly work without a chosen option):',
-  '- rot-canary: hooks auto-scan touched files at session end (QUICK, capped via autoScanFileCap; offer the fix menu if a user is present). DEEP whole-repo scan only on request.',
+  '- rot-canary: hooks auto-scan touched files at session end (QUICK, capped via autoScanFileCap; ' + ROT_CANARY_FIX_TAIL + ' DEEP whole-repo scan only on request.',
 ];
 const CONDUCTOR_TAIL = [
   '- Specialists — offer on domain entry (never auto-run): deps/packages → supply-chain-audit · schema/contract/serialization → drift-canary · async/retry/failure paths → resilience-audit · hot loops/queries/caches → scale-canary · tests/coupling/DI → testability-canary · logging/metrics/tracing → telemetry-canary · version-sensitive facts → source-grounding.',
   '- Honor every .coalmine.json override if present (the Configure section of the README documents all keys).',
-  '- Self error-report: if a CoalMine component misbehaves, OFFER to file it at https://github.com/TheColliery/CoalMine/issues/new/choose with a user-reviewed summary — never auto-submit.',
+  '- Self error-report: if a CoalMine component misbehaves, OFFER to file it at https://github.com/TheColliery/CoalMine/issues/new/choose with a user-reviewed summary — never auto-submit. For a hook fault, follow `references/problem-report.md` in any CoalMine skill.',
 ];
 
 // <coalmine-shared: node-config> — synced from hooks/_shared/node-config.js by build-plugin; edit the partial, not this block
@@ -188,44 +192,90 @@ function isContained(child, parent) {
 // them refused wherever it points, a target inside the project included; `root` itself is not walked, so a project opened through a linked
 // path still reads its own files; a `..` segment is refused outright, because the lexical walk cannot see which link it would climb out of.
 // (2) ENTRY PIN: the entry's realpath (`.native` on both sides) must stay inside its own folder's realpath, which refuses a FILE symlink that
-// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. Residual, named: the check and
-// the later open are two steps, so a link swapped in between is not caught here (the fd re-check below only re-checks kind and size).
-function folderChainIsPlain(p, root) {
-  if (p.split(/[\\/]/).includes('..')) return false;
+// leaves its folder. Node reports a Windows junction as a symbolic link, so one lstat test covers both kinds. The link is resolved ONCE (resolveInsideFolder),
+// and its identity is read from that resolved path (T-29nj-1), never from a second stat of the name. The open is then compared with that identity (dev and ino,
+// T-76). The limit, where it stops, is written at the open in readRepoBytesAndStat and readRepoFileBounded.
+// T-29qn-1 (29qn): the entry's own folder is pinned by the chain walk and the pin is compared again with the folder the realpath lands in. One swap of that
+// folder to a junction after the walk moves the realpath into the swapped target, so the compare refuses it before the identity is taken (resolveInsideFolder),
+// and a link entry is compared a second time after its identity is read (entryIdentity). The check and the open stay in these functions, one code path for both readers.
+function folderChainPin(p, root) {
+  if (p.split(/[\\/]/).includes('..')) return { ok: false, folder: null };
   const rel = path.relative(root, p);
-  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return false;
+  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return { ok: false, folder: null };
   let cur = root;
+  let folder = null; // the entry's own folder, the last one walked; null when the entry sits directly in `root`, which is not walked
   for (const part of rel.split(path.sep).slice(0, -1)) {
     cur = path.join(cur, part);
-    try { if (fs.lstatSync(cur).isSymbolicLink()) return false; } catch { return false; }
+    let st;
+    try { st = fs.lstatSync(cur, { bigint: true }); } catch { return { ok: false, folder: null }; }
+    if (st.isSymbolicLink()) return { ok: false, folder: null };
+    folder = { dev: st.dev, ino: st.ino };
   }
-  return true;
+  return { ok: true, folder };
 }
-function entryInsideItsFolder(p, root) {
-  if (path.relative(root, p) === '') return true; // the root itself is not walked
-  if (!folderChainIsPlain(p, root)) return false;
+// Is `dirPath` the folder the chain walk pinned? No pin (the root is not walked) and an ino of 0 on either side (a volume that reports none) skip the compare.
+function folderIs(dirPath, folder) {
+  if (folder === null) return true;
+  const st = fs.lstatSync(dirPath, { bigint: true });
+  if (!st.isDirectory()) return false;
+  if (folder.ino === 0n || st.ino === 0n) return true;
+  return st.dev === folder.dev && st.ino === folder.ino;
+}
+// The entry's realpath, with the folder it resolved into, or null. ONE realpath of the entry: the caller takes the entry's identity from the path returned here,
+// never from a second resolution of the name (T-29nj-1). The folder is compared after its realpath is taken and before the entry's own (T-29qn-1).
+function resolveInsideFolder(p, root) {
   try {
+    if (path.relative(root, p) === '') return { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    const chain = folderChainPin(p, root);
+    if (!chain.ok) return null;
     const realFolder = fs.realpathSync.native(path.dirname(p));
+    if (!folderIs(realFolder, chain.folder)) return null;
     const real = fs.realpathSync.native(p);
-    return real !== realFolder && isContained(real, realFolder);
-  } catch { return false; }
-}
-function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
-  try {
-    const lst = fs.lstatSync(p);
-    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
-    if (root != null && !entryInsideItsFolder(p, root)) return null;
-    const st = lst.isSymbolicLink() ? fs.statSync(p) : lst;
-    if (st.isFile()) return 'file';
-    if (st.isDirectory()) return 'dir';
-    return null;
+    return real !== realFolder && isContained(real, realFolder) ? { real, realFolder, folder: chain.folder } : null;
   } catch { return null; }
 }
+function identityOf(st) { // dev and ino as bigint, so a 64-bit file id is never rounded
+  return st.isFile() ? { kind: 'file', dev: st.dev, ino: st.ino } : { kind: 'dir', dev: st.dev, ino: st.ino };
+}
+// (T-76, 29nj) The entry's kind and identity. A plain entry: its one lstat. A link: the path resolveInsideFolder resolved (taken once), read by an lstat that must
+// say regular file or directory (a link there is refused). Never a second stat of the name, so a link retargeted after the realpath is not the file read.
+// T-29qn-1: a link's folder is compared again after that lstat, so a swap made between the resolution and the lstat is refused as well.
+function entryIdentity(p, root) {
+  try {
+    const lst = fs.lstatSync(p, { bigint: true });
+    if (!lst.isSymbolicLink() && !lst.isFile() && !lst.isDirectory()) return null;
+    if (!lst.isSymbolicLink()) {
+      if (root != null && resolveInsideFolder(p, root) === null) return null;
+      return identityOf(lst);
+    }
+    const resolved = root != null ? resolveInsideFolder(p, root) : { real: fs.realpathSync.native(p), realFolder: null, folder: null };
+    if (resolved === null) return null;
+    const rst = fs.lstatSync(resolved.real, { bigint: true });
+    if (!rst.isFile() && !rst.isDirectory()) return null;
+    if (resolved.realFolder !== null && !folderIs(resolved.realFolder, resolved.folder)) return null;
+    return identityOf(rst);
+  } catch { return null; }
+}
+function repoEntryKind(p, root) { // 'file' | 'dir' | null, decided WITHOUT opening p
+  const id = entryIdentity(p, root);
+  return id === null ? null : id.kind;
+}
+// The opened handle is the entry the check took (T-76). ino 0 on either side (a volume that reports none) skips the compare, as the name check did.
+function sameHandle(fst, id) {
+  if (fst.ino === 0n || id.ino === 0n) return true;
+  return fst.dev === id.dev && fst.ino === id.ino;
+}
 function readRepoFileBounded(file, root, maxBytes, prefixOnly) {
-  if (repoEntryKind(file, root) !== 'file') return null;
+  const id = entryIdentity(file, root);
+  if (id === null || id.kind !== 'file') return null;
   let fd;
   try {
+    // THE LIMIT (T-29nj-1; the reader's own statement). Closed: a file or link swapped or retargeted after its identity was taken is refused by the compare
+    // below. NOT closed: a timed multi-swap of a FOLDER in the chain, back and forth around the kind check and this open. Node has no handle-relative open (no
+    // *at() call), and /proc/self/fd exists on Linux only (measured in TheColliery/scratchpad/dispatch/29np-t82-answer.md). Also not closed: a swap of the
+    // resolved file's own name before its identity is read, which is the window a plain file has.
     fd = fs.openSync(file, REPO_READ_FLAGS);
+    if (!sameHandle(fs.fstatSync(fd, { bigint: true }), id)) return null; // T-76: the name changed between the check and the open; refused, never read
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return null;
     if (st.size > maxBytes && !prefixOnly) return null;
@@ -255,6 +305,52 @@ function readCfgFile(file, root) {
   return readCfgResult(file, root).cfg;
 }
 
+function stripJsonc(content, counter) {
+  const n = content.length;
+  let out = '';
+  let from = 0; // start of the text not yet copied to out
+  let i = 0;
+  let steps = 0;
+  while (i < n) {
+    steps++;
+    const c = content[i];
+    if (c === '"') {
+      // a string runs to its first unescaped quote, or to the end of the input; it is kept whole
+      i++;
+      while (i < n) {
+        steps++;
+        if (content[i] === '\\') i += 2;
+        else if (content[i++] === '"') break;
+      }
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '/') {
+      out += content.slice(from, i);
+      i += 2;
+      while (i < n) {
+        steps++;
+        const d = content[i];
+        if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') break;
+        i++;
+      }
+      from = i;
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '*') {
+      let j = i + 2;
+      while (j < n && !(content[j] === '*' && content[j + 1] === '/')) { steps++; j++; }
+      if (j >= n) break; // unclosed: the rest of the input is kept as it is
+      out += content.slice(from, i);
+      i = j + 2;
+      from = i;
+      continue;
+    }
+    i++;
+  }
+  out += content.slice(from);
+  if (counter) counter.steps += steps;
+  return out;
+}
 // UMB-174 (b) + R6 AMENDMENT 2: the same read, plus WHY a config that exists was not
 // used, so the conductor can say so on its one sanctioned SessionStart line instead of
 // staying silent. `reason` is one of the flock's four, or null:
@@ -275,7 +371,7 @@ function readCfgResult(file, root) {
   let parsed;
   try {
     const content = raw.replace(/^\uFEFF/, '');
-    const cleanJson = content.replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ''));
+    const cleanJson = stripJsonc(content);
     parsed = JSON.parse(cleanJson);
   } catch { return { cfg: null, reason: 'malformed JSON' }; }
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { cfg: parsed, reason: null };
@@ -349,10 +445,11 @@ function cfgOpenVerdict(file) {
 // hook (the conductor) and drives a real consent escalation (an 'auto' check
 // spends tokens + networks unsolicited) — an untrusted project config must not
 // be able to flip an explicit global 'off' up to 'auto'. Guarded below,
-// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` is the one
-// true exception: it is read by the AGENT from the raw file, never by any hook
-// via this merge, so a hook-side guard for IT would protect nothing — that half
-// of the old verdict stands.
+// mirroring CoalWash's mergeSafety (config-load.mjs). `autoFixMode` joined the
+// merge at 16f (CWK2-044 row 17): the AGENT still reads it itself, so the merge
+// clamps what the HOOKS compute and EMIT (autoFixLine, in the conductor and the stop hook) and the skill text
+// applies the same rule to the agent's own read -- a MITIGATION, never "closed"
+// (hooks-safety.md section 9, THE CEILING). A project value may only LOWER it.
 // TWO DEFECTS CLOSED (board #112, 2026-08-13 — audited CoalWash's current
 // `mergeSafety`/config-load.mjs and CoalBoard's current
 // hooks/coalboard-conductor.js SAFER_ENUM before writing this, per
@@ -447,6 +544,9 @@ const SAFER_ENUM = {
   // QUIETEN (`true`→`false`). No legacy alias: the key is new, it has never shipped under
   // another name.
   scanEverything: { order: [false, true], default: false },
+  // autoFixMode (16f, CWK2-044 row 17; the chief's ruling (a)): `safe` (auto-apply fixes) is the LOUDEST value, so index 0 is `off`. A project config may only move it toward
+  // safer, `safe` counts only from the user's own global config, and an absent global is the schema default `interactive` (not "anything goes"). No legacy alias.
+  autoFixMode: { order: ['off', 'interactive', 'safe'], default: 'interactive' },
 };
 // UNION-MERGE KEYS (hooks-safety.md section 9): a strArr key here is QUIETEN-only —
 // more entries can only REDUCE what a hook acts on, never escalate spend/consent — so
@@ -527,6 +627,23 @@ function loadCfg(base) {
         merged[key] = result;
         if (legacy) merged[legacy] = result; // mirror so an OR-shaped read site (enableConductor/conductor) can't be fooled by a stale legacy field
       }
+      // autoFixNote is derived below, never read from a config: a config that supplies one would otherwise reach autoFixLine() unchanged.
+      delete merged.autoFixNote;
+      // 16f row 17: what the merge decided for autoFixMode, for autoFixLine() in the conductor and the stop hook. Only when a config sets the key at all.
+      try {
+        const spec = SAFER_ENUM.autoFixMode;
+        const gRaw = globalCfg ? globalCfg.autoFixMode : undefined;
+        const pRaw = projectCfg ? projectCfg.autoFixMode : undefined;
+        if (gRaw !== undefined || pRaw !== undefined) {
+          const m = fold(merged.autoFixMode);
+          const mode = spec.order.includes(m) ? m : spec.default; // an unknown value (a junk GLOBAL, an absent one) reads as the schema default
+          const pValid = pRaw !== undefined && spec.order.includes(fold(pRaw));
+          const gValid = gRaw !== undefined && spec.order.includes(fold(gRaw));
+          const lowered = pValid && fold(pRaw) !== mode ? String(fold(pRaw)) : '';
+          const from = pValid && !lowered ? 'project' : gValid && fold(gRaw) === mode ? 'global' : 'default';
+          Object.defineProperty(merged, 'autoFixNote', { value: { mode, from, lowered, ignored: pRaw !== undefined && !pValid }, enumerable: false }); // not a config key: the conductor and the stop hook format it (autoFixLine)
+        }
+      } catch {}
       // Same effective-value resolution as SAFER_ENUM above (via either the
       // new or legacy key name), but the safer direction for an array is
       // UNION (dedup), not "pick one side" — either side may add.
@@ -560,6 +677,80 @@ function loadCfg(base) {
   return _cfg;
 }
 // </coalmine-shared: node-config>
+// <coalmine-shared: debug-hatch> — synced from hooks/_shared/debug-hatch.js by build-plugin; edit the partial, not this block
+// Debug hatch (CWK3-007 stage 1): an opt-in diagnostic record for a fail-silent hook. OFF unless COALMINE_DEBUG is set.
+// A hook that crashed, a hook whose guard refused and a hook that found nothing are otherwise indistinguishable from outside
+// (hooks-safety.md §4.1). This partial is copied into each hook by build-plugin (region 'debug-hatch'); it stays self-contained.
+// Writes go to one file and its one rotated copy under ~/.claude/coal/coalmine/, never stdout or stderr, and nothing it records can carry a payload value:
+// every field passes hatchClean, so a path, a newline or free text becomes the word 'redacted'.
+const HATCH_ON = !!process.env.COALMINE_DEBUG;
+const HATCH_MAX_BYTES = 256 * 1024;
+const HATCH_FILE = 'debug-hatch.jsonl';
+const HATCH_OLD = 'debug-hatch.1.jsonl';
+const HATCH_SAFE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const HATCH_OPEN_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
+  | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+function hatchDir() { return path.join(os.homedir(), '.claude', 'coal', 'coalmine'); }
+function hatchClean(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 'redacted';
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string' && HATCH_SAFE.test(v)) return v;
+  return 'redacted';
+}
+function hatch(ev, fields) {
+  if (!HATCH_ON) return;
+  try {
+    const rec = Object.assign({}, fields || {}, {
+      timestamp: new Date().toISOString(),
+      severity: ev === 'crash' ? 'ERROR' : 'INFO',
+      hook: path.basename(__filename, '.js'),
+      plat: process.platform,
+      node: process.version,
+      ev,
+    });
+    for (const k of Object.keys(rec)) rec[k] = hatchClean(rec[k]);
+    const line = JSON.stringify(rec) + '\n';
+    const dir = hatchDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const live = path.join(dir, HATCH_FILE);
+    let size = 0;
+    try {
+      const st = fs.lstatSync(live);
+      if (!st.isFile()) return;
+      size = st.size;
+    } catch (e) { if (!e || e.code !== 'ENOENT') return; }
+    // Rotate BEFORE the write that would cross the bound: the newest lines always survive, and the two files together stay under 2 x the bound.
+    if (size + Buffer.byteLength(line) > HATCH_MAX_BYTES) fs.renameSync(live, path.join(dir, HATCH_OLD));
+    let fd;
+    try {
+      fd = fs.openSync(live, HATCH_OPEN_FLAGS, 0o600);
+      if (!fs.fstatSync(fd).isFile()) return;
+      fs.writeSync(fd, line);
+    } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+    }
+  } catch { /* the hatch never throws: a diagnostic must not take the host down */ }
+}
+function hatchGuard(name) { hatch('guard', { guard: name }); return undefined; }
+function hatchCrash(e) {
+  if (!HATCH_ON) return;
+  try {
+    const base = path.basename(__filename);
+    const fields = { err: e && e.name, at: 'unknown' };
+    if (e && typeof e.code === 'string') fields.code = e.code;
+    // The first frame naming THIS hook: basename and line only, so no directory and no message text reach the record.
+    const stack = e && typeof e.stack === 'string' ? e.stack : '';
+    for (const ln of stack.split('\n')) {
+      if (!/^\s+at /.test(ln)) continue;
+      const i = ln.indexOf(base + ':');
+      if (i === -1) continue;
+      const m = /^(\d{1,7})/.exec(ln.slice(i + base.length + 1));
+      if (m) { fields.at = base + ':' + m[1]; break; }
+    }
+    hatch('crash', fields);
+  } catch { /* swallowed: see hatch() */ }
+}
+// </coalmine-shared: debug-hatch>
 
 // --- Self-update: persistent once-per-window throttle stamp -----------------
 // Mirrors rot-canary-stop's deterministic sweep gate (Phoenix #8: no randomness,
@@ -705,29 +896,55 @@ const MAX_STAMP_OPENERS = 200;
 const MAX_DOC_BYTES = 4 * 1024 * 1024;  // ~19x the largest doc (AGENTS.md grew ~70% in six weeks)
 const MAX_RULE_WALK_ENTRIES = 5000;
 const MAX_RULE_WALK_DEPTH = 16;
-function forEachRuleDoc(root, visit) { // visit(body) returns true to stop early
+// c37 item 3.4 (hook): the walk reads each REAL document once (a document that passed the containment check is keyed by its
+// realpath), stops silently at a cumulative byte budget, and runs once per process: both consumers share the one list of bodies.
+const MAX_RULE_WALK_BYTES = 8 * 1024 * 1024; // cumulative across one walk; about 37 of the largest governance document
+const ruleDocMemo = new Map(); // root -> bodies
+
+function readRuleDocs(root) {
+  const cached = ruleDocMemo.get(root);
+  if (cached) return cached;
+  const bodies = [];
+  const seen = new Set();
   let budget = MAX_RULE_WALK_ENTRIES;
+  let bytes = 0;
+  let stopped = false;
   const scan = (p) => {
+    if (repoEntryKind(p, root) !== 'file') return;
+    let real;
+    let size;
+    try { real = fs.realpathSync.native(p); size = fs.statSync(real).size; } catch { return; }
+    if (seen.has(real)) return;
+    seen.add(real);
+    if (bytes + size > MAX_RULE_WALK_BYTES) { stopped = true; return; } // over budget: stop the walk, silently
     const body = readRepoFileBounded(p, root, MAX_DOC_BYTES);
-    return body !== null && visit(body) === true;
+    if (body === null) return;
+    bytes += size;
+    bodies.push(body);
   };
   const walk = (dir, depth) => {
-    if (depth > MAX_RULE_WALK_DEPTH) return false;
+    if (depth > MAX_RULE_WALK_DEPTH) return;
     let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (--budget < 0) return true; // budget spent -- stop the whole walk
+      if (stopped || --budget < 0) { stopped = true; return; }
       const p = path.join(dir, e.name);
-      if (e.isDirectory()) { if (walk(p, depth + 1)) return true; }
-      else if (e.name.endsWith('.md') && scan(p)) return true;
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (e.name.endsWith('.md')) scan(p);
     }
-    return false;
   };
   for (const r of ruleRoots(root)) {
     const kind = repoEntryKind(r, root);
-    if (kind === 'dir' && walk(r, 0)) return;
-    if (kind === 'file' && scan(r)) return; // AGENTS.md (a file, not a dir)
+    if (kind === 'dir') walk(r, 0);
+    else if (kind === 'file') scan(r); // AGENTS.md (a file, not a dir)
+    if (stopped) break;
   }
+  ruleDocMemo.set(root, bodies);
+  return bodies;
+}
+
+function forEachRuleDoc(root, visit) { // visit(body) returns true to stop early
+  for (const body of readRuleDocs(root)) if (visit(body) === true) return;
 }
 
 function countPastDueStamps(root, today, cfg) {
@@ -795,11 +1012,24 @@ function hasVerifiedStamp(root) {
 // platforms) — else a verified-stamp repo can still draw a redundant onboarding offer because
 // the check looked in the wrong directory. Self-contained fail-safe (never throws, defaults to
 // NOT suppressing on any internal error, same as the pre-carve default).
+// 16f row 17 (CWK2-044): the one line a hook EMITS so the agent reads the effective autoFixMode instead of merging it itself (hooks-safety.md section 9: where the hook already
+// computes the clamped value, emit it). Empty unless a config sets the key. It lives here and in the stop hook, not in the shared region, because the touch hook never reads it.
+function autoFixLine(cfg) {
+  const a = cfg && cfg.autoFixNote;
+  if (!a) return '';
+  const why = a.lowered ? `a project "${a.lowered}" is lowered to "${a.mode}"; "safe" counts only from the global config`
+    : a.ignored ? 'an unusable project value is ignored; "safe" counts only from the global config'
+    : a.from === 'project' ? 'from the project config; "safe" counts only from the global config'
+    : a.from === 'global' ? 'from the global config' : 'the factory default';
+  return `[CoalMine] autoFixMode in effect: ${a.mode} (${why})`;
+}
+
 function buildLines(cfg, base) {
   let skipOnboarding = false;
   try { skipOnboarding = !!(cfg && cfg.skipOnboarding === true) || hasVerifiedStamp(findGitRoot(base)); } catch {}
   let notes = [];
   try { notes = configPathNotes(findGitRoot(base)); } catch {}
+  try { const af = autoFixLine(cfg); if (af) notes.push('- ' + af); } catch {}
   return skipOnboarding ? [...CONDUCTOR_HEAD, ...notes, ...CONDUCTOR_TAIL] : [...CONDUCTOR_HEAD, ONBOARDING, ...notes, ...CONDUCTOR_TAIL];
 }
 
@@ -917,13 +1147,13 @@ function payloadBase(mode, input) {
 }
 
 function agMain(cfg, updateMode, input) {
-  if (!input || typeof input !== 'object') return; // no payload → no session key → skip silently (Phoenix #12)
+  if (!input || typeof input !== 'object') return hatchGuard('no-payload'); // no payload → no session key → skip silently (Phoenix #12)
   // conversationId = the CURRENT AG spec's documented session field (re-derived
   // 2026-07-23); the rest stay defensive legacy fallbacks (transcriptPath is
   // also documented + per-conversation).
   const key = [input.conversationId, input.session_id, input.sessionId, input.transcript_path, input.transcriptPath]
     .find((v) => typeof v === 'string' && v);
-  if (!key) return; // un-keyable session: an injection would repeat per model call — skip (fail-closed on spend)
+  if (!key) return hatchGuard('unkeyable-session'); // un-keyable session: an injection would repeat per model call — skip (fail-closed on spend)
   // Atomic once-per-session latch (CodeQL js/insecure-temporary-file +
   // js/file-system-race — one-flock fix with CoalHearth/CoalFace). The marker
   // lives in a private per-tool subdir (mode 0o700 — closes the shared-/tmp
@@ -949,18 +1179,24 @@ function agMain(cfg, updateMode, input) {
   const marker = path.join(markerDir, `ag-conductor-${djb2(key)}.marker`);
   try {
     fs.mkdirSync(markerDir, { recursive: true, mode: 0o700 });
-    if (fs.lstatSync(markerDir).isSymbolicLink()) return; // dir-symlink residual -> fail-closed (see above)
+    const dirSt = fs.lstatSync(markerDir);
+    if (dirSt.isSymbolicLink()) return hatchGuard('marker-dir-symlink'); // dir-symlink residual -> fail-closed (see above)
+    // The folder may already exist, and then mkdir's mode did nothing. So the owner and mode are checked the way the
+    // Stop hook's ensureMarkerDir checks them (hooks/_shared/markers.js), so both hooks agree on one folder. On a platform
+    // without POSIX uids the check does not apply, as there.
+    if (!dirSt.isDirectory()) return hatchGuard('marker-dir-unsafe');
+    if (typeof process.getuid === 'function') {
+      if (dirSt.uid !== process.getuid() || (dirSt.mode & 0o022) !== 0) return hatchGuard('marker-dir-unsafe');
+    }
     // `mode: 0o600` — same class as the sweep stamp in rot-canary-stop.js (CodeQL
     // js/insecure-temporary-file #66/#67's rule: a temp-dir write with no `mode` is the
-    // sink; the flag is not read). Real work, not appeasement: mkdir's `mode` above is a
-    // no-op when the dir already exists, so a pre-created world-writable `<tmp>/coalmine`
-    // leaves this file's own mode as the only per-user scoping on a shared /tmp.
+    // sink; the flag is not read). It is defence in depth now: the folder check above refuses a folder
+    // another user made or one open to group or other writes, so this file's mode no longer has to scope it.
     //
     // ── WHAT THAT RESIDUAL ACTUALLY BUYS AN ATTACKER (CWK-044) ─────────────────────────
     // Stated HERE rather than cross-referenced, so a reader who finds the residual named
-    // finds its bounds without leaving the file. PRECONDITION: another local user creates
-    // <tmp>/coalmine before we do — unreachable on Windows (%TEMP% is per-user) and on a
-    // single-user box; live only on a shared Unix host.
+    // finds its bounds without leaving the file. PRECONDITION (CLOSED for the folder by the check above, since 3.26.1):
+    // another local user creates <tmp>/coalmine before we do. What remains of it is named in (b) and (c) below.
     //
     // (a) BOUNDED WORST CASE — DENIAL and METADATA only.
     //     Denial: this session's nudge is skipped, see (b). Cost is one missed ADVISORY
@@ -1005,7 +1241,7 @@ function agMain(cfg, updateMode, input) {
     //     measurement of ours — it needs a second account this box does not have.
     // ───────────────────────────────────────────────────────────────────────────────────
     fs.writeFileSync(marker, '', { flag: 'wx', mode: 0o600 });
-  } catch { return; } // EEXIST (already ran) OR any write failure -> fail-closed, no emit
+  } catch { return hatchGuard('marker-write-failed'); } // EEXIST (already ran) OR any write failure -> fail-closed, no emit
   // Resolved ONCE, shared by the onboarding check (buildLines) and KIND 2 below — the payload
   // names the workspace (the hook process's own cwd is the hooks.json dir on AG, not the
   // workspace): `workspacePaths[0]` = the current spec's field (re-derived 2026-07-23),
@@ -1057,6 +1293,7 @@ function geminiMain(cfg, updateMode, input) {
 }
 
 function main() {
+  hatch('start', { argv: process.argv[2] ? 'adapter' : 'plain' });
   let updateMode = 'ask';
   let updateCheckDays = 14;
   let cfg = null;
@@ -1068,9 +1305,9 @@ function main() {
   const payload = adapter ? readPayload() : null;
   try {
     cfg = loadCfg(adapter ? payloadBase(mode, payload) : undefined);
-    if (cfg && (cfg.enableConductor === false || cfg.conductor === false)) return; // legacy key honored
+    if (cfg && (cfg.enableConductor === false || cfg.conductor === false)) return hatchGuard('conductor-off'); // legacy key honored
     const disabled = cfg && (cfg.disabledCanaries !== undefined ? cfg.disabledCanaries : cfg.disable); // legacy key honored
-    if (Array.isArray(disabled) && (disabled.includes('conductor') || disabled.includes('all'))) return;
+    if (Array.isArray(disabled) && (disabled.includes('conductor') || disabled.includes('all'))) return hatchGuard('conductor-disabled');
     if (cfg && typeof cfg.updateMode === 'string') {
       const v = cfg.updateMode.toLowerCase();
       if (v === 'ask' || v === 'auto' || v === 'remind' || v === 'off') updateMode = v;
@@ -1082,7 +1319,7 @@ function main() {
 
   // Gemini mode (argv === 'SessionStart', see the Gemini adapter above) —
   // checked FIRST, before the generic-truthy AG branch below.
-  if (process.argv[2] === 'SessionStart') { geminiMain(cfg, updateMode, payload); return; }
+  if (process.argv[2] === 'SessionStart') { hatch('adapter', { name: 'gemini' }); geminiMain(cfg, updateMode, payload); return; }
 
   // File-copy mode (argv === 'FileCopy' — the platform-configs for Copilot CLI /
   // Kiro / Augment / Devin CLI / Junie): platforms whose hook OUTPUT contract is
@@ -1102,7 +1339,7 @@ function main() {
   // AG mode: any OTHER truthy argv → the Antigravity adapter (once-per-session
   // marker guard + injectSteps emit). The config gates above already ran.
   // Never 'SessionStart' or 'FileCopy' — those argv values are claimed above.
-  if (process.argv[2] && !fileCopy) { agMain(cfg, updateMode, payload); return; }
+  if (process.argv[2] && !fileCopy) { hatch('adapter', { name: 'ag' }); agMain(cfg, updateMode, payload); return; }
 
   // CC / file-copy path: process.cwd() IS the workspace here (unlike AG/Gemini, whose hook
   // process may start elsewhere) — the onboarding check reads it directly, same cwd source
@@ -1133,7 +1370,8 @@ function main() {
     } catch {}
   }
 
+  hatch('done', { lines: lines.length });
   process.stdout.write(lines.join('\n'));
 }
 
-try { main(); } catch {}
+try { main(); } catch (e) { hatchCrash(e); }

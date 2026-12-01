@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// ponytail: 1027 lines on purpose -- one entry: main() and its helpers share module-level state (the repo paths, PLATFORM_CONFIGS, the hook markers), so a split would pass that state through every helper as parameters
 // CoalMine installer — copy ALL skills/<name>/ into a target agent's skills dir.
 // Performs build-time injection of shared sections from skills/_shared/.
 // Generates platform-specific auto-trigger config files (idempotent append).
@@ -15,23 +16,30 @@
 //   node scripts/install.mjs <PATH>        → <PATH>/                  (any dir)
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { loadShared as loadSharedFrom, listSkills, installSkillDir, sweepInstallLeftovers } from './lib/render.mjs';
+import { loadShared as loadSharedFrom, listSkills, installSkillDir, sweepInstallLeftovers, expectedSkillFiles } from './lib/render.mjs';
+import { loadInstallRecord, saveInstallRecord, folderHashes, sameHashes } from './lib/install-record.mjs';
 import { TARGETS, detectPresentAgents } from './lib/targets.mjs';
 import { gitEnv } from './lib/git-env.mjs';
 import { MANIFEST_NAME, hashInstalledTree } from './lib/manifest.mjs';
 import { projectConfigCandidates, ownDirDefault, isGlobalCfgFile } from './lib/config-paths.mjs';
-import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, repoEntryKind, readRepoFileBounded, readRepoBytesBounded, checkRepoDirTarget, checkRepoWriteTarget, writeRepoFile } from './lib/repo-fs.mjs';
+import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, MAX_DOC_BYTES, repoEntryKind, readRepoFileBounded, readRepoBytesBounded, checkRepoDirTarget, checkRepoWriteTarget, writeRepoFile } from './lib/repo-fs.mjs';
+import { seedOf } from './lib/seed-identity.mjs';
+import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
+import { trackedStatus } from './lib/tracked-status.mjs';
 
 // CWK-137 -- every path below cwd is REPO-DERIVED, i.e. untrusted: a cloned repository can
 // plant `.github/copilot-instructions.md -> ~/.bashrc`, a junction on `.agents`, or a FIFO
 // at `.git`. Reads go through readRepoFileBounded, writes through writeRepoFile, and a
 // refusal is LOUD (a message naming the path and what to do, and exitCode 1) -- never a
 // silent skip, never a write through the link.
-const refuseMsg = (what, why) => `  [refused] ${what}: ${why} -- CoalMine will not write through a link or outside this project. Replace it with a regular file inside the project (or remove it) and re-run.`;
+// A refused FOLDER (a link, junction or file on the chain) already carries its own instruction (FOLDER_FIX); a refused FILE gets the file instruction (17a INSPECT LOW-1).
+// A read-only FILE carries its own instruction (READONLY_FIX, T-29mk-D2): it gets no link advice either.
+const refuseMsg = (what, why) => (why.includes(FOLDER_FIX) || why.includes(READONLY_FIX)) ? `  [refused] ${what}: ${why}.` : `  [refused] ${what}: ${why} -- CoalMine will not write through a link or outside this project. Replace it with a regular file inside the project (or remove it) and re-run.`;
 function lexists(p) {
   try { fs.lstatSync(p); return true; } catch { return false; }
 }
@@ -149,6 +157,11 @@ function resolveGitDir(repoDir) {
   return null;
 }
 
+// r30a A1: a git child is bounded in code. A killed or timed-out git (signal set, or a spawn error other than a missing binary) never answered.
+const GIT_TIMEOUT_MS = 30000;
+function gitDidNotAnswer(r) { return Boolean(r.signal || (r.error && r.error.code !== 'ENOENT')); }
+function gitCause(r) { return r.signal ? `killed by ${r.signal}` : (r.error && r.error.code) || 'no answer'; }
+
 // Where git will ACTUALLY look for hooks. `core.hooksPath` (husky v9+, lefthook,
 // the pre-commit framework, our own .githooks/) moves that directory, and writing
 // to <gitDir>/hooks anyway installs an inert gate under a success message.
@@ -156,23 +169,23 @@ function resolveGitDir(repoDir) {
 // hooks from (githooks(5)) and the one where we just found `.git`.
 // No git binary / not set / any failure → the historical <gitDir>/hooks.
 function resolveHooksDir(repoDir, gitDir) {
-  try {
-    // R13 / CWK-158 item 4 (B-u2-5a): read it as a PATH (`--type=path`), the way git itself does, so a
-    // leading `~` or `~user` expands. The untyped read returned the literal `~/hooks`, which
-    // path.resolve then joined under the project (<project>/~/hooks) while git ran $HOME/hooks.
-    const r = spawnSync('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8' }); // R14-N1: the user's git config selection
-    const configured = r.status === 0 && r.stdout ? r.stdout.trim() : '';
-    if (configured) return path.resolve(repoDir, configured);
-    if (r.status !== 0 && r.status !== 1) {
-      // A git too old for --type (or any other failure of the typed read): ask the untyped way, and
-      // refuse to guess at a value git would expand -- a "~" left unexpanded is exactly the bug.
-      const u = spawnSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8' });
-      const raw = u.status === 0 && u.stdout ? u.stdout.trim() : '';
-      if (raw && !raw.startsWith('~')) return path.resolve(repoDir, raw);
-      if (raw) throw new Error('core.hooksPath starts with "~" and this git cannot expand it');
-    }
-  } catch (e) {
-    if (/cannot expand it/.test(e.message)) throw e; // surfaces as the caller's "failed to install git hooks" warning
+  // R13 / CWK-158 item 4 (B-u2-5a): read it as a PATH (`--type=path`), the way git itself does, so a
+  // leading `~` or `~user` expands. The untyped read returned the literal `~/hooks`, which
+  // path.resolve then joined under the project (<project>/~/hooks) while git ran $HOME/hooks.
+  // r30a A1: a git that was KILLED (a deadline, a signal) did not answer. It THROWS, so the caller's warning runs. It never falls
+  // through to <gitDir>/hooks, which would install an inert gate where core.hooksPath is set.
+  const r = spawnSync('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8', timeout: GIT_TIMEOUT_MS }); // R14-N1: the user's git config selection
+  if (gitDidNotAnswer(r)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(r)}), so no git hook was touched`);
+  const configured = r.status === 0 && r.stdout ? r.stdout.trim() : '';
+  if (configured) return path.resolve(repoDir, configured);
+  if (r.status !== 0 && r.status !== 1) {
+    // A git too old for --type (or any other failure of the typed read): ask the untyped way, and
+    // refuse to guess at a value git would expand -- a "~" left unexpanded is exactly the bug.
+    const u = spawnSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repoDir, env: gitEnv(path.dirname(repoDir), { keepUserConfig: true }), encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
+    if (gitDidNotAnswer(u)) throw new Error(`git did not answer when asked for core.hooksPath (${gitCause(u)}), so no git hook was touched`);
+    const raw = u.status === 0 && u.stdout ? u.stdout.trim() : '';
+    if (raw && !raw.startsWith('~')) return path.resolve(repoDir, raw);
+    if (raw) throw new Error('core.hooksPath starts with "~" and this git cannot expand it');
   }
   return path.join(gitDir, 'hooks');
 }
@@ -194,32 +207,7 @@ function isOwnHook(content) {
   return content.split('\n', 5).some((line) => OWN_HOOK_RE.test(line));
 }
 
-// CWK-096 -- tracked-ness is asked of git, never inferred from a path. `resolveHooksDir`
-// honours `core.hooksPath`, which can point INSIDE the worktree (this repo's own
-// `.githooks/`) -- a Coal* uninstall must never delete a file the repo's own maintainer
-// versions. `git ls-files --error-unmatch` is the oracle: exit 0 = tracked, exit 1 =
-// genuinely untracked, ANYTHING ELSE means the question could not be answered -- and
-// "could not tell" is not "it is untracked" (the same `isDir` tri-state lesson from
-// d65ae5c, applied here to a delete instead of a carve-out). `hookPath` is absolute;
-// `git ls-files` resolves it against `repoDir` fine.
-//
-// LOW-1 (r33 INSPECT) -- "no git binary" is NOT a reachable producer of the `unknown`
-// verdict this function returns, despite what an earlier version of this comment (and
-// the refusal message, and the CHANGELOG) claimed: with no git binary, `resolveHooksDir`
-// never learns a configured `core.hooksPath` and always falls back to `<gitDir>/hooks`,
-// which is outside the worktree by construction and never reaches this function at all
-// (see `insideWorktree` at the call site below) -- measured directly, including against
-// a `.git` FILE pointing a gitdir INSIDE the worktree with no git binary present. The
-// one REACHABLE producer of `unknown` is a git process that started (so `r.error` is
-// unset and a `configured` path DID put us inside the worktree) but was killed or
-// otherwise failed mid-run, returning neither 0 nor 1.
-function trackedStatus(hookPath, repoDir) {
-  const r = spawnSync('git', ['ls-files', '--error-unmatch', hookPath], { cwd: repoDir, env: gitEnv(path.dirname(repoDir)), encoding: 'utf8' });
-  if (r.error) return 'unknown';
-  if (r.status === 0) return 'tracked';
-  if (r.status === 1) return 'untracked';
-  return 'unknown';
-}
+// Tracked-ness is asked of git, never inferred from a path (CWK-096): `trackedStatus` in lib/tracked-status.mjs, shared with configure.mjs.
 
 // Lexical containment for a SCOPE decision (never a security boundary -- node/runtime.md
 // section 4's realpath rule binds an ownership/allowlist check, not this): is `childPath`
@@ -232,18 +220,40 @@ function isUnderDir(childPath, parentPath) {
 // The hook CoalMine installs into a user's repo (R13 / CWK-158 item 2). It runs the hook it replaced
 // (kept beside it as <hook>.pre-coalmine, exit status and stdin/args passed through) and nothing
 // else, so installing CoalMine never turns a user's gate off and never runs code from the project.
-function genericHook(name) {
+// 29q (a): the backup runs only when it is the file this install recorded (its git blob id, embedded as `want`). A backup a repo or a
+// later edit put there is refused loudly, never run and never activated. `backupHash` is '' when no backup of ours exists.
+function genericHook(name, backupHash = '') {
   return [
     '#!/bin/sh',
     `# CoalMine ${name} hook`,
     '# Generated by CoalMine',
-    '# Runs the hook this one replaced (kept beside it as <hook>.pre-coalmine), if any, and nothing else.',
+    '# Runs the hook this one replaced (kept beside it as <hook>.pre-coalmine) when CoalMine recorded that backup, and nothing else.',
     "# CoalMine's own repo gate belongs to CoalMine's repo and is never copied into yours.",
     'prev="$0.pre-coalmine"',
-    'if [ -x "$prev" ]; then exec "$prev" "$@"; fi',
+    `want='${backupHash}'`,
+    'if [ -e "$prev" ] || [ -L "$prev" ]; then',
+    '  if [ -n "$want" ] && [ -f "$prev" ] && [ ! -L "$prev" ] && [ -x "$prev" ] && [ "$(git hash-object --no-filters -- "$prev" 2>/dev/null)" = "$want" ]; then exec "$prev" "$@"; fi',
+    `  echo "CoalMine ${name}: $prev is not the backup CoalMine recorded, so it is not run. Review it and restore it by hand." >&2`,
+    '  exit 1',
+    'fi',
     'exit 0',
     '',
   ].join('\n');
+}
+
+// The git blob id of a text: the value the wrapper's `git hash-object` gives for the same bytes (29q (a)). null when git cannot answer.
+function gitBlobHash(text) {
+  const r = spawnSync('git', ['hash-object', '--stdin'], { input: text, encoding: 'utf8', env: gitEnv(process.cwd()), timeout: GIT_TIMEOUT_MS });
+  if (r.error || r.status !== 0) return null;
+  const h = String(r.stdout).trim();
+  return /^[0-9a-f]{40,64}$/.test(h) ? h : null;
+}
+
+// The backup id an installed CoalMine wrapper recorded, or '' (no backup of ours).
+// 29am (T-29al-5): null when the wrapper has no want= line (an old wrapper, which may adopt a backup beside it); '' when it recorded no backup.
+function parseBackupHash(content) {
+  const m = /^want='([0-9a-f]*)'$/m.exec(content);
+  return m ? m[1] : null;
 }
 
 // Tracked-ness of a hook file, asked of git only where git can answer: a hooks dir INSIDE the
@@ -289,13 +299,9 @@ function installGitHooks() {
     // .githooks/{pre-commit,pre-push} verbatim, which runs the project's own scripts/verify.mjs and
     // scripts/test.mjs -- a no-op in most projects and a surprise blocker in the one that has them --
     // and the user's own hook was renamed aside and never run again.
-    const hooks = {
-      'pre-commit': genericHook('pre-commit'),
-      'pre-push': genericHook('pre-push'),
-    };
-
-    for (const [hookName, hookContent] of Object.entries(hooks)) {
+    for (const hookName of ['pre-commit', 'pre-push']) {
       const hookPath = path.join(hooksDir, hookName);
+      let backupHash = ''; // the blob id of the backup this install made or recorded; '' = no backup of ours (29q (a))
       // Back up a pre-existing hook that isn't ours instead of clobbering it. If the
       // backup slot is already taken, REFUSE rather than destroy the only copy —
       // the same rule as the foreign-skill-dir guard.
@@ -312,17 +318,18 @@ function installGitHooks() {
         if (hookWhy) { console.warn(refuseMsg(`git hook ${hookName}`, hookWhy)); process.exitCode = 1; continue; }
         const current = lexists(hookPath) ? readRepoFileBounded(hookPath, hooksRoot, MAX_DOC_BYTES) : '';
         if (current === null) throw new Error(`${hookPath} is unreadable or larger than ${MAX_DOC_BYTES} bytes`);
-        if (lexists(hookPath) && !isOwnHook(current)) {
-          // R13 / CWK-158 item 2: a hook the repo TRACKS (core.hooksPath at a versioned directory) is
-          // the maintainer's file, not ours to move aside: rewriting it would leave a modified tracked
-          // file that, once committed, replaces the team's hook with a stub. Same refusal as uninstall
-          // (CWK-096); "could not tell" is not "untracked".
+        // R13 / CWK-158 item 2: a hook the repo TRACKS (core.hooksPath at a versioned directory) is the maintainer's file, not ours to
+        // rewrite: that would leave a modified tracked file that, once committed, replaces the team's hook with a stub. Same refusal as
+        // uninstall (CWK-096); "could not tell" is not "untracked". 29am (T-29al-8): this covers a hook that carries our own header too.
+        if (lexists(hookPath)) {
           const tracked = hookTrackedStatus(hookPath, hooksDir, gitDir);
           if (tracked !== 'untracked') {
             console.warn(`  [refused] ${hookName}: ${tracked === 'tracked' ? 'core.hooksPath points at a versioned directory and this hook is tracked' : 'its tracked-ness could not be confirmed'} -- CoalMine does not rewrite a file it cannot confirm is untracked. Add CoalMine to that hook yourself, or point core.hooksPath at an untracked directory.`);
             process.exitCode = 1;
             continue;
           }
+        }
+        if (lexists(hookPath) && !isOwnHook(current)) {
           const backup = hookPath + '.pre-coalmine';
           // lexists, not existsSync: a DANGLING link in the backup slot reads as absent to
           // existsSync and a copy would then write through it.
@@ -332,8 +339,29 @@ function installGitHooks() {
             continue;
           }
           writeRepoFile(backup, current, hooksRoot);
-          try { fs.chmodSync(backup, fs.lstatSync(hookPath).mode & 0o777); } catch {}
+          try { fs.chmodSync(backup, fs.lstatSync(hookPath).mode & 0o777); }
+          catch (e) { console.warn(`  [warn] could not keep the mode of the backup ${backup}: ${e.message}`); process.exitCode = 1; }
+          backupHash = gitBlobHash(current);
+          if (!backupHash) throw new Error(`could not record the hash of the backup at ${backup}, so the backup would not be trusted`);
           console.log(`  backed up existing ${hookName} → ${backup}`);
+        } else if (lexists(hookPath)) {
+          backupHash = parseBackupHash(current); // our own wrapper: it recorded the backup it was made with
+          const legacyBackup = hookPath + '.pre-coalmine';
+          // 29q c36 item 1: an OLD CoalMine wrapper (no want= line) beside a backup. That backup was made by an earlier CoalMine
+          // install, so it is adopted and its blob id recorded; a backup beside any other active hook is never adopted.
+          if (backupHash === null && isOwnHook(current) && lexists(legacyBackup)) {
+            const legacyBytes = readRepoBytesBounded(legacyBackup, hooksRoot, MAX_DOC_BYTES);
+            if (legacyBytes === null) throw new Error(`${legacyBackup} is unreadable or larger than ${MAX_DOC_BYTES} bytes`);
+            backupHash = gitBlobHash(legacyBytes);
+            if (!backupHash) throw new Error(`could not record the hash of ${legacyBackup}, so the backup would not be trusted`);
+            console.log(`  adopted ${legacyBackup}`);
+          }
+          if (backupHash === null) backupHash = ''; // no want= line and nothing adopted: no backup of ours
+        }
+        const backupPath = hookPath + '.pre-coalmine';
+        if (!backupHash && lexists(backupPath)) {
+          console.warn(`  [kept] ${hookName}: ${backupPath} is not a backup this install recorded, so it is left in place and will not run. Review it, then restore it by hand if you want it run.`);
+          process.exitCode = 1;
         }
       } catch (err) {
         console.warn(`  [warn] refused to overwrite ${hookName}: could not verify or back it up (${err.message})`);
@@ -341,10 +369,13 @@ function installGitHooks() {
         backupFailed = true;
       }
       if (backupFailed) continue;
-      writeRepoFile(hookPath, hookContent, hooksRoot);
+      // r30a c158: the one caller that takes the in-place fallback. A running .githooks/pre-commit refuses a rename over itself on Windows; the measured
+      // re-install from inside that hook needs this route. Every other writeRepoFile caller takes the default (a refused rename is a named failure).
+      writeRepoFile(hookPath, genericHook(hookName, backupHash), hooksRoot, { inPlaceFallback: true });
       // mode option only applies on file creation — set it explicitly so an
       // overwritten hook is executable on Unix too.
-      try { fs.chmodSync(hookPath, 0o755); } catch {}
+      try { fs.chmodSync(hookPath, 0o755); }
+      catch (e) { console.warn(`  [warn] could not make the git hook ${hookName} executable: ${e.message}`); process.exitCode = 1; }
       console.log(`  installed git hook: ${hookName} → ${hookPath}`);
     }
   } catch (e) {
@@ -376,7 +407,9 @@ function uninstallGitHooks() {
       // A backup written before the ownership check was fixed can itself be an OLD
       // CoalMine hook filed as foreign — restoring it hands the user back an
       // obsolete CoalMine gate as if it were theirs. Discard, never restore.
-      const backupBody = readHook(backupPath);
+      // 29kk: the backup's bytes and identity are seeded here and re-checked before it is restored over the wrapper (T-29jw-5).
+      const backupSeed = seedOf(backupPath, hooksRoot, MAX_DOC_BYTES);
+      const backupBody = backupSeed === null ? null : backupSeed.bytes.toString('utf8');
       if (backupBody !== null && isOwnHook(backupBody)) {
         fs.unlinkSync(backupPath);
         console.log(`  discarded stale CoalMine backup: ${hookName}.pre-coalmine`);
@@ -398,10 +431,37 @@ function uninstallGitHooks() {
         // follows a link at either end. An unreadable/linked backup is left in place.
         const why = backupBody === null ? `${backupPath} is not a readable regular file inside the hooks dir` : checkRepoWriteTarget(hookPath, hooksRoot);
         if (why) { console.warn(refuseMsg(`git hook ${hookName}`, why)); process.exitCode = 1; continue; }
-        const mode = fs.lstatSync(backupPath).mode & 0o777;
-        writeRepoFile(hookPath, backupBody, hooksRoot);
-        try { fs.chmodSync(hookPath, mode); } catch {}
-        fs.unlinkSync(backupPath);
+        // 29q (a): restore only the backup the installed wrapper recorded (its blob id). A backup that does not match stays where it is.
+        const recorded = parseBackupHash(readHook(hookPath) ?? '');
+        if (!recorded || gitBlobHash(backupBody) !== recorded) {
+          console.warn(`  [kept] ${hookName}: ${backupPath} is not the backup CoalMine recorded, so it is not restored. Review it, then restore it by hand if you want it.`);
+          process.exitCode = 1;
+          continue;
+        }
+        // BB-533 (T-29jw-5, T-29lk-1, T-29mc-2): the backup is the user's and moves over the wrapper by ONE rename (mode kept, nothing copied or
+        // unlinked), then the moved file is read back against the bytes read at the seed. The rename replaces CoalMine's wrapper, which the recorded
+        // blob check above judged ours (a limit: a wrapper edited since install is replaced too).
+        const restore = moveAndCompare({ src: backupPath, dest: hookPath, root: hooksRoot, maxBytes: MAX_DOC_BYTES, snapshot: backupSeed.bytes });
+        if (restore.refused) {
+          console.warn(refuseMsg(`git hook ${hookName}`, restore.refused));
+          process.exitCode = 1;
+          continue;
+        }
+        if (!restore.moved) {
+          console.warn(`  [kept] ${hookName}: the backup could not be moved over the hook (${restore.code}); ${sourceNote(restore.srcState, backupPath)}, and CoalMine's hook stays in place.`);
+          process.exitCode = 1;
+          continue;
+        }
+        if (restore.same === null) {
+          console.warn(`  ${hookName}: the restored hook at ${hookPath} could not be read back to check it against ${backupPath}. Check ${hookPath}.`);
+          process.exitCode = 1;
+          continue;
+        }
+        if (restore.same === false) {
+          console.warn(`  ${hookName}: ${backupPath} changed while it was restored over ${hookPath}, so the two differ. Check ${hookPath}: it holds the backup as it was when the restore ran.`);
+          process.exitCode = 1;
+          continue;
+        }
         console.log(`  restored backed-up git hook: ${hookName}`);
       } else if ((() => { const b = readHook(hookPath); return b !== null && isOwnHook(b); })()) {
         // CWK-096 -- a Coal* uninstall NEVER destroys a tracked file. `resolveHooksDir`
@@ -446,6 +506,7 @@ function uninstallGitHooks() {
     }
   } catch (e) {
     console.warn(`  [warn] failed to uninstall git hooks: ${e.message}`);
+    process.exitCode = 1; // CWK-142 round 2: a failed uninstall is not a success (the warning stays)
   }
 }
 
@@ -463,7 +524,9 @@ function uninstallConfig(arg) {
     if (!lexists(destFile)) return;
     const root = process.cwd();
     const why = checkRepoWriteTarget(destFile, root);
-    let content = why ? null : readRepoFileBounded(destFile, root, MAX_DOC_BYTES);
+    // The trigger config is the user's file too: its raw bytes are read once here, and the move-aside below compares against them.
+    const contentSeed = why ? null : seedOf(destFile, root, MAX_DOC_BYTES);
+    let content = contentSeed === null ? null : contentSeed.bytes.toString('utf8');
     if (content === null) {
       console.warn(refuseMsg(path.relative(root, destFile), why || `unreadable or larger than ${MAX_DOC_BYTES} bytes`));
       process.exitCode = 1;
@@ -481,52 +544,181 @@ function uninstallConfig(arg) {
       const after = content.slice(ei + end.length);
       content = (before.trimEnd() + '\n\n' + after.trimStart()).trim();
 
-      if (!content) {
-        fs.unlinkSync(destFile);
-        console.log(`  removed empty trigger config: ${path.relative(process.cwd(), destFile)}`);
-      } else {
-        writeRepoFile(destFile, content + '\n', root);
-        console.log(`  removed trigger config block from ${path.relative(process.cwd(), destFile)}`);
+      // BB-533 (T-29jw-7, T-29lk-1): the user's file moves aside to <file>.bak by ONE rename, is read back against the bytes read at the seed, and
+      // only then is the file rewritten from those bytes (never from the moved file). Nothing is unlinked, and an empty result writes nothing.
+      const rel = path.relative(root, destFile);
+      const bak = destFile + '.bak';
+      const tracked = trackedStatus(destFile, root); // asked before the move
+      const moved = moveAndCompare({ src: destFile, dest: bak, root, maxBytes: MAX_DOC_BYTES, snapshot: contentSeed.bytes });
+      if (moved.refused) {
+        console.warn(refuseMsg(rel, moved.refused));
+        process.exitCode = 1;
+        return;
       }
+      if (!moved.moved) {
+        console.warn(`  [kept] ${rel}: it could not be moved aside to ${bak} (${moved.code}), so the CoalMine block stays. ${sourceNote(moved.srcState, rel)}.`);
+        process.exitCode = 1;
+        return;
+      }
+      const bakNote = moved.replaced ? 'replaced an earlier backup' : 'no earlier backup';
+      if (moved.same === null) {
+        console.warn(`  ${rel}: the moved file could not be read back to check it against what was read. Your file is at ${bak}.`);
+        process.exitCode = 1;
+      } else if (moved.same === false) {
+        console.warn(`  ${rel}: the file changed while it was moved aside to ${bak}, so the two differ. Check ${rel} against ${bak}.`);
+        process.exitCode = 1;
+      }
+      if (!content) {
+        console.log(`  removed empty trigger config: ${rel} (your file is kept at ${bak}, ${bakNote})`);
+      } else {
+        try {
+          writeRepoFile(destFile, content + '\n', root);
+        } catch (e) {
+          console.warn(`  ${rel} could not be written (${e.message}); your file is at ${bak}; rename it back.`);
+          process.exitCode = 1;
+          return;
+        }
+        console.log(`  removed trigger config block from ${rel}; your file as it was is kept at ${bak} (${bakNote}), and it is yours to keep or delete.`);
+      }
+      if (tracked === 'tracked') console.log(`  ${rel} was tracked by git: commit its removal (git add -A -- ${rel}); ${rel}.bak is untracked.`);
+      else if (tracked === 'unknown') console.log(`  could not tell whether git tracks ${rel}.`);
     }
   } catch (e) {
     console.warn(`  [warn] failed to uninstall config: ${e.message}`);
+    process.exitCode = 1; // CWK-142 round 2: a failed uninstall is not a success (the warning stays)
   }
 }
 
-// ─── Skills Uninstallation ───────────────────────────────────────────────────
-function uninstallSkills(destDir, skillsList, manifest = null, kept = []) {
-  try {
-    if (!fs.existsSync(destDir)) return 0;
-    let removed = 0;
-    for (const s of skillsList) {
-      const targetDir = path.join(destDir, s);
-      if (fs.existsSync(targetDir)) {
-        if (manifest && manifest.skills.includes(s) && !ownedByManifest(destDir, s, manifest)) {
-          console.warn(`  [kept] ${targetDir}: the manifest names it but its contents are not provably CoalMine's -- left in place`);
-          process.exitCode = 1;
-          kept.push(s);
-          continue;
-        }
-        fs.rmSync(targetDir, { recursive: true, force: true });
-        console.log(`  removed skill: ${s} from ${targetDir}`);
-        removed++;
-      }
+// ─── Skill folder ownership (29ae) ───────────────────────────────────────────
+// The installer writes or removes a skill folder only when it can prove CoalMine installed it. The proof is the install record
+// (lib/install-record.mjs), keyed by the target's real path: a folder the record names is ours when its files are exactly the
+// recorded files (record). A target with no record entry at all adopts a folder whose files are byte-equal to what this installer
+// renders from its own source (adopt), but only to INSTALL over it: identical bytes change nothing when written again. A DELETE never
+// adopts (29ag): two byte-equal copies cannot say whose they are, and a project may keep its own copy. An absent or empty folder has
+// nothing to protect. Everything else is KEPT: never removed or overwritten, one [kept] line says why, exit 1. Only the record and
+// the byte match authorize anything: a project manifest or a skill-meta.json marker does not. The manifest is the post-install
+// integrity baseline verify.mjs reads.
+// Scope: the installer only considers folders it ships or the record names, plus the retired names below (kept and named, exit 1,
+// unless proven). An unshipped, unrecorded folder in a shared target is never touched and never named.
+
+function keepMessage(p, reason) {
+  return `  [kept] ${p}: not removed or overwritten, because ${reason}. CoalMine cannot prove it installed this folder. Remove the whole folder, or move the whole folder aside, then re-run; an absent folder is installed fresh.`;
+}
+
+// Skill folders CoalMine itself coined under a name it later retired (a pre-rename install left them). Nothing records them and no
+// shipped source renders them, so they are never removed without proof: they are kept and named, exit 1, unless empty.
+const RETIRED_SKILL_NAMES = ['rotcanary'];
+
+// The verdict for one skill folder under `dest`: { owned: true, via } or { owned: false, reason }.
+// `entry` is this target's record entry, or undefined when the target has none. `purpose` is 'install' or 'delete': a byte match
+// (adopt) authorizes an install only, never a delete.
+function ownership(dest, name, entry, shared, purpose = 'install') {
+  const p = path.join(dest, name);
+  let st;
+  try { st = fs.lstatSync(p); }
+  catch (e) { return e && e.code === 'ENOENT' ? { owned: true, via: 'absent' } : { owned: false, reason: 'it could not be read' }; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return { owned: false, reason: 'it is a link or a file, not a folder CoalMine wrote' };
+  let entries;
+  try { entries = fs.readdirSync(p); }
+  catch { return { owned: false, reason: 'it could not be read' }; }
+  if (entries.length === 0) return { owned: true, via: 'empty' };
+  const have = folderHashes(p);
+  if (have === null) return { owned: false, reason: 'it holds a link, a non-file, or a file that could not be read' };
+  if (entry && entry.skills && Object.hasOwn(entry.skills, name)) {
+    return sameHashes(have, entry.skills[name]) ? { owned: true, via: 'record' } : { owned: false, reason: 'its contents differ from what CoalMine recorded (undo your change inside it, or remove the folder)' };
+  }
+  if (!entry) {
+    const want = expectedHashes(name, shared);
+    if (want && sameHashes(have, want)) {
+      if (purpose === 'install') return { owned: true, via: 'adopt' };
+      // 29ag: identical bytes do not show whose copy this is, so they never authorize a delete.
+      return { owned: false, reason: 'the record does not name it, and identical bytes do not show whose copy it is' };
     }
-    return removed;
-  } catch (e) {
-    console.warn(`  [warn] failed to uninstall skills: ${e.message}`);
-    return 0;
   }
+  return { owned: false, reason: 'the record does not name it, and its contents are not the shipped files' };
 }
 
-// ─── Install Manifest (clean version transitions) ────────────────────────────
-// Records exactly what CoalMine installed at a target so the next install can
-// remove it first — like a package manager's file list. Renamed or removed
-// skills can never leave orphan copies behind. Only manifest-listed dirs are
-// ever touched; other skills sharing the target dir are never affected.
-// MANIFEST_NAME + the per-file integrity hashes live in lib/manifest.mjs so the
-// installer (writes) and verify.mjs (checks) share one source.
+// The sha256 of every file the installer would write for `name`, from its source and the shared sections; nothing is written.
+// null when the source has no such skill (a retired or foreign name).
+function expectedHashes(name, shared) {
+  try {
+    const out = {};
+    for (const [rel, bytes] of expectedSkillFiles(path.join(skillsSrc, name), shared)) out[rel] = createHash('sha256').update(bytes).digest('hex');
+    return Object.keys(out).length ? out : null;
+  } catch { return null; }
+}
+
+// Removes one folder the verdict proved ours. Its containment under the root is checked first (CWK-137).
+function removeSkillFolder(dest, name, root) {
+  const p = path.join(dest, name);
+  const why = checkRepoDirTarget(p, root);
+  if (why) throw new Error(why);
+  fs.rmSync(p, { recursive: true, force: true });
+}
+
+// Removes what is proven ours among `names`, keeps (and names) the rest. Returns the names removed.
+function removeOwnedSkills(dest, names, entry, shared, root) {
+  const removed = [];
+  for (const name of names) {
+    const v = ownership(dest, name, entry, shared, 'delete');
+    if (!v.owned) { console.warn(keepMessage(path.join(dest, name), v.reason)); process.exitCode = 1; continue; }
+    if (v.via === 'absent') continue;
+    try {
+      removeSkillFolder(dest, name, root);
+      removed.push(name);
+      console.log(`  removed skill: ${name} from ${path.join(dest, name)}`);
+    } catch (e) {
+      console.warn(keepMessage(path.join(dest, name), `it could not be removed safely (${e.message})`));
+      process.exitCode = 1;
+    }
+  }
+  return removed;
+}
+
+// This target's record, read once per run. `key` is the target's real path, null while the folder does not exist yet.
+// A record this CoalMine cannot use (newer, or unreadable) gives the target no entry: every folder is judged by its contents.
+function targetRecord(dest) {
+  const loaded = loadInstallRecord(os.homedir());
+  if (loaded.state === 'newer') console.warn('  [CoalMine] the install record was written by a newer CoalMine and was left alone; this run judges every folder by its contents and does not record what it installs.');
+  let key = null;
+  try { key = fs.realpathSync.native(dest); } catch { /* not created yet: nothing is recorded for it */ }
+  const raw = loaded.state === 'ok' && key !== null && Object.hasOwn(loaded.record.targets, key) ? loaded.record.targets[key] : undefined;
+  const entry = raw && isRecordEntry(raw) ? raw : undefined;
+  return { state: loaded.state, record: loaded.record, key, entry };
+}
+function isRecordEntry(e) { return e !== null && typeof e === 'object' && e.skills !== null && typeof e.skills === 'object' && !Array.isArray(e.skills); }
+
+// Writes this target's entry: the skills this run wrote, with the hashes they now have, plus each skill the entry already named that
+// this run kept (29ag: it keeps its OLD hashes, which still prove what CoalMine wrote; a recomputed hash would bless the very edit
+// that made the run keep it). A kept folder that is gone is dropped. A newer record is left alone.
+function recordInstall(dest, installed, tr) {
+  if (tr.state === 'newer') return;
+  let key;
+  try { key = fs.realpathSync.native(dest); } catch { return; }
+  const skills = {};
+  for (const s of installed) {
+    const h = folderHashes(path.join(dest, s));
+    if (h) skills[s] = h;
+  }
+  const prior = tr.entry ? tr.entry.skills : {};
+  for (const s of safeSkillNames(Object.keys(prior))) {
+    const old = prior[s];
+    if (Object.hasOwn(skills, s) || !old || typeof old !== 'object' || !lexists(path.join(dest, s))) continue;
+    skills[s] = old;
+  }
+  const next = tr.record;
+  if (Object.keys(skills).length) {
+    const version = installed.length || !tr.entry || typeof tr.entry.version !== 'string' ? pluginVersion() : tr.entry.version;
+    next.targets[key] = { version, skills };
+  } else delete next.targets[key];
+  try { saveInstallRecord(os.homedir(), next); }
+  catch (e) { console.warn(`  [warn] could not write the install record: ${e.message}`); process.exitCode = 1; }
+}
+
+function pluginVersion() {
+  try { return JSON.parse(fs.readFileSync(path.join(repo, '.claude-plugin', 'plugin.json'), 'utf8')).version ?? '0.0.0'; }
+  catch { return '0.0.0'; }
+}
 
 function readManifest(destDir, root = destDir) {
   try {
@@ -549,126 +741,14 @@ function safeSkillNames(names) {
   );
 }
 
-// The installer writes into the USER's directory — a trust boundary. A target
-// skill dir is safe for CoalMine to delete/overwrite ONLY when we can PROVE we own
-// it; a blind name match is banned (resilience-audit/checks.md:15, "never
-// delete-then-write"). Ownership proofs, cheapest first:
-//   • the dir is absent or empty        → no user data to lose;
-//   • the destDir manifest lists it AND its contents match the manifest's own hashes
-//     (ownedByManifest) → we wrote exactly this; a name in a manifest alone proves nothing,
-//     because a project manifest arrives with a cloned repo (R18, CodeRabbit PR 36);
-//   • it carries our own skill-meta.json → a pre-manifest CoalMine install.
-// Anything else is a FOREIGN dir that merely shares a skill's name — refuse it, so
-// a name collision can never cost the user their files (the H12 root cause).
-// R19 LOW-D: only "not found" (ENOENT) means absent. A plain FILE at the skill's path (ENOTDIR), an unreadable folder
-// (EACCES) or any other error is the user's data we cannot see into, so it is refused and kept -- it used to read as
-// "absent", and install then deleted the file with exit 0 and no message.
-// R20 LOW-E: the verdict carries its reason. foreignReason returns null (absent or provably ours: install may write),
-// 'unreadable' (the folder could not be listed: nothing is known about it, so the message must not blame its contents),
-// or 'foreign' (everything else refused: a file, a link, or content nothing proves). isForeignSkillDir is the boolean.
-function foreignReason(destDir, skillName, manifestSkills, manifest = null) {
-  const p = path.join(destDir, skillName);
-  let st;
-  try { st = fs.lstatSync(p); }
-  catch (e) { return e && e.code === 'ENOENT' ? null : 'unreadable'; } // absent → nothing to protect; any other error (EACCES, ELOOP, EIO) → refuse, and nothing is known about it (R20 LOW-G)
-  if (!st.isDirectory() && !st.isSymbolicLink()) return 'foreign';   // a plain file (or other non-folder) is never ours to clear
-  let entries;
-  try { entries = fs.readdirSync(p); }
-  catch { return 'unreadable'; }                                     // dangling link, unreadable folder: cannot be seen into → refuse
-  if (entries.length === 0) return null;                             // empty dir → no user data
-  if (manifestSkills && manifestSkills.includes(skillName)) return ownedByManifest(destDir, skillName, manifest) ? null : 'foreign'; // named AND proven by content
-  if (entries.includes('skill-meta.json')) return null;             // our own pre-manifest marker
-  return 'foreign';                                                  // has content, none of it ours → foreign
-}
-function isForeignSkillDir(destDir, skillName, manifestSkills, manifest = null) {
-  return foreignReason(destDir, skillName, manifestSkills, manifest) !== null;
-}
 
-// Skill dirs an earlier CoalMine installed under a now-retired name. A very old
-// install (pre-rename / pre-manifest) leaves these behind: they are in neither the
-// manifest nor the current skill set, so the manifest sweep never reaches them and
-// an upgrade keeps showing the stale command. Swept on every install.
-// (rotcanary -> rot-canary, renamed in v3.0.0.)
-const RETIRED_SKILL_NAMES = ['rotcanary'];
-
-// R13 / CWK-158 item 7 (CSV-2): a manifest NAMES a dir, it does not PROVE the dir is ours -- a project
-// manifest arrives with a cloned repo, and "victim-dir" listed in it used to be recursively deleted.
-// Ownership is proven by CONTENT: the manifest's own per-file hashes. Every regular file now in the
-// dir must be recorded under <name>/<rel> with the hash it has today; a file the manifest does not
-// know, a changed file, or anything that is not a plain file (a link) makes it unproven. A manifest
-// that predates the hashes proves nothing by content, so only our own skill-meta.json marker does.
-// R18b: each file is read bounded (regular file inside destDir, at most MAX_DOC_BYTES): no shipped skill file
-// comes near the bound, so a bigger one is not CoalMine's and the folder is unproven, never slurped whole.
-function ownedByManifest(destDir, name, manifest) {
-  const dir = path.join(destDir, name);
+// The install manifest: the per-file hashes of what this run wrote, the baseline `verify.mjs <target>` checks for tampering. It
+// authorizes nothing (see the ownership section above).
+function writeManifest(destDir, installedSkills, root = destDir) {
   try {
-    if (!fs.lstatSync(dir).isDirectory()) return false;
-    const hashes = manifest && manifest.hashes;
-    if (!hashes || typeof hashes !== 'object') return fs.existsSync(path.join(dir, 'skill-meta.json'));
-    const walk = (abs, relParts) => {
-      for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
-        const childAbs = path.join(abs, e.name);
-        const rel = [...relParts, e.name];
-        if (e.isDirectory()) { if (!walk(childAbs, rel)) return false; continue; }
-        if (!e.isFile()) return false;
-        const bytes = readRepoBytesBounded(childAbs, destDir, MAX_DOC_BYTES);
-        if (bytes === null) return false;
-        if (hashes[rel.join('/')] !== createHash('sha256').update(bytes).digest('hex')) return false;
-      }
-      return true;
-    };
-    return walk(dir, [name]);
-  } catch { return false; }
-}
-
-function cleanPreviousInstall(destDir, manifest, current = []) {
-  // Orphan sweep ONLY — remove skill dirs a PREVIOUS CoalMine install left that the
-  // current set no longer has (renamed/removed). Ownership is PROVEN, never guessed:
-  //   • manifest.skills is our package file-list — every dir it names, we wrote;
-  //   • RETIRED_SKILL_NAMES is our tombstone of names only CoalMine ever coined
-  //     (rotcanary), for installs predating the manifest (15-Jun lesson) — the single
-  //     named exception to "no name-match delete", bounded to CoalMine-only coinages.
-  // Current-set dirs are cleared+rewritten by installSkillDir ONLY after installSkills has
-  // proven them ours by content (isForeignSkillDir -> ownedByManifest, or the skill-meta.json
-  // marker); one it cannot prove is refused there and never reaches installSkillDir. So there
-  // is NEVER a blind name-match delete of a live skill name (the H12 data-loss root cause).
-  // The old `: currentSkills` fallback did exactly that and is gone.
-  const owned = safeSkillNames(manifest ? manifest.skills : []);
-  let cleaned = 0;
-  for (const s of [...owned, ...RETIRED_SKILL_NAMES]) {
-    // A current-set dir is not touched here: installSkills has already proven it ours by content
-    // or refused it (R18), and installSkillDir rewrites only what passed. An ORPHAN needs the proof
-    // below (item 7). RETIRED names are CoalMine-only coinages, the named exception.
-    if (current.includes(s)) continue;
-    const dir = path.join(destDir, s);
-    try {
-      if (fs.existsSync(dir) && owned.includes(s) && !ownedByManifest(destDir, s, manifest)) {
-        console.warn(`  [kept] ${dir}: the manifest names it but its contents are not provably CoalMine's -- left in place`);
-        process.exitCode = 1;
-        continue;
-      }
-      if (fs.existsSync(dir)) { fs.rmSync(dir, { recursive: true, force: true }); cleaned++; }
-    } catch (e) {
-      console.warn(`  [warn] could not remove previous ${s}: ${e.message}`);
-      process.exitCode = 1;
-    }
-  }
-  if (manifest) console.log(`  cleaned previous install v${manifest.version ?? '?'} (${cleaned} skill dir(s))`);
-}
-
-// R18b: `carried` = skills this run REFUSED that the previous manifest named, with their old hashes. They stay in the
-// rewritten manifest so the next run still holds the proof and refuses again; dropping them let the run after a
-// refusal fall back to the skill-meta.json marker and clear the user's file. Their hashes are NOT recomputed (that
-// would bless the user's content as ours).
-function writeManifest(destDir, installedSkills, root = destDir, carried = null) {
-  try {
-    let version = '0.0.0';
-    try { version = JSON.parse(fs.readFileSync(path.join(repo, '.claude-plugin', 'plugin.json'), 'utf8')).version ?? version; } catch {}
-    // Per-file SHA-256 of everything we just wrote — the SFC-lite baseline that
-    // `verify.mjs <target>` checks for post-install tampering.
-    const hashes = { ...hashInstalledTree(destDir, installedSkills), ...(carried ? carried.hashes : {}) };
-    const skills = carried ? [...installedSkills, ...carried.skills] : installedSkills;
-    const manifest = { version, installedAt: new Date().toISOString(), skills, hashes };
+    // Per-file SHA-256 of everything we just wrote — the SFC-lite baseline that `verify.mjs <target>` checks for post-install tampering.
+    const hashes = hashInstalledTree(destDir, installedSkills);
+    const manifest = { version: pluginVersion(), installedAt: new Date().toISOString(), skills: installedSkills, hashes };
     writeRepoFile(path.join(destDir, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + '\n', root); // CWK-137
   } catch (e) {
     console.warn(`  [warn] could not write install manifest: ${e.message}`);
@@ -685,11 +765,7 @@ function sweepLeftovers(dest) {
 // ─── Reusable install steps (shared by single-agent and `all`) ──────────────
 function installSkills(dest, skills, shared, root = dest) {
   console.log(`\nInstalling ${skills.length} skill(s) → ${dest}`);
-  // CWK-137: a project target (`.github/skills`, `.agents/skills`, ...) must resolve inside
-  // the project -- a junction on `.github` or `.agents` would otherwise carry every
-  // skill write (and the clear-and-rewrite of each skill dir) outside it.
-  // A user-chosen target (global `claude`, an explicit PATH) is its own root: create it
-  // first so it resolves; a project target stays uncreated until its containment passes.
+  // CWK-137: a project target (`.github/skills`, `.agents/skills`, ...) must resolve inside the project; a user-chosen target is its own root.
   if (root === dest) { try { fs.mkdirSync(dest, { recursive: true }); } catch { /* the check below reports it */ } }
   const destWhy = checkRepoDirTarget(dest, root);
   if (destWhy) {
@@ -698,47 +774,18 @@ function installSkills(dest, skills, shared, root = dest) {
     return { installed: 0, failed: skills.length };
   }
   sweepLeftovers(dest); // 14a LOW-3: a killed earlier install's work folder goes first, so it never reads as a stuck skill
-  const manifest = readManifest(dest, root);
-  const manifestSkills = manifest ? manifest.skills : null;
-  // Trust boundary: the target is the user's dir. Refuse any skill whose target dir
-  // already holds FOREIGN files (a name collision we don't own) — installSkillDir would
-  // otherwise clear-and-write it, destroying the user's data (checks.md:15).
+  const tr = targetRecord(dest);
+  // A shipped skill is written only when its folder is provably ours; otherwise it is kept, named, and the run exits 1.
   const toInstall = [];
-  const carried = { skills: [], hashes: {} };
   for (const s of skills) {
-    const why = foreignReason(dest, s, manifestSkills, manifest);
-    if (why !== null) {
-      // Five different truths, five wordings: a plain file (R19), a link, a folder that could not be read (R20), a folder
-      // the manifest names whose contents differ from what CoalMine wrote, and a folder nothing proves is CoalMine's.
-      const named = !!(manifestSkills && manifestSkills.includes(s));
-      // LOW-A: a manifest written before per-file hashes (no `hashes` object) names the folder but can never prove it.
-      const hashed = !!(manifest && manifest.hashes && typeof manifest.hashes === 'object');
-      const p = path.join(dest, s);
-      let isLink = false;
-      let isFile = false;
-      try { const st = fs.lstatSync(p); isLink = st.isSymbolicLink(); isFile = !st.isDirectory() && !isLink; } catch { /* unreadable: neither */ }
-      console.warn(isFile
-        ? `  [refused] ${p}: it is a file, not a folder CoalMine wrote — skipped so it is not deleted (move or remove it, then re-install)`
-        : isLink
-        ? `  [refused] ${p}: it is a link (symlink or junction), not a folder CoalMine wrote — skipped so nothing it points at is touched (remove the link, then re-install)`
-        : why === 'unreadable'
-        ? `  [refused] ${p}: it could not be read (permissions or a read error), so nothing was changed — skipped to protect it (fix the folder's permissions, then re-install)`
-        : named && hashed
-          ? `  [refused] ${p}: the manifest names it but its contents differ from what CoalMine wrote (a changed, added or unrecorded file) — skipped to protect it (move your changes aside or remove the folder, then re-install)`
-          : `  [refused] ${p}: nothing proves it is CoalMine's (no skill-meta.json marker and no recorded file hashes for it) — skipped to protect it (remove or rename the folder, then re-install; moving only some files out of it does not unblock it)`);
-      process.exitCode = 1;
-      if (named && hashed && !isFile) {
-        carried.skills.push(s);
-        for (const [k, v] of Object.entries((manifest && manifest.hashes) || {})) if (k.startsWith(s + '/')) carried.hashes[k] = v;
-      }
-    } else {
-      toInstall.push(s);
-    }
+    const v = ownership(dest, s, tr.entry, shared, 'install');
+    if (v.owned) { toInstall.push(s); continue; }
+    console.warn(keepMessage(path.join(dest, s), v.reason));
+    process.exitCode = 1;
   }
-  // Program-style version transition: remove what the PREVIOUS install owned
-  // (manifest orphans + retired tombstone), then write the new set fresh.
-  cleanPreviousInstall(dest, manifest, skills);
-  let n = 0;
+  // A skill the record names that this CoalMine no longer ships: removed only on the record's own proof.
+  const orphans = safeSkillNames(Object.keys((tr.entry && tr.entry.skills) || {})).filter((n) => !skills.includes(n));
+  removeOwnedSkills(dest, [...orphans, ...RETIRED_SKILL_NAMES.filter((n) => !skills.includes(n))], tr.entry, shared, root);
   const installed = [];
   for (const s of toInstall) {
     try {
@@ -746,14 +793,14 @@ function installSkills(dest, skills, shared, root = dest) {
       installSkillDir(path.join(skillsSrc, s), to, shared);
       console.log(`  installed ${s} → ${to}`);
       installed.push(s);
-      n++;
     } catch (e) {
       console.warn(`  [warn] failed to install ${s}: ${e.message}`);
       process.exitCode = 1;
     }
   }
-  writeManifest(dest, installed, root, carried);
-  return { installed: n, failed: skills.length - n };
+  writeManifest(dest, installed, root);
+  recordInstall(dest, installed, tr);
+  return { installed: installed.length, failed: skills.length - installed.length };
 }
 
 function applyConfig(targetKey, label) {
@@ -919,20 +966,27 @@ if (path.resolve(dest) === path.resolve(skillsSrc)) {
 
 if (isUninstall) {
   console.log(`\nUninstalling CoalMine from target: ${targetArg}`);
-  // Manifest is our package file-list (owned — safe to remove). Without one, fall back
-  // to current names but ONLY the dirs we can prove we own — a foreign dir that merely
-  // shares a skill's name is left in place (same H12 guard as install). Retired
-  // tombstone names are swept regardless (the one named exception).
+  // 29ae/29ag: a folder is removed only when the install record names it and its files match what was recorded (see the ownership
+  // section). A byte match never authorizes a removal, with or without a record. Retired names are kept and named unless proven.
+  // The manifest supplies only the hashes a kept folder keeps, below.
   const uninstallRoot = skillsRootFor(targetKey, dest);
   const destWhy = lexists(dest) ? checkRepoDirTarget(dest, uninstallRoot) : null;
   if (destWhy) { console.warn(refuseMsg(dest, destWhy)); process.exitCode = 1; return; } // CWK-137: never rm through a junction
   if (lexists(dest)) sweepLeftovers(dest); // 14a LOW-3: the same narrow sweep, so an uninstall after a killed install leaves nothing
   const previous = readManifest(dest, uninstallRoot);
-  const ownedNames = previous
-    ? previous.skills
-    : skills.filter((s) => !isForeignSkillDir(dest, s, null));
-  const kept = [];
-  const removedCount = uninstallSkills(dest, [...safeSkillNames(ownedNames), ...RETIRED_SKILL_NAMES], previous, kept);
+  const uninstallShared = loadShared();
+  if (uninstallShared === null) return;
+  const tr = targetRecord(dest);
+  const names = [...new Set(safeSkillNames([...Object.keys((tr.entry && tr.entry.skills) || {}), ...skills, ...RETIRED_SKILL_NAMES]))];
+  const removed = removeOwnedSkills(dest, names, tr.entry, uninstallShared, uninstallRoot);
+  const kept = names.filter((n) => lexists(path.join(dest, n)));
+  const removedCount = removed.length;
+  if (tr.state !== 'newer' && tr.key !== null && tr.entry) {
+    for (const n of removed) delete tr.entry.skills[n];
+    if (Object.keys(tr.entry.skills).length === 0) delete tr.record.targets[tr.key];
+    try { saveInstallRecord(os.homedir(), tr.record); }
+    catch (e) { console.warn(`  [warn] could not write the install record: ${e.message}`); process.exitCode = 1; }
+  }
   if (previous && kept.length) {
     // HIGH-2: a kept folder must stay provable on the next run, so the manifest survives with ONLY the kept skills
     // and their old hashes (the one-shot-guard lesson, applied to uninstall). Nothing kept -> the manifest goes.
@@ -944,7 +998,8 @@ if (isUninstall) {
       writeRepoFile(path.join(dest, MANIFEST_NAME), JSON.stringify(rest, null, 2) + '\n', uninstallRoot); // CWK-137
     } catch (e) { console.warn(`  [warn] could not keep the install manifest: ${e.message}`); process.exitCode = 1; }
   } else {
-    try { fs.rmSync(path.join(dest, MANIFEST_NAME), { force: true }); } catch {}
+    try { fs.rmSync(path.join(dest, MANIFEST_NAME), { force: true }); }
+    catch (e) { console.warn(`  [warn] could not remove the install manifest: ${e.message}`); process.exitCode = 1; }
   }
   uninstallConfig(targetKey);
   uninstallGitHooks();

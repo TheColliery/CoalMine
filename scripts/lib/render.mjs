@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoFileBounded } from './repo-fs.mjs';
+import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, readRepoBytesBounded, readRepoFileBounded, writeRepoFile } from './repo-fs.mjs';
 import { MANIFEST_NAME } from './manifest.mjs';
 
 // The single shared reference every skill ships in references/escalation.md.
@@ -15,31 +15,66 @@ import { MANIFEST_NAME } from './manifest.mjs';
 // skill's references/ at build/install so the auto/Light path never pays for it.
 export const SHARED_REFERENCES = [
   { name: 'escalation.md', src: 'references/escalation.md' },
+  { name: 'problem-report.md', src: 'references/problem-report.md' },
 ];
+
+// c36 item 3.2: shared files are read bounded, inside the shared folder. A refusal throws a named error (the old read threw too).
+const readShared = (file, dir) => {
+  const text = readRepoFileBounded(file, dir, MAX_DOC_BYTES);
+  if (text === null) throw new Error(`${file} is missing, not a plain file inside ${dir}, or over ${MAX_DOC_BYTES} bytes`);
+  return text;
+};
 
 export function loadShared(sharedDir) {
   return {
-    languageHeader:   fs.readFileSync(path.join(sharedDir, 'language-header.md'),   'utf8').trimEnd(),
-    orchestration:    fs.readFileSync(path.join(sharedDir, 'orchestration.md'),      'utf8').trimEnd(),
-    escalationFooter: fs.readFileSync(path.join(sharedDir, 'escalation-footer.md'),  'utf8').trimEnd(),
-    reportingFooter:  fs.readFileSync(path.join(sharedDir, 'reporting-footer.md'),   'utf8').trimEnd(),
-    classifyBlock:    fs.readFileSync(path.join(sharedDir, 'classify-block.md'),     'utf8').trimEnd(),
+    languageHeader:   readShared(path.join(sharedDir, 'language-header.md'), sharedDir).trimEnd(),
+    orchestration:    readShared(path.join(sharedDir, 'orchestration.md'), sharedDir).trimEnd(),
+    escalationFooter: readShared(path.join(sharedDir, 'escalation-footer.md'), sharedDir).trimEnd(),
+    reportingFooter:  readShared(path.join(sharedDir, 'reporting-footer.md'), sharedDir).trimEnd(),
+    classifyBlock:    readShared(path.join(sharedDir, 'classify-block.md'), sharedDir).trimEnd(),
     // Verbatim (no trimEnd): the body must land byte-identical at every target so
     // verify.mjs can byte-compare each skill's references/escalation.md to it.
     sharedReferences: Object.fromEntries(
-      SHARED_REFERENCES.map((r) => [r.name, fs.readFileSync(path.join(sharedDir, r.src), 'utf8')]),
+      SHARED_REFERENCES.map((r) => [r.name, readShared(path.join(sharedDir, r.src), sharedDir)]),
     ),
   };
 }
 
+// c36 item 6: the most characters one render may produce. Today's largest rendered SKILL.md is 15,765 bytes (plugin/skills/gold-standard,
+// measured 2026-11-01), so this is about 16x. Each stage is checked BEFORE it runs, from counts, so a stage that would pass the bound never runs.
+export const MAX_RENDERED_CHARS = 256 * 1024;
+const refuseIfOver = (stage, length) => {
+  if (length > MAX_RENDERED_CHARS) throw new Error(`render refused before ${stage}: the output would be ${length} characters, over the ${MAX_RENDERED_CHARS}-character bound`);
+};
+
 export function inject(content, shared, meta = {}) {
   // Replacement values go through arrow functions so `$&`/`$'`-style patterns
   // in partials or intents can never be interpreted as replacement directives.
+  const intents = [
+    ['{{LIGHT_INTENT}}', meta.lightIntent ?? ''],
+    ['{{STANDARD_INTENT}}', meta.standardIntent ?? ''],
+    ['{{HEAVY_INTENT}}', meta.heavyIntent ?? ''],
+  ];
+  let predicted = shared.orchestration.length;
+  for (const [marker, value] of intents) predicted += (shared.orchestration.split(marker).length - 1) * (String(value).length - marker.length);
+  refuseIfOver('intent substitution', predicted);
   const orchestration = shared.orchestration
     .replace(/\{\{LIGHT_INTENT\}\}/g,    () => meta.lightIntent    ?? '')
     .replace(/\{\{STANDARD_INTENT\}\}/g, () => meta.standardIntent ?? '')
     .replace(/\{\{HEAVY_INTENT\}\}/g,    () => meta.heavyIntent    ?? '');
 
+  const fragments = [
+    ['<!-- SHARED:LANGUAGE_HEADER -->', shared.languageHeader],
+    ['<!-- SHARED:ORCHESTRATION -->', orchestration],
+    ['<!-- SHARED:ESCALATION_FOOTER -->', shared.escalationFooter],
+    ['<!-- SHARED:REPORTING_FOOTER -->', shared.reportingFooter],
+    ['<!-- SHARED:CLASSIFY_BLOCK -->', shared.classifyBlock],
+  ];
+  let grown = content.length;
+  // String(value): a replacement that returns undefined inserts the text "undefined", so the estimate measures what is inserted.
+  // Not estimated: a fragment that itself holds another marker is expanded again by the replaces below. The inputs are this repository's own shared files.
+  for (const [marker, value] of fragments) grown += (content.split(marker).length - 1) * (String(value).length - marker.length);
+  refuseIfOver('fragment insertion', grown);
   return content
     .replace(/<!-- SHARED:LANGUAGE_HEADER -->/g,   () => shared.languageHeader)
     .replace(/<!-- SHARED:ORCHESTRATION -->/g,       () => orchestration)
@@ -133,6 +168,31 @@ function assertComplete(from, fresh, shared) {
   }
 }
 
+// 29ae: the bytes a finished skill folder holds, as buildSkillTree writes them, computed in memory. The installer proves an existing
+// folder is CoalMine's by comparing its files with these bytes (adoption); nothing is written here. Same walk, same references,
+// same rendered SKILL.md as the write path, so the two cannot drift apart silently: the adoption witness installs and compares.
+// A source file's bytes, bounded and contained under the skill folder. A refusal throws: the caller judges the folder unproven.
+function sourceBytes(file, from) {
+  const bytes = readRepoBytesBounded(file, from, MAX_DOC_BYTES);
+  if (bytes === null) throw new Error(`${file} is unreadable, not a plain file, or over ${MAX_DOC_BYTES} bytes`);
+  return bytes;
+}
+
+export function expectedSkillFiles(from, shared) {
+  const out = new Map();
+  const walk = (abs, rel) => {
+    for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
+      if (rel === '' && e.name === 'SKILL.md') continue;
+      if (e.isDirectory()) walk(path.join(abs, e.name), rel + e.name + '/');
+      else out.set(rel + e.name, sourceBytes(path.join(abs, e.name), from));
+    }
+  };
+  walk(from, '');
+  for (const [name, body] of Object.entries(shared.sharedReferences ?? {})) out.set('references/' + name, Buffer.from(body, 'utf8'));
+  if (fs.existsSync(path.join(from, 'SKILL.md'))) out.set('SKILL.md', Buffer.from(renderSkillMd(from, shared), 'utf8'));
+  return out;
+}
+
 export function installSkillDir(from, to, shared) {
   const work = path.join(path.dirname(to), `.${path.basename(to)}.coalmine-tmp-${process.pid}`);
   const fresh = path.join(work, 'new');
@@ -205,25 +265,54 @@ function pidMayBeAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return !(e && e.code === 'ESRCH'); }
 }
 
-function buildSkillTree(from, to, shared) {
-  for (const f of fs.readdirSync(from, { withFileTypes: true })) {
-    if (f.name === 'SKILL.md') continue;
-    const src = path.join(from, f.name);
-    const dst = path.join(to, f.name);
-    if (f.isDirectory()) fs.cpSync(src, dst, { recursive: true });
-    else fs.copyFileSync(src, dst);
+// 29ao (T-29al-10): a skill source tree may not hold a link, at any depth. The walk reads directory entries (a link is never followed),
+// and the first link refuses the whole copy with a named error before anything is written.
+function refuseLinks(dir) {
+  for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, f.name);
+    if (f.isSymbolicLink()) {
+      const e = new Error(`${p} is a link: a skill source tree may not hold a link, so nothing was written`);
+      e.name = 'SkillSourceLinkError';
+      throw e;
+    }
+    if (f.isDirectory()) refuseLinks(p);
   }
+}
+
+// Copies the tree through the bounded reader, one plain file at a time: a file is read from inside the source root and written
+// through the contained writer. The top-level SKILL.md is rendered separately, so it is skipped here.
+function copyBounded(dir, rel, from, to) {
+  for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (rel === '' && f.name === 'SKILL.md') continue;
+    const src = path.join(dir, f.name);
+    const dst = path.join(to, rel, f.name);
+    if (f.isDirectory()) {
+      fs.mkdirSync(dst, { recursive: true });
+      copyBounded(src, path.join(rel, f.name), from, to);
+    } else {
+      const bytes = readRepoBytesBounded(src, from, MAX_DOC_BYTES);
+      if (bytes === null) throw new Error(`${src} is unreadable, not a plain file, or over ${MAX_DOC_BYTES} bytes`);
+      writeRepoFile(dst, bytes, to);
+    }
+  }
+}
+
+function buildSkillTree(from, to, shared) {
+  refuseLinks(from);
+  copyBounded(from, '', from, to);
   // Inject the shared reference(s) into references/ AFTER the per-skill copy, so
   // the always-resident footer can point here instead of inlining the detail ×9.
   const refs = shared.sharedReferences ?? {};
   if (Object.keys(refs).length > 0) {
     const refDir = path.join(to, 'references');
     fs.mkdirSync(refDir, { recursive: true });
+    // writeRepoFile refuses a link at the target, so a link copied from the source is never written through (28c round 2).
     for (const [name, body] of Object.entries(refs)) {
-      fs.writeFileSync(path.join(refDir, name), body, 'utf8');
+      writeRepoFile(path.join(refDir, name), body, to);
     }
   }
   if (fs.existsSync(path.join(from, 'SKILL.md'))) {
+    // The copy skips the source SKILL.md, so no link can sit at this path: a plain write is safe here.
     fs.writeFileSync(path.join(to, 'SKILL.md'), renderSkillMd(from, shared), 'utf8');
   }
 }
