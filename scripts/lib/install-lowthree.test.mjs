@@ -154,14 +154,20 @@ test('LOW-3 sweep: a temp-named LINK to a folder outside the parent is never fol
   assert.equal(fs.readFileSync(path.join(outside, 'precious.md'), 'utf8'), 'keep');
 });
 
-test('LOW-3 sweep: a work folder whose installer is still ALIVE (another pid, or this process) is left alone', (t) => {
+// T-31a-1 (36a pass 3): the "another pid" leg uses a REAL live child for the whole sweep. A child that exits at once is a dead pid, and
+// a sweep that ignored liveness would still pass the old version of this test.
+test('LOW-3 sweep: a work folder whose installer is still ALIVE (another pid, or this process) is left alone', async (t) => {
+  const { spawn } = await import('node:child_process');
   const sb = sandbox(t);
   const parent = path.join(sb.dir, 'skills'); fs.mkdirSync(parent);
   const mine = leftover(parent, 'a-skill', process.pid);
-  const live = spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},1)'], { timeout: 30000 });
-  assert.equal(live.status, 0);
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });
+  t.after(() => { try { child.kill(); } catch { /* gone */ } });
+  assert.ok(Number.isInteger(child.pid) && child.pid !== process.pid, 'control: a second live pid');
+  const theirs = leftover(parent, 'b-skill', child.pid);
   assert.deepEqual(render.sweepInstallLeftovers(parent), []);
   assert.ok(fs.existsSync(mine), 'this process\'s own work folder is never swept');
+  assert.ok(fs.existsSync(theirs), 'another live installer\'s work folder is left alone');
 });
 
 function fixtureSkill(sb) {
