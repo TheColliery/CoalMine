@@ -179,6 +179,8 @@ function sourceBytes(file, from) {
 }
 
 export function expectedSkillFiles(from, shared) {
+  // T-34a-5: the adoption path refuses a source link as buildSkillTree does, so both paths judge the same tree the same way.
+  refuseLinks(from);
   const out = new Map();
   const walk = (abs, rel) => {
     for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
