@@ -28,7 +28,6 @@
 // FAIL with a reason, per scripts-quality.md section 1.
 
 import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 import { gitEnv } from './git-env.mjs';
 import { MAX_DOC_BYTES, readRepoFileBounded } from './repo-fs.mjs';
