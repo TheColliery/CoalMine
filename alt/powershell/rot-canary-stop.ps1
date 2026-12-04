@@ -157,7 +157,7 @@ function Resolve-AliasedArray {
   return $null
 }
 
-# 36a (T-34a-3): a finite JSON number. Booleans and strings are not numbers here, because PowerShell
+# A finite JSON number. Booleans and strings are not numbers here, because PowerShell
 # would coerce them and let a junk value through the clamp below.
 function Test-FiniteNumber {
   param($Value)
@@ -276,7 +276,7 @@ function Load-CoalmineConfig {
   # disabled = quieter, the same QUIETEN-only direction hooks-safety.md section 9 already
   # requires of scanExcludePaths on the Node side (scanExcludePaths itself has no
   # PS consumer -- not ported).
-  # 36a (T-34a-3): autoScanFileCap / autoScanFileCapSlice clamp BY DIRECTION (Node twin: loadCfg). A
+  # autoScanFileCap / autoScanFileCapSlice clamp BY DIRECTION (Node twin: loadCfg). A
   # project value may LOWER a cap or slice, never raise it above the global value, or above the schema
   # default (10 and 5) when no valid global number is set. A non-numeric project value is dropped.
   $capDefaults = @{ autoScanFileCap = 10; autoScanFileCapSlice = 5 }

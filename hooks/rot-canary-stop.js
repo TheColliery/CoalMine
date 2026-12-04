@@ -578,7 +578,7 @@ const UNION_ARRAY_KEYS = {
   scanExcludePaths: { default: [] },
   disabledCanaries: { default: [], lower: true, legacy: 'disable' },
 };
-// 36a (T-34a-3): the auto-scan caps are NUMERIC and clamp BY DIRECTION (see loadCfg). The defaults
+// The auto-scan caps are NUMERIC and clamp BY DIRECTION (see loadCfg). The defaults
 // are config-schema.mjs's declared factory defaults, and they are the ceiling when no valid global
 // number is set. A project value may only LOWER a cap or slice, never raise it above that ceiling.
 const CAP_DEFAULTS = { autoScanFileCap: 10, autoScanFileCapSlice: 5 };
@@ -663,7 +663,7 @@ function loadCfg(base) {
           Object.defineProperty(merged, 'autoFixNote', { value: { mode, from, lowered, ignored: pRaw !== undefined && !pValid }, enumerable: false }); // not a config key: the conductor and the stop hook format it (autoFixLine)
         }
       } catch {}
-      // 36a (T-34a-3): a cloned repository's project config may LOWER autoScanFileCap and
+      // A cloned repository's project config may LOWER autoScanFileCap and
       // autoScanFileCapSlice, never raise them above the user's own global value (or above
       // CAP_DEFAULTS when no valid global number is set). A project value that is not a finite
       // number is DROPPED, so the global layer (or the default) decides. Reaches every read.
@@ -1109,7 +1109,7 @@ function sweepStale(canaryActive) {
       // the dir's 0o700, the lstat guards, or filename randomness. A random suffix, the
       // other fix proposed for this, would not have closed it.
       // The exclusive create and the rename live in claimSweepStamp (markers partial): it removes the stamp only when
-      // its own create made it, so a stamp another run or a planted file holds is never removed (T-36a-3).
+      // its own create made it, so a stamp another run or a planted file holds is never removed.
       claimSweepStamp(stamp, marker);
     } catch {
       // mkdir or lstat failed before any claim, so no stamp of this call exists to remove. Process death between the
