@@ -2,7 +2,12 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [3.28.14] - 2026-12-04
+
+A cloned repository can no longer raise the auto-scan caps
+
+### Security
+- **A cloned repository's config could raise the scan cap and force a wider scan (T-34a-3).** Affected: `v3.3.0` to `v3.28.13`, in the node Stop hook (`hooks/` and `plugin/hooks/`) and in the PowerShell fallback (`alt/powershell/`). A project `.coalmine.json` could raise `autoScanFileCap` and `autoScanFileCapSlice`, so the session-end scan could be asked to cover more of the session's touched files than you allowed. Now a project value may only lower either key: the ceiling is your global value, or the default (10 and 5) when you set no valid one, and a project value that is not a number is ignored. This covers the hooks' automatic session-end scan. A manual `/rot-canary` run has no hook in front of it, and this limit does not reach it. If you copied `rot-canary-stop.ps1` or `rot-canary-touch.ps1`, copy them again. — test: scripts/lib/hooks.test.mjs (the `36a cap clamp` legs), scripts/lib/ps-config.test.ps1 (run by CI, and by the pre-commit hook where `pwsh` is present)
 
 ### Fixed
 
@@ -12,6 +17,10 @@ All notable changes to CoalMine are documented here. Format follows [Keep a Chan
 - **`install.mjs --uninstall` exits 1 when removing a git hook or the trigger config fails.** The `[warn] failed to uninstall ...` line is unchanged; before, the run still exited 0, so a removal that failed read as success. — test: scripts/lib/install-uninstall-exit.test.mjs (the git-hook catch; its leg runs on the POSIX CI legs and skips visibly on Windows; the trigger-config catch has no reachable input and stays untested)
 - **`install.mjs` stops waiting on a git that hangs or is killed, and says so.** Each git it runs now has a 30-second deadline. Before, a git that was killed while the installer read `core.hooksPath` was read as "not set", so the hook went into `.git/hooks`, a folder git does not read when `core.hooksPath` is set, and the install looked finished. Now the run installs no hook, prints `[warn] failed to install git hooks: git did not answer ...` naming the cause, and exits 1. — test: scripts/lib/git-deadline.test.mjs (the POSIX CI legs run the killed-git leg; it skips visibly on Windows, where a static scan that every git spawn passes a timeout stands in)
 - **`install.mjs` warns and exits 1 when it cannot set a git hook's mode, keep the mode of a backed-up hook, or remove the install manifest.** Those three failures were swallowed and the run exited 0. — test: scripts/lib/surface-failures.test.mjs (the manifest removal; the other two sit under its static scan that `install.mjs` and `verify.mjs` carry no empty catch)
+- **The Stop hook no longer deletes a temp file it did not create.** When writing a marker or the sweep stamp failed because a file of that name already existed (left by an earlier run, or planted), the cleanup removed that file. Now it removes only a temp that the same call created. — test: scripts/lib/hooks.test.mjs
+- **`install.mjs` reads its own checkout files through the bounded reader.** A settings template, `platform-configs/.coalmine.json` or `.claude-plugin/plugin.json` that is a link leading out of the checkout, not a regular file, or over the size limit is refused and never read. A refused template or settings file prints a warning that names it and exits 1; a refused `plugin.json` is recorded as version `0.0.0`. — test: scripts/lib/consistency-cli.test.mjs (it exercises the same reader through the consistency gate; no leg drives `install.mjs` itself), scripts/lib/read-census.mjs (the raw-read count)
+- **The installer judges a skill source the same way when it adopts a folder as when it installs one.** A link anywhere in the skill source now refuses the comparison, so an already present folder is not taken as the installer's own on the strength of it. — test: scripts/lib/render-link.test.mjs
+- **Maintainer ticket labels are out of the shipped skill text and the PowerShell fallback README.** They meant nothing to a reader. — test: scripts/lib/shipped-labels.test.mjs
 
 ## [3.28.13] - 2026-11-27
 
