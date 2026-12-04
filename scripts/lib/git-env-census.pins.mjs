@@ -22,6 +22,6 @@ export const ASYNC_GIT_PINS = [
   {
     rel: 'scripts/secret-gate.test.mjs',
     blob: 'bfc2eb4dcd5d569a5abae7f6bb5dffc841544beb',
-    why: "Its two async git spawns (hash-object -w --stdin, at lines 429 and 801, read at 1c7a36a, from 77eeb126 to 18842d60 at 78c53e6, from 18842d60 to f98cfc8a3fae at .github 90c1933, from f98cfc8a3fae to c99cabd2c18e at .github 1c7a36a, and from c99cabd2c18e to bcd5ce799c8d at .github ea92a58, and from bcd5ce799c8d to 236decad30dd at .github 1a5a941, and from 236decad30dd to bfc2eb4dcd5d at .github 3973e88; at 3973e88 the spawns sit at lines 430 and 812) each pass gitEnv(), the same canon filter; the canon census reads only spawnSync and execFileSync, so this spawn is unseen by it.",
+    why: "Its two async git spawns (hash-object -w --stdin, at lines 429 and 801, read at 1c7a36a, from 77eeb126 to 18842d60 at 78c53e6, from 18842d60 to f98cfc8a3fae at .github 90c1933, from f98cfc8a3fae to c99cabd2c18e at .github 1c7a36a, and from c99cabd2c18e to bcd5ce799c8d at .github ea92a58, and from bcd5ce799c8d to 236decad30dd at .github 1a5a941, and from 236decad30dd to bfc2eb4dcd5d at .github 3973e88; at 3973e88 the spawns sit at lines 430 and 812) each pass the test's own gitEnv(), an environment built from named keys only (no copy of process.env; GIT_CONFIG_NOSYSTEM and GIT_CEILING_DIRECTORIES are its only GIT_ names); the canon census reads only spawnSync and execFileSync, so this spawn is unseen by it.",
   },
 ];

@@ -20,7 +20,7 @@ export const ALLOWLIST = {
   'scripts/secret-gate.mjs': { count: 1, reason: "canon copy, the .github deputy's" },
   'scripts/lib/publish-release.mjs': { count: 1, reason: 'conversion owed, T-29q-1' },
   'scripts/lib/machine-reading.mjs': { count: 1, reason: "canon copy, the .github deputy's" },
-  'scripts/build-claude-ai-zips.mjs': { count: 2, reason: "canon copy, the .github deputy's; 34a re-copy at 3973e88 adds line 75 (readFileSync(fd), the staged copy, unbounded: courier row for the deputy)" },
+  'scripts/build-claude-ai-zips.mjs': { count: 2, reason: "canon copy, the .github deputy's; 34a re-copy at 3973e88 adds line 75 (readFileSync(fd) of the source file each copy stages, whole with no size cap: courier row for the deputy)" },
 };
 
 // Every .mjs under root/scripts, minus tests and the census itself, as repo-relative posix paths.
