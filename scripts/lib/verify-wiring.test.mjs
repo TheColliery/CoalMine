@@ -12,6 +12,26 @@ import { fileURLToPath } from 'node:url';
 import { listSkills } from './render.mjs';
 import { gitEnv } from './git-env.mjs';
 
+// T-31a-3 (36a pass 3): the kill-timeouts, sized from this file's measured run (n = 1, this box, 2026-12-04): the five tests ran
+// 3.2 s, 5.7 s, 7.0 s and 16.0 s (the slowest holds several spawns), so one verify.mjs spawn is far under 16 s. VERIFY_TIMEOUT_MS is
+// about 4x that slowest test and sits well inside the 120 s test clock; GIT_TIMEOUT_MS covers a git call on a fixture repo.
+// Every spawn keeps the env it inherits (NODE_OPTIONS, so the wave runner's heap cap reaches each child); only the clock is added.
+const VERIFY_TIMEOUT_MS = 60000;
+const GIT_TIMEOUT_MS = 30000;
+
+// T-31a-3 (36a pass 3): every spawn this file starts is bounded by a kill-timeout, so a hung child is killed and never waited on.
+// The check reads this file's own text (the house pattern of secret-gate.test.mjs): each spawnSync line must carry `timeout:`.
+test('T-31a-3: every spawn this file starts carries a kill-timeout (a hung child is killed, never waited on)', () => {
+  const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const calls = [...src.matchAll(/spawnSync\(/g)];
+  assert.ok(calls.length >= 6, `found ${calls.length} spawnSync calls`);
+  for (const m of calls) {
+    const line = src.slice(m.index, src.indexOf('\n', m.index));
+    const at = src.slice(0, m.index).split('\n').length;
+    assert.ok(/\btimeout:/.test(line), `line ${at}: no kill-timeout`);
+  }
+});
+
 const NL = String.fromCharCode(10);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -24,7 +44,7 @@ test('verify.mjs negative path: stale dist fails, clean copy passes', () => {
     for (const d of ['skills', 'plugin', 'scripts', '.claude-plugin', 'hooks', 'agents', 'commands', 'alt', 'plugin-src', 'assets']) {
       fs.cpSync(path.join(repo, d), path.join(tmp, d), { recursive: true });
     }
-    const run = () => spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8' });
+    const run = () => spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS });
 
     const clean = run();
     assert.equal(clean.status, 0, `pristine copy must PASS, got:\n${clean.stdout}${clean.stderr}`);
@@ -50,7 +70,7 @@ test('verify.mjs negative path: an over-cap .claude-plugin/plugin.json descripti
     for (const d of ['skills', 'plugin', 'scripts', '.claude-plugin', 'hooks', 'agents', 'commands', 'alt', 'plugin-src', 'assets']) {
       fs.cpSync(path.join(repo, d), path.join(tmp, d), { recursive: true });
     }
-    const run = () => spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8' });
+    const run = () => spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS });
 
     const clean = run();
     assert.equal(clean.status, 0, `pristine copy must PASS, got:\n${clean.stdout}${clean.stderr}`);
@@ -113,7 +133,7 @@ test('verify.mjs 2.10 config read-path: a bare-read line fails the WHOLE gate --
     fs.writeFileSync(path.join(tmp, 'platform-configs', 'planted.template'),
       'honor `.coalmine.json` at the project root if present' + NL);
 
-    const r = spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS });
     assert.equal(r.status, 1, 'a bare-read line must fail the whole gate, not just a module');
     assert.match(r.stdout, /FAIL commands[\/]planted\.md:\d+/,
       'the gate must name the file AND THE LINE -- per-mention granularity, not per-file');
@@ -142,7 +162,7 @@ test('verify.mjs 2.9 config-keys: an undeclared key named in a SKILL.md fails th
     const sk = path.join(tmp, 'skills', 'rot-canary', 'SKILL.md');
     fs.appendFileSync(sk, String.fromCharCode(10) + 'Set `noSuchTunable` to true.' + String.fromCharCode(10));
 
-    const r = spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS });
     assert.equal(r.status, 1, 'the planted key must fail the whole gate, not just a module');
     assert.match(r.stdout, /noSuchTunable/, 'and the gate must name the key it caught');
   } finally {
@@ -165,7 +185,7 @@ test('verify.mjs 2.8 dist-changelog: a dist change with no CHANGELOG entry fails
     fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), '# Changelog\n\n## [3.14.0] - 2026-01-01\n\n### Added\n- baseline\n');
 
     const git = (args) => {
-      const r = spawnSync('git', args, { cwd: tmp, env: gitEnv(path.dirname(tmp)), encoding: 'utf8' });
+      const r = spawnSync('git', args, { cwd: tmp, env: gitEnv(path.dirname(tmp)), encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
       if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr || r.error?.message}`);
       return r.stdout;
     };
@@ -186,7 +206,7 @@ test('verify.mjs 2.8 dist-changelog: a dist change with no CHANGELOG entry fails
     git(['commit', '-q', '-m', 'baseline']);
     git(['tag', 'v3.14.0']);
 
-    const run = () => spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8' });
+    const run = () => spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify.mjs')], { encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS });
 
     const clean = run();
     assert.equal(clean.status, 0, `freshly-tagged copy must PASS, got:\n${clean.stdout}${clean.stderr}`);
