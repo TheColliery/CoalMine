@@ -875,14 +875,34 @@ function readMarker(file) { // text, or null when absent / not a regular file / 
 function markerExists(file) { // lstat: a link or FIFO is "present" as an entry, but readMarker will refuse it
   try { fs.lstatSync(file); return true; } catch { return false; }
 }
+// The cleanup runs only once THIS call's exclusive create has succeeded: a create that fails with EEXIST made nothing,
+// so the name belongs to someone else (an earlier run, or a planted file) and must survive the failure.
 function writeMarkerAtomic(file, text) { // wx temp in the same dir, then rename over the entry (replaces a planted link, never writes through it)
   const tmp = `${file}.${process.pid}.tmp`;
+  let made = false;
   try {
-    fs.writeFileSync(tmp, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    made = true;
+    try { fs.writeSync(fd, text); } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
     return true;
   } catch {
-    try { fs.unlinkSync(tmp); } catch {}
+    if (made) { try { fs.unlinkSync(tmp); } catch {} }
+    return false;
+  }
+}
+// The sweep stamp: the same exclusive create, then a rename over the marker. Same rule as writeMarkerAtomic: the stamp is
+// removed only when this call's create made it, so a per-pid name another run or a planted file holds is never removed.
+function claimSweepStamp(stamp, marker) {
+  let made = false;
+  try {
+    const fd = fs.openSync(stamp, 'wx', 0o600);
+    made = true;
+    fs.closeSync(fd);
+    fs.renameSync(stamp, marker);
+    return true;
+  } catch {
+    if (made) { try { fs.unlinkSync(stamp); } catch {} }
     return false;
   }
 }
@@ -1077,7 +1097,7 @@ function sweepStale(canaryActive) {
       // above, not alert-appeasement: when the dir already exists, mkdir's `mode` is a no-op, so a
       // third party who pre-created `<tmp>/coalmine` world-writable leaves it permissive —
       // and in exactly that case this file's own default mode (0o666 & ~umask) is all that
-      // stands between the stamp and another user. `flag: 'wx'` stays and is doing separate
+      // stands between the stamp and another user. the exclusive `'wx'` open (in claimSweepStamp) stays and is doing separate
       // work (O_EXCL refuses a pre-planted name, link or not); it is not what mode replaces.
       // It also closes CodeQL js/insecure-temporary-file #66/#67 — and precisely: 0o600
       // SATISFIES THE QUERY'S OWN SINK PREDICATE (`isSecureMode` is `mode & 0o77 == 0`, the
@@ -1088,14 +1108,13 @@ function sweepStale(canaryActive) {
       // Re-derived from source: the predicate reads the mode argument ONLY — never the flag,
       // the dir's 0o700, the lstat guards, or filename randomness. A random suffix, the
       // other fix proposed for this, would not have closed it.
-      fs.writeFileSync(stamp, '', { flag: 'wx', mode: 0o600 });
-      fs.renameSync(stamp, marker);
+      // The exclusive create and the rename live in claimSweepStamp (markers partial): it removes the stamp only when
+      // its own create made it, so a stamp another run or a planted file holds is never removed (T-36a-3).
+      claimSweepStamp(stamp, marker);
     } catch {
-      // Never leave the per-pid temp behind (Phoenix #1). This covers the EXCEPTION path
-      // only — process death between the write and the rename escapes it (no in-process
-      // cleanup survives SIGKILL, scripts-quality.md's own stated limit), which is why the
-      // subdir sweep below also reaps a stale `.tmp` rather than only `*.marker` (INSPECT L3).
-      try { fs.unlinkSync(stamp); } catch {}
+      // mkdir or lstat failed before any claim, so no stamp of this call exists to remove. Process death between the
+      // create and the rename escapes the helper's cleanup (no in-process cleanup survives SIGKILL, scripts-quality.md's
+      // own stated limit), which is why the subdir sweep below also reaps a stale `.tmp` rather than only `*.marker` (INSPECT L3).
     }
     const staleDays = getTempSweepStaleDays();
     const cutoff = Date.now() - (staleDays * 24 * 60 * 60 * 1000);

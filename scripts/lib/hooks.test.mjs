@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { MAX_CONFIG_BYTES } from './repo-fs.mjs';
 import { startFifoWriter, withHomeReporter } from './test-sandbox.mjs';
@@ -2713,3 +2714,60 @@ for (const [copy, hookPath] of CAP_COPIES) {
     });
   }
 }
+
+// ─── 36a pass 2 (T-36a-3): a cleanup removes only a temp THIS call created ──────────
+// A name another run or a planted file already holds makes the exclusive create fail with EEXIST,
+// and a failed create made nothing, so its catch must not delete the name. The helpers are loaded
+// from the markers partial in THIS process, so process.pid is the pid they name their temp after.
+function loadMarkerHelpers() {
+  const src = fs.readFileSync(path.join(repo, 'hooks', '_shared', 'markers-write.js'), 'utf8');
+  // typeof, not a bare name: a helper the partial does not define yet is undefined here, so its own
+  // leg fails on its own assertion instead of every leg failing on a ReferenceError in the loader.
+  return vm.runInNewContext(`${src}\n({ writeMarkerAtomic, markerExists, claimSweepStamp: typeof claimSweepStamp === 'function' ? claimSweepStamp : undefined })`, { fs, process });
+}
+function withClaimDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-36a-claim-'));
+  try { return fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+test('36a claim: writeMarkerAtomic keeps a temp it could not create, and reports the failure', () => {
+  withClaimDir((dir) => {
+    const { writeMarkerAtomic } = loadMarkerHelpers();
+    const marker = path.join(dir, 'rot-canary-S1.marker');
+    const planted = `${marker}.${process.pid}.tmp`;
+    fs.writeFileSync(planted, 'planted by someone else');
+    assert.equal(writeMarkerAtomic(marker, 'x'), false, 'the call could not create its temp, so it reports failure');
+    assert.ok(fs.existsSync(planted), 'the planted temp survives: the cleanup removes only a temp this call created');
+    assert.equal(fs.readFileSync(planted, 'utf8'), 'planted by someone else', 'the planted bytes are untouched');
+    assert.equal(fs.existsSync(marker), false, 'no marker is written');
+  });
+});
+test('36a claim: writeMarkerAtomic writes the marker and leaves no temp when nothing is planted', () => {
+  withClaimDir((dir) => {
+    const { writeMarkerAtomic } = loadMarkerHelpers();
+    const marker = path.join(dir, 'rot-canary-S2.marker');
+    assert.equal(writeMarkerAtomic(marker, 'x'), true);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'x');
+    assert.equal(fs.existsSync(`${marker}.${process.pid}.tmp`), false, 'no temp left behind');
+  });
+});
+test('36a claim: claimSweepStamp keeps a stamp it could not create', () => {
+  withClaimDir((dir) => {
+    const { claimSweepStamp } = loadMarkerHelpers();
+    const marker = path.join(dir, 'rot-canary-sweep.marker');
+    const stamp = path.join(dir, `.sweep-${process.pid}.tmp`);
+    fs.writeFileSync(stamp, 'planted');
+    assert.equal(claimSweepStamp(stamp, marker), false, 'the call could not create the stamp, so it reports failure');
+    assert.ok(fs.existsSync(stamp), 'the planted stamp survives');
+    assert.equal(fs.existsSync(marker), false, 'the marker is not claimed');
+  });
+});
+test('36a claim: claimSweepStamp claims the marker and leaves no stamp when the stamp is free', () => {
+  withClaimDir((dir) => {
+    const { claimSweepStamp } = loadMarkerHelpers();
+    const marker = path.join(dir, 'rot-canary-sweep.marker');
+    const stamp = path.join(dir, `.sweep-${process.pid}.tmp`);
+    assert.equal(claimSweepStamp(stamp, marker), true);
+    assert.equal(fs.existsSync(marker), true, 'the marker is claimed');
+    assert.equal(fs.existsSync(stamp), false, 'no stamp is left behind');
+  });
+});
