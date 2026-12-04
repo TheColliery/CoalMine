@@ -292,7 +292,7 @@ test('15b sweep: an empty work folder whose installer is alive is kept, and an U
   assert.ok(fs.existsSync(path.join(parent, `.a.coalmine-tmp-${process.pid}`)));
 });
 
-test('15b sweep: the manifest temp FILE of a dead installer is removed; a live pid, a user file with a similar name, a non-numeric suffix and a link are kept', (t) => {
+test('15b sweep: the manifest temp FILE of a dead installer is removed; a live pid, a user file with a similar name and a non-numeric suffix are kept', (t) => {
   const sb = sandbox(t);
   const parent = path.join(sb.dir, 'skills'); fs.mkdirSync(parent);
   const M = '.coalmine-manifest.json';
@@ -300,13 +300,44 @@ test('15b sweep: the manifest temp FILE of a dead installer is removed; a live p
   fs.writeFileSync(path.join(parent, `${M}.coalmine-tmp-${process.pid}`), 'mine-alive');
   fs.writeFileSync(path.join(parent, `notes.txt.coalmine-tmp-${PID_DEAD}`), 'user file');
   fs.writeFileSync(path.join(parent, `${M}.coalmine-tmp-notapid`), 'x');
-  const outside = path.join(sb.dir, 'outside.txt'); fs.writeFileSync(outside, 'precious');
-  try { fs.symlinkSync(outside, path.join(parent, `${M}.coalmine-tmp-${PID_DEAD + 1}`), 'file'); } catch { t.diagnostic('file-symlink leg not run: no privilege on this box (read on CI)'); }
   assert.deepEqual(render.sweepInstallLeftovers(parent), [`${M}.coalmine-tmp-${PID_DEAD}`]);
   assert.ok(fs.existsSync(path.join(parent, `${M}.coalmine-tmp-${process.pid}`)));
   assert.ok(fs.existsSync(path.join(parent, `notes.txt.coalmine-tmp-${PID_DEAD}`)));
   assert.ok(fs.existsSync(path.join(parent, `${M}.coalmine-tmp-notapid`)));
-  assert.equal(fs.readFileSync(outside, 'utf8'), 'precious');
+});
+
+// T-31a-2 (36a pass 3): the file-link rule had one leg, and a diagnostic let it pass without the link where no link can be made.
+// Now it has two legs: a capability-free one (the listing reports the entry as a link, so the sweep must not unlink it, on every
+// volume), and a real-link leg that PROBES the capability and skips visibly where no file link can be made.
+test('15b sweep: a manifest temp name the listing reports as a LINK is kept, never unlinked (capability-free)', (t) => {
+  const sb = sandbox(t);
+  const parent = path.join(sb.dir, 'skills'); fs.mkdirSync(parent);
+  const name = `.coalmine-manifest.json.coalmine-tmp-${PID_DEAD + 1}`;
+  fs.writeFileSync(path.join(parent, name), 'a plain file on disk, reported as a link by the listing');
+  const realReaddir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, opts) => {
+    const out = realReaddir(dir, opts);
+    if (String(dir) !== parent || !(opts && opts.withFileTypes)) return out;
+    return out.map((d) => (d.name === name
+      ? { name: d.name, isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true }
+      : d));
+  });
+  assert.deepEqual(render.sweepInstallLeftovers(parent), []);
+  assert.ok(fs.existsSync(path.join(parent, name)), 'a link-reported entry is never unlinked');
+});
+
+test('15b sweep: a manifest temp name that is a real file LINK to outside is kept, and its target keeps its bytes (real link)', (t) => {
+  const sb = sandbox(t);
+  const parent = path.join(sb.dir, 'skills'); fs.mkdirSync(parent);
+  const probe = path.join(sb.dir, 'probe-target.txt'); fs.writeFileSync(probe, 'x');
+  try { fs.symlinkSync(probe, path.join(sb.dir, 'probe-link.txt'), 'file'); }
+  catch { t.skip('this volume cannot create a file link without privilege: the real-link leg is not run here'); return; }
+  const outside = path.join(sb.dir, 'outside.txt'); fs.writeFileSync(outside, 'precious');
+  const link = path.join(parent, `.coalmine-manifest.json.coalmine-tmp-${PID_DEAD + 1}`);
+  fs.symlinkSync(outside, link, 'file');
+  assert.deepEqual(render.sweepInstallLeftovers(parent), []);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link is kept');
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'precious', 'the link target keeps its bytes');
 });
 
 // A REAL other live process (not this one): a child that sleeps until the test ends. Its pid must keep both kinds of litter.
