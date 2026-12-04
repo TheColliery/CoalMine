@@ -136,6 +136,16 @@ function Resolve-AliasedArray {
   return $null
 }
 
+# 36a (T-34a-3): a finite JSON number. Booleans and strings are not numbers here, because PowerShell
+# would coerce them and let a junk value through the clamp below.
+function Test-FiniteNumber {
+  param($Value)
+  if ($Value -is [bool]) { return $false }
+  if (-not ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal])) { return $false }
+  $d = [double]$Value
+  return -not ([double]::IsNaN($d) -or [double]::IsInfinity($d))
+}
+
 function Load-CoalmineConfig {
   # Two-level (Node twin parity): global ~/.claude/.coalmine.json overlaid per key
   # by the project <gitroot>/.coalmine.json (project wins). __proto__/constructor/
@@ -245,6 +255,18 @@ function Load-CoalmineConfig {
   # disabled = quieter, the same QUIETEN-only direction hooks-safety.md section 9 already
   # requires of scanExcludePaths on the Node side (scanExcludePaths itself has no
   # PS consumer -- not ported).
+  # 36a (T-34a-3): autoScanFileCap / autoScanFileCapSlice clamp BY DIRECTION (Node twin: loadCfg). A
+  # project value may LOWER a cap or slice, never raise it above the global value, or above the schema
+  # default (10 and 5) when no valid global number is set. A non-numeric project value is dropped.
+  $capDefaults = @{ autoScanFileCap = 10; autoScanFileCapSlice = 5 }
+  foreach ($key in $capDefaults.Keys) {
+    $pp = if ($projectCfg) { $projectCfg.PSObject.Properties[$key] } else { $null }
+    if (-not $pp) { continue }
+    if (-not (Test-FiniteNumber $pp.Value)) { Restore-GlobalKey $merged $globalCfg $key $null; continue }
+    $gp = if ($globalCfg) { $globalCfg.PSObject.Properties[$key] } else { $null }
+    $ceiling = if ($gp -and (Test-FiniteNumber $gp.Value)) { [Math]::Max(1, [int][Math]::Floor([double]$gp.Value)) } else { $capDefaults[$key] }
+    $merged[$key] = [Math]::Min([Math]::Max(1, [int][Math]::Floor([double]$pp.Value)), $ceiling)
+  }
   $unionArrayKeys = @{ disabledCanaries = @{ default = @(); legacy = 'disable' } }
   foreach ($key in $unionArrayKeys.Keys) {
     $spec = $unionArrayKeys[$key]

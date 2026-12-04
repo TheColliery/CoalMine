@@ -2658,3 +2658,58 @@ test('clamp drops a junk project scanEverything: a global false is not escalated
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// ─── 36a (T-34a-3): autoScanFileCap / autoScanFileCapSlice clamp BY DIRECTION ──────────
+// A cloned repository's project .coalmine.json may LOWER the auto-scan cap and slice; it may
+// never RAISE them above the user's own global value, or above the schema default (10 and 5,
+// config-schema.mjs) when no valid global number is set. The notice's N is the effective SLICE
+// (the number of files actually scanned), and it prints only when the touched list exceeds the
+// effective cap. Each leg runs against BOTH shipped copies of the stop hook.
+const STOP_PLUGIN = path.join(repo, 'plugin', 'hooks', 'rot-canary-stop.js');
+const CAP_COPIES = [['hooks/', STOP], ['plugin/hooks/', STOP_PLUGIN]];
+function capNoticeN(hookPath, { global, project, files = 25 }) {
+  const tmp = mkTmp();
+  try {
+    if (global) {
+      fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'), JSON.stringify(global), 'utf8');
+    }
+    if (project) fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify(project), 'utf8');
+    const touched = [];
+    for (let i = 0; i < files; i++) {
+      const f = path.join(tmp, `cap-${String(i).padStart(2, '0')}.js`);
+      fs.writeFileSync(f, 'x');
+      touched.push(f);
+    }
+    fs.writeFileSync(path.join(tmp, 'coalmine', 'rot-canary-C36A.touched'), touched.join('\n') + '\n');
+    const r = runHook(hookPath, JSON.stringify({ session_id: 'C36A', stop_hook_active: false }), tmp);
+    assert.equal(r.status, 0);
+    if (!r.stdout || !r.stdout.trim()) return null;
+    const m = /capped at (\d+) files/.exec(JSON.parse(r.stdout).reason || '');
+    return m ? Number(m[1]) : null;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+// [name, global, project, files, expected notice N (null = no cap notice)]
+const CAP_CASES = [
+  // RED on today's code: a project value above the ceiling is honored.
+  ['no global: project slice 7 is clamped to the default slice 5', null, { autoScanFileCap: 1000, autoScanFileCapSlice: 7 }, 25, 5],
+  ['global cap 20 + slice 4 is the ceiling: project slice 7 clamps to 4', { autoScanFileCap: 20, autoScanFileCapSlice: 4 }, { autoScanFileCap: 1000, autoScanFileCapSlice: 7 }, 25, 4],
+  ['invalid global cap reads as the default: project slice 7 clamps to 5', { autoScanFileCap: 'junk' }, { autoScanFileCapSlice: 7 }, 25, 5],
+  ['no global: project cap 1000 is clamped to the default 10, so 11 files are capped', null, { autoScanFileCap: 1000 }, 11, 5],
+  ['no global: project cap 12.7 is clamped to the default 10, so 11 files are capped', null, { autoScanFileCap: 12.7 }, 11, 5],
+  // Controls: GREEN on today's code, must stay green.
+  ['no global: project cap 3 lowers the cap and is honored', null, { autoScanFileCap: 3 }, 25, 5],
+  ['no global: project slice 2 lowers the slice and is honored', null, { autoScanFileCapSlice: 2 }, 25, 2],
+  ['global raise with no project file stands: slice 8 from the user global', { autoScanFileCap: 20, autoScanFileCapSlice: 8 }, null, 25, 8],
+  ['project non-number cap is ignored: the default 10 stands, slice 2 honored', null, { autoScanFileCap: '1000', autoScanFileCapSlice: 2 }, 25, 2],
+  ['project null slice is ignored: the default slice 5 stands', null, { autoScanFileCapSlice: null }, 25, 5],
+];
+for (const [copy, hookPath] of CAP_COPIES) {
+  for (const [name, global, project, files, expected] of CAP_CASES) {
+    test(`36a cap clamp (${copy} copy): ${name}`, () => {
+      assert.equal(capNoticeN(hookPath, { global, project, files }), expected);
+    });
+  }
+}

@@ -214,6 +214,24 @@ Check 'autoFixMode: a project SAFE in another case is still lowered (the clamp d
 $af8 = Test-SaferMerge -GlobalCfg @{ autoFixMode = 'off' } -ProjectCfg @{ autoFixMode = 'safe' }
 Check 'autoFixMode: a global off and a project safe stays off' ($af8.autoFixMode -eq 'off')
 
+# ---- 36a (T-34a-3): autoScanFileCap / autoScanFileCapSlice clamp BY DIRECTION ----
+# A project value may LOWER the cap and slice, never RAISE them above the user's own global
+# value, or above the schema default (10 and 5) when no valid global number is set. Mirrors
+# the node legs in hooks.test.mjs (the '36a cap clamp' tests).
+$cap1 = Test-SaferMerge -GlobalCfg $null -ProjectCfg @{ autoScanFileCap = 1000; autoScanFileCapSlice = 7 }
+Check '36a cap clamp: no global, project slice 7 is clamped to the default 5' ($cap1.autoScanFileCapSlice -eq 5)
+Check '36a cap clamp: no global, project cap 1000 is clamped to the default 10' ($cap1.autoScanFileCap -eq 10)
+$cap2 = Test-SaferMerge -GlobalCfg @{ autoScanFileCap = 20; autoScanFileCapSlice = 4 } -ProjectCfg @{ autoScanFileCap = 1000; autoScanFileCapSlice = 7 }
+Check '36a cap clamp: global 20 and 4 are the ceiling, project 1000 and 7 clamp to 20 and 4' (($cap2.autoScanFileCap -eq 20) -and ($cap2.autoScanFileCapSlice -eq 4))
+$cap3 = Test-SaferMerge -GlobalCfg @{ autoScanFileCap = 'junk' } -ProjectCfg @{ autoScanFileCapSlice = 7 }
+Check '36a cap clamp: an invalid global cap reads as the default, project slice 7 clamps to 5' ($cap3.autoScanFileCapSlice -eq 5)
+$cap4 = Test-SaferMerge -GlobalCfg $null -ProjectCfg @{ autoScanFileCap = 12.7 }
+Check '36a cap clamp: project cap 12.7 clamps to the default 10' ($cap4.autoScanFileCap -eq 10)
+$cap5 = Test-SaferMerge -GlobalCfg $null -ProjectCfg @{ autoScanFileCap = 3; autoScanFileCapSlice = 2 }
+Check '36a cap clamp control: project lower cap 3 and slice 2 are honored' (($cap5.autoScanFileCap -eq 3) -and ($cap5.autoScanFileCapSlice -eq 2))
+$cap6 = Test-SaferMerge -GlobalCfg @{ autoScanFileCap = 20; autoScanFileCapSlice = 8 } -ProjectCfg $null
+Check '36a cap clamp control: a global raise with no project file stands' (($cap6.autoScanFileCap -eq 20) -and ($cap6.autoScanFileCapSlice -eq 8))
+
 Write-Host ''
 Write-Host "PS results: $pass passed, $fail failed, $skip skipped"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

@@ -560,6 +560,11 @@ const UNION_ARRAY_KEYS = {
   scanExcludePaths: { default: [] },
   disabledCanaries: { default: [], lower: true, legacy: 'disable' },
 };
+// 36a (T-34a-3): the auto-scan caps are NUMERIC and clamp BY DIRECTION (see loadCfg). The defaults
+// are config-schema.mjs's declared factory defaults, and they are the ceiling when no valid global
+// number is set. A project value may only LOWER a cap or slice, never raise it above that ceiling.
+const CAP_DEFAULTS = { autoScanFileCap: 10, autoScanFileCapSlice: 5 };
+const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
 // UMB-133 findings-back (INSPECT MEDIUM-1): loadCfg takes an OPTIONAL base — the directory the
 // project-config walk starts from. No argument = `process.cwd()`, exactly as before: that is the
 // rot-canary-touch/-stop call shape (PostToolUse/Stop, whose cwd semantics are not this unit's
@@ -640,6 +645,18 @@ function loadCfg(base) {
           Object.defineProperty(merged, 'autoFixNote', { value: { mode, from, lowered, ignored: pRaw !== undefined && !pValid }, enumerable: false }); // not a config key: the conductor and the stop hook format it (autoFixLine)
         }
       } catch {}
+      // 36a (T-34a-3): a cloned repository's project config may LOWER autoScanFileCap and
+      // autoScanFileCapSlice, never raise them above the user's own global value (or above
+      // CAP_DEFAULTS when no valid global number is set). A project value that is not a finite
+      // number is DROPPED, so the global layer (or the default) decides. Reaches every read.
+      for (const [key, def] of Object.entries(CAP_DEFAULTS)) {
+        const projectVal = projectCfg ? projectCfg[key] : undefined;
+        if (projectVal === undefined) continue; // project expressed no opinion
+        if (!isFiniteNum(projectVal)) { dropProject(merged, globalCfg, key, null); continue; }
+        const globalVal = globalCfg ? globalCfg[key] : undefined;
+        const ceiling = isFiniteNum(globalVal) ? Math.max(1, Math.floor(globalVal)) : def;
+        merged[key] = Math.min(Math.max(1, Math.floor(projectVal)), ceiling);
+      }
       // Same effective-value resolution as SAFER_ENUM above (via either the
       // new or legacy key name), but the safer direction for an array is
       // UNION (dedup), not "pick one side" — either side may add.
