@@ -31,6 +31,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { gitEnv } from './git-env.mjs';
+import { MAX_DOC_BYTES, readRepoFileBounded } from './repo-fs.mjs';
 
 // The two paths a version bump actually touches: the committed dist directory itself,
 // and the repo-root plugin.json (the version SOURCE — copied into plugin/.claude-plugin/
@@ -174,11 +175,10 @@ export function checkDistChangelog(repo) {
   if (changedPaths.length === 0) return [];
   const paths = formatPaths(changedPaths);
 
-  let changelog;
-  try {
-    changelog = fs.readFileSync(path.join(repo, 'CHANGELOG.md'), 'utf8');
-  } catch (e) {
-    return [{ level: 'FAIL', msg: `dist-changelog: plugin/ dist differs from ${tag} (${paths}) but CHANGELOG.md is unreadable: ${e.message}` }];
+  // Bounded: a link out of the checkout, a FIFO or an oversize file is refused, never blocked on.
+  const changelog = readRepoFileBounded(path.join(repo, 'CHANGELOG.md'), repo, MAX_DOC_BYTES);
+  if (changelog === null) {
+    return [{ level: 'FAIL', msg: `dist-changelog: plugin/ dist differs from ${tag} (${paths}) but CHANGELOG.md is unreadable: refused (absent, not a regular file inside the checkout, or over the size bound)` }];
   }
 
   const lines = changelog.split(/\r?\n/);

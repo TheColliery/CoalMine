@@ -14,14 +14,12 @@ const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 
 // The target state after item 3.2's conversions. Files converted in that group are absent: a raw read left in one is a violation.
 export const ALLOWLIST = {
-  'scripts/lib/consistency.mjs': { count: 7, reason: 'conversion owed, T-29q-1' },
+  'scripts/lib/consistency.mjs': { count: 3, reason: 'conversion owed, T-29q-1: the three reads left are targets.mjs, the README and plugin.json, the same class as the converted ones, not named by pass-3 T-36a-4' },
   'scripts/verify-release-shape.mjs': { count: 3, reason: "canon copy, the .github deputy's" },
-  'scripts/install.mjs': { count: 3, reason: 'conversion owed, T-29q-1' },
   'scripts/decide-upload.mjs': { count: 2, reason: "canon copy, the .github deputy's" },
   'scripts/secret-gate.mjs': { count: 1, reason: "canon copy, the .github deputy's" },
   'scripts/lib/publish-release.mjs': { count: 1, reason: 'conversion owed, T-29q-1' },
   'scripts/lib/machine-reading.mjs': { count: 1, reason: "canon copy, the .github deputy's" },
-  'scripts/lib/dist-changelog.mjs': { count: 1, reason: 'conversion owed, T-29q-1' },
   'scripts/build-claude-ai-zips.mjs': { count: 2, reason: "canon copy, the .github deputy's; 34a re-copy at 3973e88 adds line 75 (readFileSync(fd), the staged copy, unbounded: courier row for the deputy)" },
 };
 

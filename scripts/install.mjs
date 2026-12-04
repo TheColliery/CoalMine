@@ -93,7 +93,9 @@ function upsertConfig(destFile, tplFile) {
   try {
     const tplPath = path.join(platformDir, tplFile);
     if (!fs.existsSync(tplPath)) { console.warn(`  [warn] template not found: ${tplFile}`); return; }
-    const tplContent = fs.readFileSync(tplPath, 'utf8').trim();
+    const tplText = readRepoFileBounded(tplPath, repo, MAX_DOC_BYTES);
+    if (tplText === null) throw new Error(`template refused or absent: ${tplFile}`);
+    const tplContent = tplText.trim();
 
     const isHash = tplFile.includes('clinerules');
     const start  = isHash ? CM_START_HASH : CM_START;
@@ -716,7 +718,11 @@ function recordInstall(dest, installed, tr) {
 }
 
 function pluginVersion() {
-  try { return JSON.parse(fs.readFileSync(path.join(repo, '.claude-plugin', 'plugin.json'), 'utf8')).version ?? '0.0.0'; }
+  try {
+    const text = readRepoFileBounded(path.join(repo, '.claude-plugin', 'plugin.json'), repo, MAX_DOC_BYTES);
+    if (text === null) return '0.0.0';
+    return JSON.parse(text).version ?? '0.0.0';
+  }
   catch { return '0.0.0'; }
 }
 
@@ -846,7 +852,9 @@ function copyDefaultConfig() {
     // dangling link at the config path is refused, never written through.
     const cfgWhy = checkRepoWriteTarget(configDest, process.cwd());
     if (cfgWhy) { console.warn(refuseMsg(path.relative(process.cwd(), configDest), cfgWhy)); process.exitCode = 1; return; }
-    writeRepoFile(configDest, fs.readFileSync(path.join(repo, 'platform-configs', '.coalmine.json'), 'utf8'), process.cwd());
+    const cfgText = readRepoFileBounded(path.join(repo, 'platform-configs', '.coalmine.json'), repo, MAX_CONFIG_BYTES);
+    if (cfgText === null) throw new Error('platform-configs/.coalmine.json refused or absent');
+    writeRepoFile(configDest, cfgText, process.cwd());
     console.log(`  created default settings → ${configDest}`);
   } catch (err) {
     console.warn(`  [warn] failed to copy settings: ${err.message}`);

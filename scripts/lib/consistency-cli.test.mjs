@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { MAX_DOC_BYTES } from './repo-fs.mjs';
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'consistency.mjs');
 const ROOTS = ['.claude/rules/ecc', '.agents/rules/ecc'];
@@ -193,4 +194,33 @@ test('--base with no value exits non-zero with the usage line on stderr', (t) =>
   const res = run(['--base'], mkDir(t));
   assert.notEqual(res.status, 0, '--base needs its directory');
   assert.match(res.stderr, /Usage/);
+});
+
+// T-36a-4 (36a pass 3): the conductor read in consistency.mjs goes through the bounded reader. Leg A runs on every OS: an
+// oversize conductor is refused by name, where the raw read took it whole. Leg B is POSIX only: a FIFO at that path is
+// refused and never blocked on; it is skipped by name where mkfifo cannot be made.
+const CONDUCTOR = path.join('hooks', 'coalmine-conductor.js');
+
+function consistencyOn(copy, timeout) {
+  return spawnSync(process.execPath, [path.join(copy, 'scripts', 'consistency.mjs')], { cwd: copy, encoding: 'utf8', timeout });
+}
+
+test('T-36a-4: an oversize conductor is refused by name, not read whole', (t) => {
+  const copy = copyRepoUnder(mkDir(t));
+  fs.writeFileSync(path.join(copy, CONDUCTOR), Buffer.alloc(MAX_DOC_BYTES + 1, 0x61));
+  const res = consistencyOn(copy, 120000);
+  assert.equal(res.error, undefined, 'the gate did not finish: it blocked or ran past its timeout');
+  assert.equal(res.status, 1, 'the gate fails on a refused conductor');
+  assert.match(res.stdout + res.stderr, /hooks\/coalmine-conductor\.js unreadable: refused/);
+});
+
+test('T-36a-4: a FIFO where the conductor is read is refused, never blocked on (POSIX)', (t) => {
+  const copy = copyRepoUnder(mkDir(t));
+  const conductor = path.join(copy, CONDUCTOR);
+  fs.rmSync(conductor, { force: true });
+  if (spawnSync('mkfifo', [conductor]).status !== 0) { t.skip('no mkfifo on this platform'); return; }
+  const res = consistencyOn(copy, 60000);
+  assert.equal(res.error, undefined, 'the gate blocked on the FIFO until its timeout');
+  assert.equal(res.status, 1, 'the gate fails on a refused conductor');
+  assert.match(res.stdout + res.stderr, /hooks\/coalmine-conductor\.js unreadable: refused/);
 });

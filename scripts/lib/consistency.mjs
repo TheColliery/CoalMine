@@ -236,11 +236,10 @@ export function checkConductorCanaryCount(repo) {
     return [{ level: 'FAIL', msg: `consistency: cannot count skills/: ${e.message}` }];
   }
   const p = path.join(repo, 'hooks', 'coalmine-conductor.js');
-  let src;
-  try {
-    src = fs.readFileSync(p, 'utf8');
-  } catch (e) {
-    return [{ level: 'FAIL', msg: `consistency: hooks/coalmine-conductor.js unreadable: ${e.message}` }];
+  // Bounded, and type-checked on the open handle: a FIFO or a link out of the checkout is refused, never blocked on.
+  const src = readRepoFileBounded(p, repo, MAX_DOC_BYTES);
+  if (src === null) {
+    return [{ level: 'FAIL', msg: 'consistency: hooks/coalmine-conductor.js unreadable: refused (not a regular file inside the checkout, or over the size bound)' }];
   }
   const m = src.match(/\[CoalMine\]\s+(\d+)\s+quality canaries installed/);
   if (!m) {
@@ -321,7 +320,9 @@ export function checkVersionPins(repo) {
   for (const name of names) {
     const file = path.join(tplDir, name);
     let lines;
-    try { lines = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').split('\n'); } catch { continue; }
+    const body = readRepoFileBounded(file, repo, MAX_DOC_BYTES);
+    if (body === null) { out.push({ level: 'FAIL', msg: `consistency: ${path.relative(repo, file)} unreadable: refused (not a regular file inside the checkout, or over the size bound)` }); continue; }
+    lines = body.replace(/\r\n/g, '\n').split('\n');
     lines.forEach((line, i) => {
       if (!line.includes(VERSION_PIN_MARKER)) return;
       const at = `${path.relative(repo, file)}:${i + 1}`;
@@ -361,9 +362,9 @@ export function checkJsoncRegexSync(repo) {
   const literals = [];
   for (const rel of sources) {
     const p = path.join(repo, rel);
-    let body;
-    try { body = fs.readFileSync(p, 'utf8'); } catch (e) {
-      out.push({ level: 'FAIL', msg: `consistency: ${rel} unreadable for jsonc-stripper sync: ${e.message}` });
+    const body = readRepoFileBounded(p, repo, MAX_DOC_BYTES);
+    if (body === null) {
+      out.push({ level: 'FAIL', msg: `consistency: ${rel} unreadable for jsonc-stripper sync: refused (not a regular file inside the checkout, or over the size bound)` });
       return out;
     }
     const a = body.indexOf(JSONC_FN_START);
@@ -628,8 +629,8 @@ export function checkRuleStamps(repo) {
       continue;
     }
     for (const { abs: p } of files) {
-      let body;
-      try { body = fs.readFileSync(p, 'utf8'); } catch { continue; }
+      const body = readRepoFileBounded(p, repo, MAX_DOC_BYTES);
+      if (body === null) { out.push({ level: 'FAIL', msg: `consistency: ${path.relative(repo, p)} unreadable: refused (not a regular file inside the checkout, or over the size bound)` }); continue; }
       STAMP_OPEN.lastIndex = 0;
       let m;
       let bad = false;
