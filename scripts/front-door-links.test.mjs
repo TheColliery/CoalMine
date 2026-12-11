@@ -122,8 +122,15 @@ const CHILD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-home-'));
 after(() => fs.rmSync(CHILD_HOME, { recursive: true, force: true }));
 const childEnv = (extra = {}) => ({
   ...Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
-  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME,
   FRONT_DOOR_LINKS_TIMEOUT_MS: '60000', FRONT_DOOR_LINKS_RETRY_MS: '10', ...extra,
+  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME,
+});
+// A git child gets its own environment: the same named system keys, no system config, a search that stops at `ceiling`, and the sandbox home. Nothing a caller hands it is spread in,
+// so no GIT_ name of the operator (a hook exports GIT_DIR and GIT_INDEX_FILE) can reach it.
+const gitEnv = (ceiling = CHILD_HOME) => ({
+  ...Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: ceiling,
+  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME,
 });
 const run = (args, env = {}) => new Promise((resolve) => {
   const child = spawn(process.execPath, ['--max-old-space-size=512', CLI, ...args], { timeout: 60000, env: childEnv(env) });
@@ -166,6 +173,21 @@ const OLD_extractLinks = (text) => {
   return out;
 };
 const simplify = (links) => links.map((l) => [l.url, l.line]);
+// The two readers agree on every address with no ')' inside it. Where an address holds balanced parentheses (a shields.io badge whose label is "validated_(plugin_folder_...)") the old alternation stops at the first ')', while the
+// one-pass reader balances them (tested by name elsewhere). A file in a room's own tree can hold such an address, so the tree-wide comparison allows exactly that difference and nothing else: same count, same line, and an unequal
+// url only when the old one holds a '(' and is the one-pass url cut at its first ')'. A url with no ')' has no cut.
+const cutAsOld = (url) => { const close = url.indexOf(')'); return close === -1 ? null : url.slice(0, close); };
+const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (old[i][0].includes('(') && old[i][0] === cutAsOld(url))));
+const readersAgree = (text) => sameLinks(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)));
+
+// The files the tree-wide comparison reads: what git tracks, so the verdict is the same on every box. A walk of the disk reads every ignored scratch file too (CoalWash: 2,018 markdown files on disk, 19 tracked), and a clone
+// of the same commit then passes on one machine and fails on another. The stated fallback: where the root is no git tree, or git is absent or answers an error, walk the disk (no dot folder, no node_modules). Git's search upward stops at the root's parent (GIT_CEILING_DIRECTORIES), so a root with no .git of its own is not read from the tree around it.
+const walkMarkdown = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name.startsWith('.') || e.name === 'node_modules' ? [] : e.isDirectory() ? walkMarkdown(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
+const markdownToRead = (root) => {
+  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', '*.md'], { encoding: 'utf8', timeout: 30000, env: gitEnv(path.dirname(root)) });
+  if (r.error || r.status !== 0) return { source: 'walk', files: walkMarkdown(root) };
+  return { source: 'git', files: r.stdout.split('\0').filter(Boolean).map((f) => path.join(root, f)).filter((f) => fs.existsSync(f)) };
+};
 
 test('the link reader does linear work on the repeated <https:// shapes: steps per character stay bounded, and doubling the text at most doubles the steps', () => {
   const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n) };
@@ -194,12 +216,11 @@ test('positive control: a counted stand-in that rescans from every < is quadrati
 
 test('the one-pass reader returns the same links as the old alternation on every markdown file in this tree and on 3000 seeded texts', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const md = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name.startsWith('.') || e.name === 'node_modules' ? [] : e.isDirectory() ? md(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
-  const files = md(root);
+  const { files } = markdownToRead(root);
   assert.ok(files.length > 0, 'the walk found the markdown');
   for (const f of files) {
     const text = fs.readFileSync(f, 'utf8');
-    assert.deepEqual(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)), f);
+    assert.ok(readersAgree(text), f);
   }
   let seed = 7;
   const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
@@ -211,6 +232,70 @@ test('the one-pass reader returns the same links as the old alternation on every
     for (let j = 0; j < n; j++) s += pieces[Math.floor(rnd() * pieces.length)];
     assert.deepEqual(simplify(extractLinks(s)), simplify(OLD_extractLinks(s)), JSON.stringify(s));
   }
+});
+
+// A room whose README holds a badge address with parentheses inside it (CoalLedger's Antigravity badge; the first re-copy of the canon was blocked by it in CoalBoard, CoalHearth and CoalLedger): the tree-wide comparison above
+// used to demand equal urls, which the old alternation cannot give there. The fixture is that line. RED before: the strict comparison fails on it; the allowance holds it, and still refuses a real disagreement.
+test('the tree-wide comparison of the two readers allows an address with parentheses inside it, and only that difference', () => {
+  const badge = '![Antigravity: validated (plugin folder + directory install, agy 1.4.12)](https://img.shields.io/badge/Antigravity-validated_(plugin_folder_%2B_directory_install%2C_agy_1.4.12)-brightgreen)\n';
+  assert.notDeepEqual(simplify(extractLinks(badge)), simplify(OLD_extractLinks(badge)), 'the premise: the strict comparison fails on this line');
+  assert.equal(readersAgree(badge), true, 'the allowed difference');
+  assert.equal(readersAgree('see [x](https://ex.test/a) and [y](https://ex.test/b)\n'), true, 'no parenthesis: equal as before');
+  assert.equal(readersAgree('[x](https://ex.test/a(b)c)\n'), true, 'a prefix with a parenthesis is the allowance');
+  assert.equal(readersAgree('[x](https://ex.test/a(b)c)\n[y](https://ex.test/zzz)\n'), true, 'and the next link still compares');
+});
+
+// The allowance has rows that must be FALSE: with only true rows asserted, four mutants of the function all survived.
+test('the allowance of the tree-wide comparison refuses a real disagreement: a link more on one side, equal urls on different lines, an unequal url that is no prefix, a prefix whose longer url holds no parenthesis', () => {
+  const a = 'https://ex.test/a';
+  assert.equal(sameLinks([[a, 1]], [[a, 1]]), true, 'the control: one equal link');
+  assert.equal(sameLinks([[a, 1], [a + '2', 2]], [[a, 1]]), false, 'a link more on one side');
+  assert.equal(sameLinks([[a, 1]], [[a, 1], [a + '2', 2]]), false, 'a link more on the other side');
+  assert.equal(sameLinks([[a, 1]], [[a, 2]]), false, 'equal urls on different lines');
+  assert.equal(sameLinks([['https://ex.test/b(c)d', 1]], [[a, 1]]), false, 'an unequal url that is not a prefix');
+  assert.equal(sameLinks([[a + 'x', 1]], [[a, 1]]), false, 'a prefix whose longer url holds no parenthesis');
+  assert.equal(sameLinks([[a + '(b)c', 1]], [[a + '(b', 1]]), true, 'the one allowed difference: the old reader stops at the first closing parenthesis');
+  assert.equal(sameLinks([[a + '(b(c))d', 1]], [[a + '(b(c', 1]]), true, 'the same with nested parentheses');
+  assert.equal(sameLinks([[a + '(b)c', 1]], [[a, 1]]), false, 'a prefix shorter than that cut');
+  assert.equal(sameLinks([[a + '(bc', 1]], [[a + '(b', 1]]), false, 'a url with an opening parenthesis and no closing one has no cut');
+  assert.equal(sameLinks([[a + ')b', 1]], [[a, 1]]), false, 'a cut with no opening parenthesis before it');
+});
+
+// The tree-wide leg reads what git tracks (so a box's ignored scratch files do not change the verdict) and walks the disk only where the root is no git tree.
+const GIT_PROBE = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 10000, env: gitEnv() });
+test('the tree-wide leg reads the tracked markdown files only, and falls back to a walk of the disk where the root is no git tree', { skip: GIT_PROBE.status !== 0 && 'no git on this machine' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-md-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'tracked.md'), '[x](https://ex.test/a)\n');
+    fs.writeFileSync(path.join(dir, 'ignored.md'), '[x](https://ex.test/b)\n');
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored.md\n');
+    const names = (r) => r.files.map((f) => path.basename(f)).sort();
+    const noTree = markdownToRead(dir);
+    assert.equal(noTree.source, 'walk', 'no git tree: the fallback');
+    assert.deepEqual(names(noTree), ['ignored.md', 'tracked.md'], 'the walk reads both');
+    const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, env: gitEnv(path.dirname(dir)) });
+    assert.equal(git('init', '-q').status, 0);
+    assert.equal(git('add', '--', 'tracked.md', '.gitignore').status, 0);
+    const tree = markdownToRead(dir);
+    assert.equal(tree.source, 'git', 'a git tree: the tracked list');
+    assert.deepEqual(names(tree), ['tracked.md'], 'the ignored file is not read');
+    fs.rmSync(path.join(dir, 'tracked.md'));
+    assert.deepEqual(markdownToRead(dir).files, [], 'a tracked file deleted from the disk is not read');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A root that holds no .git of its own but sits INSIDE another git tree (a temp folder under a home folder kept in git; a copy of a room put untracked inside another checkout) is not a git tree for this leg: git's search upward
+// stops at the root's parent (GIT_CEILING_DIRECTORIES, as the gate's test does), so the leg walks the disk there and reads the root's own markdown, not the outer tree's tracked list.
+test('a root with no .git that sits inside another git tree is walked, not read from the outer tree (the ceiling stops git\'s search at the root\'s parent) -- RED before 2026-12-03', { skip: GIT_PROBE.status !== 0 && 'no git on this machine' }, () => {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-outer-'));
+  try {
+    assert.equal(spawnSync('git', ['-C', outer, 'init', '-q'], { encoding: 'utf8', timeout: 30000, env: gitEnv(path.dirname(outer)) }).status, 0);
+    const inner = path.join(outer, 'inner'); fs.mkdirSync(inner);
+    fs.writeFileSync(path.join(inner, 'a.md'), '[x](https://ex.test/a)\n');
+    const r = markdownToRead(inner);
+    assert.equal(r.source, 'walk', 'the outer tree is not this root\'s tree');
+    assert.deepEqual(r.files.map((f) => path.basename(f)), ['a.md'], 'the root\'s own markdown is read');
+  } finally { fs.rmSync(outer, { recursive: true, force: true }); }
 });
 
 // ---- the redirect chain honours the skip list, a control character never reaches a FAIL line raw, and a named file is read only as a
@@ -429,7 +514,7 @@ test('checkFiles: a blob link to a missing file stays a finding: the contents AP
 // A badge image says nothing about
 // the repository. shields.io answers 200 even for a repository that does not exist (measured 2026-11-27), so a badge can only fail this check on transport,
 // and a slow badge host turned rooms red with nothing broken in them (CoalFace run 45917054673, CoalLedger 45924433003, this repo 44878552404). So an IMAGE
-// destination whose host gives no answer, a 5xx or a 429 is a WARNING that does not fail the run; an image that answers 4xx, and every link, still fail it.
+// destination whose host gives no answer, a 5xx, a 408 or a 429 is a WARNING that does not fail the run; an image that answers any other 4xx, and every link, still fail it.
 const timeoutsFor = (prefixes, table = {}) => async (url) => {
   const u = String(url);
   if (prefixes.some((h) => u.startsWith(h))) throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
@@ -437,6 +522,94 @@ const timeoutsFor = (prefixes, table = {}) => async (url) => {
   return { status, headers: { get: () => null }, body: null };
 };
 const BADGE = 'https://img.shields.io/github/v/tag/TheColliery/CoalLedger?label=version&color=blue';
+// Run 48290220503 of TheColliery/.github: a badge host answered HTTP 408 (Request Timeout) from its own side, and the run went red on an image. A 408 is the host's own
+// timeout word, the same trouble as a no-answer timeout: it joins the one retry, and on an image after the retry it is a warning. On a link it is still a finding.
+// A fetch stub that answers the first `first` calls with the given status and every later call with `then`, and counts the calls.
+const sequenceFor = (first, then, n = 1) => {
+  const m = { calls: 0 };
+  m.fetchFn = async () => { m.calls++; return { status: m.calls <= n ? first : then, headers: { get: () => null }, body: null }; };
+  return m;
+};
+test('checkFiles: an image whose host answers 408 once and then 200 is retried and is neither a finding nor a warning', async () => {
+  const m = sequenceFor(408, 200);
+  const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 2, 'the 408 got the one retry');
+  assert.deepEqual(r.findings, []);
+  assert.deepEqual(r.warnings, []);
+});
+test('checkFiles: an image whose host answers 408 after the retry is a warning, never a finding, and is asked twice and no more', async () => {
+  const m = sequenceFor(408, 408, 99);
+  const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 2, 'one retry, not a second');
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.warnings.length, 1);
+  assert.match(r.warnings[0].message, /HTTP 408/);
+});
+test('checkFiles: a page LINK that answers 408 after the retry is still a finding', async () => {
+  const m = sequenceFor(408, 408, 99);
+  const r = await checkFiles([{ name: 'R.md', text: '[docs](https://docs.example.test/page)\n' }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 2, 'the link is retried once as well');
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /^HTTP 408/);
+  assert.deepEqual(r.warnings, []);
+});
+test('checkFiles: an image that answers 404 is asked once and stays a finding; the 408 change reaches no other 4xx', async () => {
+  for (const status of [404, 410, 403]) {
+    const m = sequenceFor(status, status, 99);
+    const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+    assert.equal(m.calls, 1, `${status} is not retried`);
+    assert.equal(r.findings.length, 1, `${status} is a finding`);
+    assert.deepEqual(r.warnings, []);
+  }
+});
+// What the 408 rule rules out, each held by a test: the pause before a 408's retry is the same one pause as before a 5xx's, a 408 is tolerated on an image and
+// never on a link, whichever host names it, a 408 does not open the REST fallback (that belongs to no answer and a 5xx), and a 429 is reported, never retried.
+test('checkFiles: the pause before a 408 is retried is one retryMs, the same as before a 5xx, and no longer', async () => {
+  for (const first of [408, 503]) {
+    const m = sequenceFor(first, 200);
+    const asked = [];
+    await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 7777, sleepFn: async (ms) => { asked.push(ms); } });
+    assert.deepEqual(asked, [7777], `${first}: one pause of retryMs before the one retry`);
+  }
+});
+test('checkFiles: with no sleepFn the retry still waits on a timer: a shorter one armed at the first fetch has fired by the second', async () => {
+  const m = sequenceFor(503, 200);
+  let shorter = false;
+  const atCall = [];
+  const fetchFn = (...args) => { if (!atCall.length) setTimeout(() => { shorter = true; }, 1); atCall.push(shorter); return m.fetchFn(...args); };
+  await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn, retryMs: 20 });
+  assert.deepEqual(atCall, [false, true], 'the pause is a timer of retryMs, not a bare tick');
+});
+test('checkFiles: a 408 on a LINK is a finding whichever host names it, a badge host included; only an IMAGE of that host is a warning', async () => {
+  const m = sequenceFor(408, 408, 99);
+  const r = await checkFiles([{ name: 'R.md', text: `[b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /^HTTP 408/);
+  assert.deepEqual(r.warnings, []);
+});
+test('checkFiles: a 408 from a github.com link does not open the REST fallback, which answers no answer and a 5xx only; a 504 on the same link still does', async () => {
+  let m = apiStub(() => 408, () => 200);
+  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
+  assert.deepEqual(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')), [], 'the API was not asked');
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /^HTTP 408/);
+  m = apiStub(() => 504, () => 200);
+  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
+  assert.equal(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')).length, 1, 'a 5xx is still answered through the API');
+  assert.deepEqual(r.findings, []);
+});
+test('checkFiles: a 429 is asked once and never retried, an image of that host a warning and a link a finding (the header says so; a retry would hammer a host that asked for room)', async () => {
+  let m = sequenceFor(429, 200, 99);
+  let r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 1, 'an image 429 is asked once');
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.warnings.length, 1);
+  m = sequenceFor(429, 200, 99);
+  r = await checkFiles([{ name: 'R.md', text: '[docs](https://docs.example.test/page)\n' }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 1, 'a link 429 is asked once');
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /rate limited/);
+});
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
   const ls = extractLinks(`[![version](${BADGE})](https://github.com/TheColliery/CoalLedger/releases)\n![plain](https://img.example.test/a.png)\n[page](https://docs.example.test/p)\n`);
   assert.deepEqual(ls.map((l) => [l.url, l.image === true]), [
@@ -486,7 +659,7 @@ test('CLI: an image warning is a WARN line, counted in the summary, and leaves t
     assert.match(l.stdout, /^FAIL .*SECURITY\.md:1: .*\/always-503: HTTP 503$/m);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// Only a host that times out, answers a 5xx or answers 429 makes an image a
+// Only a host that times out, answers a 5xx, answers 408 or answers 429 makes an image a
 // warning. A name that does not resolve, a refused connection or a bad certificate says the host is gone or broken, and the run fails on it.
 const failsWith = (code) => async () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(code), { code }) }); };
 test('checkFiles: an image whose host name does not resolve, refuses the connection or shows an expired certificate is a finding, never a warning', async () => {
@@ -883,6 +1056,14 @@ test('extractLinks: a fenced block inside a list item is code, read relative to 
   assert.deepEqual(extractLinks(`- item\n\n  \`\`\`\n  ${link}\nprose [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a line less indented than the item ends it, and its unclosed fence with it');
   assert.deepEqual(extractLinks(`1. Install:\n\n        \`\`\`sh\n    [x](https://ex.test/indented-code)\n`).map((l) => l.url), ['https://ex.test/indented-code'], 'five spaces past the item column is an indented code block, not a fence: the next line is prose');
   assert.deepEqual(extractLinks(`    \`\`\`\n${link}\n`).map((l) => l.url), ['https://ex.test/in-code'], 'at the top level four spaces is still no fence');
+});
+// Three branches of the list reader the test above leaves to luck (each was put back by hand as a mutant and seen to survive): an item ends at a line less indented than its column,
+// a tab is four columns wide, and a marker followed by five spaces or more starts an indented code block one space in, so the item's column stays small. Each case is read against the one answer that kills its mutant.
+test('extractLinks: a list item ends at a less indented line, a tab counts four columns, and a marker with five spaces after it keeps the item\'s column at two', () => {
+  const link = '[x](https://ex.test/in-code)';
+  assert.deepEqual(extractLinks(`1. item\n\nprose\n\n    \`\`\`\n    [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a paragraph at column 0 ends the item: a fence four spaces in after it is no fence (a reader whose item never ends hides the next line)');
+  assert.deepEqual(extractLinks(`1. a\n\tcontinued\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'a tab-indented line is four columns in, so it stays inside the item and the fence after it is read against the item\'s column (a reader that counts a tab as one column ends the item)');
+  assert.deepEqual(extractLinks(`-     code\n\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'five spaces after a marker: the item starts one space after it (column two), so a fence four spaces in is a fence (a reader that takes all five spaces as the item\'s indent ends it)');
 });
 // Two mutants of the engine's own rules that the tests above did not kill: a longer backtick run closes a code span, and a closing fence is accepted at any indent.
 test('extractLinks: a run of three never closes a span of two, and a four-space line inside a fence is not its closer', () => {

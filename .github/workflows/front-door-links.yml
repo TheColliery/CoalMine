@@ -4,7 +4,7 @@ name: front-door-links
 # link-check.yml checks the links INSIDE the repository; this one reads the links that LEAVE it, on every change to a front door and on a weekly
 # clock, because a docs page rots while the README stands still (six READMEs said "publishing soon" about pages that were live). The engine,
 # scripts/front-door-links.mjs, fails loud on a 404, a page that no longer answers, a redirect that drops the page a deep link names, and a
-# "publishing soon" note beside a page that is live. An image whose host times out, answers a server error or rate limits is a WARN line and a
+# "publishing soon" note beside a page that is live. An image whose host times out, answers a server error, answers 408 (its own request timeout) or rate limits is a WARN line and a
 # ::warning annotation that does not fail the run; before any warning it prints one ::notice titled front-door-links-count with both counts,
 # which the org's weekly watcher reads. It is copied from the canon (TheColliery/.github, templates/published-code) by blob.
 on:
@@ -47,13 +47,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The job id is the status-check context GitHub reports. `check` is link-check.yml's job and a required check in the rooms' rulesets, so this
+  # The job id is the status-check context GitHub reports. `check` is link-check.yml's job (a required check wherever a room's ruleset requires it), so this
   # job carries its own name: a required match must never be met by the wrong job. The name: equals the id, so the
   # context stays the same and zizmor's anonymous-definition is answered.
   front-door-links:
     name: front-door-links
     runs-on: ubuntu-latest
-    # testing.md: a finite clock. The engine gives each request 10 s, one retry after 2 s on a transient answer, so forty links that all time
+    # testing.md: a finite clock. The engine gives each request 10 s, one retry after 2 s on no answer, a 5xx or a 408, so forty links that all time
     # out twice take about 15 minutes; a front door that long is its own finding.
     timeout-minutes: 15
     steps:

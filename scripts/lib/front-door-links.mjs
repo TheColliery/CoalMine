@@ -10,9 +10,9 @@
 // · a redirect chain whose final path lost the last segment of a link TWO OR MORE segments deep (docs.example/tools/x -> docs.example/, the deep link
 // lost; a one-segment link may land on a site root, the shape of a stable entry link) · a "publishing soon" or "coming soon" note on the line of a link
 // whose page answers.
-// A WARNING, never a finding: an IMAGE destination (`![alt](url)`) whose host times out, answers a 5xx or answers
-// 429 after the retry. An image says nothing about the repository and only its host's transport can fail, so a slow host must not turn a run red; an
-// image that answers 4xx, or whose host name does not resolve, refuses the connection or shows a bad certificate, is still a finding, and so is every link.
+// A WARNING, never a finding: an IMAGE destination (`![alt](url)`) whose host times out, answers a 5xx, answers 408
+// (the host's own request timeout) or answers 429 after the retry. An image says nothing about the repository and only its host's transport can fail, so a slow host must not turn a run red; an
+// image that answers any other 4xx (a 404, a 403, a 410), or whose host name does not resolve, refuses the connection or shows a bad certificate, is still a finding, and so is every link.
 // A NAMED LIMIT of that rule: "times out" is read from the error's code (TIMEOUT_NAMES). When a host has several addresses and every attempt fails,
 // Node raises an aggregate whose code is its FIRST error's (lib/internal/errors.js, `this.code = errors[0]?.code`), so a slow host on a runner with no
 // route for the first address family can arrive as ENETUNREACH and fail the run as a host that is gone. The engine does not open the aggregate.
@@ -20,7 +20,7 @@
 // room's own link check) · a host on the caller's skip list (a placeholder or a host that refuses robots), whether the link names it or a redirect leads into it · a redirect to a sign-in page whose query
 // names the asked page (GitHub's /login?return_to=<the page>: a wall in front of the page, not a page that is gone).
 // Zero dependencies (Phoenix #2): global fetch. Requests run one at a time with a timeout each, and ONE retry after a pause when the answer was
-// transient (no answer, or a 5xx), so a weekly run never hammers a docs host. Every link is fetched once per run, however many lines name it.
+// no answer, a 5xx or a 408, so a weekly run never hammers a docs host. Every link is fetched once per run, however many lines name it.
 export const MAX_HOPS = 5;
 export const DEFAULT_TIMEOUT_MS = 10000;
 export const DEFAULT_RETRY_MS = 2000;
@@ -237,7 +237,9 @@ export function judge(link, result) {
 // (v22.x and v24.x) destroys the socket with ERR_SOCKET_CONNECTION_TIMEOUT. The pattern is anchored: a code that only contains a name is no timeout.
 const TIMEOUT_NAMES = /^(timeout|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT|ETIMEDOUT|ERR_SOCKET_CONNECTION_TIMEOUT)$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// No answer or a 5xx: the answers the REST fallback below answers for. A 408 is retried too (`retryable`) but is never sent to the API.
 const transient = (r) => r.status === 0 || (r.status >= 500 && r.status < 600);
+const retryable = (r) => transient(r) || r.status === 408;
 
 export const API_HOST = 'https://api.github.com';
 const API_HOSTNAME = new URL(API_HOST).hostname;
@@ -297,12 +299,12 @@ export async function viaApi(fetchFn, target, token, timeoutMs = DEFAULT_TIMEOUT
 /**
  * Check the outward links of named texts. `files` = [{ name, text }]. Returns { findings: [{ file, line, url, message }], warnings: [same shape], links: n }
  * with one fetch per distinct URL per run. `skipHosts` is an array of host names (lower-case) to leave alone, reported as skipped.
- * An IMAGE destination whose host timed out (any name in TIMEOUT_NAMES), answered a 5xx or a 429 after the retry is a WARNING, never a finding (main's
+ * An IMAGE destination whose host timed out (any name in TIMEOUT_NAMES), answered a 5xx, a 408 or a 429 after the retry is a WARNING, never a finding (main's
  * ruling); any other no-answer (a name that does not resolve, a refused connection, a bad certificate) is a finding: a badge image says
  * nothing about the repository (shields.io answers 200 for a repository that does not exist, measured 2026-11-27), so only its transport can fail, and a
- * slow badge host turned rooms red with nothing broken in them. An image that answers 4xx, and every link, still fail the run.
+ * slow badge host turned rooms red with nothing broken in them. An image that answers any other 4xx, and every link, still fail the run.
  */
-export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, retryMs = DEFAULT_RETRY_MS, maxHops = MAX_HOPS, skipHosts = [], token = '' } = {}) {
+export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, retryMs = DEFAULT_RETRY_MS, maxHops = MAX_HOPS, skipHosts = [], token = '', sleepFn = sleep } = {}) {
   const findings = [];
   const warnings = [];
   const seen = new Map();
@@ -317,7 +319,7 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       let result = seen.get(target.href);
       if (!result) {
         result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts });
-        if (transient(result)) { await sleep(retryMs); result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts }); }
+        if (retryable(result)) { await sleepFn(retryMs); result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts }); }
         // the REST fallback asks api.github.com: a caller who put that host on the skip list has said this check must never ask it
         if (transient(result) && token && !skipHosts.includes(API_HOSTNAME)) result = (await viaApi(fetchFn, target, token, timeoutMs)) || result;
         seen.set(target.href, result);
@@ -325,9 +327,9 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       if (result.skippedHost) { skipped.push(link.url); continue; }
       const message = judge(link, result);
       if (!message) continue;
-      // Only a host that times out, answers a 5xx or answers 429 is trouble an image may ride out. A name that does
+      // Only a host that times out, answers a 5xx, answers 408 or answers 429 is trouble an image may ride out. A name that does
       // not resolve, a refused connection or a bad certificate says the host is gone or broken, so the image fails the run like a link.
-      const hostTrouble = (result.status === 0 && TIMEOUT_NAMES.test(result.error)) || (result.status >= 500 && result.status < 600) || result.status === 429;
+      const hostTrouble = (result.status === 0 && TIMEOUT_NAMES.test(result.error)) || (result.status >= 500 && result.status < 600) || result.status === 408 || result.status === 429;
       (link.image && hostTrouble ? warnings : findings).push({ file: name, line: link.line, url: link.url, message });
     }
   }
