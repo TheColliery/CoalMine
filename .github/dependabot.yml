@@ -13,10 +13,20 @@ updates:
     commit-message:
       prefix: ci
     # Assign every bump PR to the maintainer -> a notification fires (assignment is
-    # a "participating" event, delivered at any watch level). Human still merges.
+    # a "participating" event, delivered at any watch level). A PR of patch and minor
+    # bumps merges itself once the required checks pass (dependabot-auto-merge.yml);
+    # one holding a major bump waits for a human.
     assignees:
       - HetCreep
-    # ONE weekly PR for every action bump, whatever its size. Two PRs that touch the same
+    # SkillEvaluator's pin is two things that must move together: the commit in the reusable workflow's uses: ref and the image
+    # digest beside it. Dependabot can move only the first, so it is told to leave this one; the repository moves the pair itself,
+    # by its own script or by hand. In a repository that does not call that workflow, this entry matches nothing.
+    ignore:
+      - dependency-name: "NVIDIA/SkillEvaluator/.github/workflows/evaluate-skills.yml"
+    # ONE weekly PR for every action version update, whatever its size. A security update is not in the group and not in
+    # the Thursday slot (applies-to defaults to version updates), and it opens only after Dependabot raises an alert.
+    # GitHub raises no alert for an action pinned to a commit SHA, so none opens for an action pinned that way.
+    # Two version-update PRs that touch the same
     # workflow file race: the first merges, the second is then behind main and GitHub
     # refuses its auto-merge (GITHUB_TOKEN may not write workflow content outside its own
     # diff). Any second group re-opens that race, so there is one. A group holding a major
