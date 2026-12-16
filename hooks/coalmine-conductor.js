@@ -1061,13 +1061,28 @@ function autoFixLine(cfg) {
   return `[CoalMine] autoFixMode in effect: ${a.mode} (${why})`;
 }
 
+// The rot-canary line is derived from the merged config, never printed as a constant: a scan that
+// will not run must not be promised (the session-start context is read by the agent as fact).
+function rotCanaryLine(cfg) {
+  const disabled = cfg ? (cfg.disabledCanaries !== undefined ? cfg.disabledCanaries : cfg.disable) : undefined;
+  if (Array.isArray(disabled) && (disabled.includes('rot-canary') || disabled.includes('all'))) {
+    return '- rot-canary: disabled in the config (disabledCanaries); no session-end auto-scan runs. Run it only when the user asks.';
+  }
+  const mode = cfg ? (cfg.rotCanaryMode !== undefined ? cfg.rotCanaryMode : cfg.mode) : undefined;
+  if (mode === 'off' || mode === 'manual') {
+    return `- rot-canary: the session-end auto-scan is off (rotCanaryMode: ${mode}). DEEP whole-repo scan only on request.`;
+  }
+  return CONDUCTOR_HEAD[1];
+}
+
 function buildLines(cfg, base) {
   let skipOnboarding = false;
   try { skipOnboarding = !!(cfg && cfg.skipOnboarding === true) || hasVerifiedStamp(findGitRoot(base)); } catch {}
   let notes = [];
   try { notes = configPathNotes(findGitRoot(base)); } catch {}
   try { const af = autoFixLine(cfg); if (af) notes.push('- ' + af); } catch {}
-  return skipOnboarding ? [...CONDUCTOR_HEAD, ...notes, ...CONDUCTOR_TAIL] : [...CONDUCTOR_HEAD, ONBOARDING, ...notes, ...CONDUCTOR_TAIL];
+  const head = [CONDUCTOR_HEAD[0], rotCanaryLine(cfg), ...CONDUCTOR_HEAD.slice(2)];
+  return skipOnboarding ? [...head, ...notes, ...CONDUCTOR_TAIL] : [...head, ONBOARDING, ...notes, ...CONDUCTOR_TAIL];
 }
 
 // UMB-133 (2026-09-21) — REPORT, never skip. A user who writes a project config

@@ -209,3 +209,47 @@ for (const copy of COPY_NAMES) {
     assert.ok(!typo.includes('safe'), 'a typo never reads as safe');
   });
 }
+
+// T-55m1-4: the session-start line about rot-canary is derived from the merged config, not a constant.
+for (const copy of COPY_NAMES) {
+  test(`[${copy}] the session-start rot-canary line says the scan is off when rotCanaryMode is off or manual, or disabledCanaries names it`, () => {
+    const off = [
+      sandbox(JSON.stringify({ rotCanaryMode: 'off' })),
+      sandbox(JSON.stringify({ rotCanaryMode: 'OFF' })),
+      sandbox(JSON.stringify({ rotCanaryMode: 'manual' })),
+      sandbox(JSON.stringify({ disabledCanaries: ['rot-canary'] })),
+      sandbox(JSON.stringify({ rotCanaryMode: 'auto' }), { rotCanaryMode: 'off' }),
+    ];
+    for (const tmp of off) {
+      try {
+        const out = conductorOut(copy, tmp);
+        assert.ok(out.includes('[CoalMine]'), 'the conductor still injects its context');
+        assert.ok(!out.includes('hooks auto-scan touched files'), 'no line promises a session-end scan that will not run');
+        assert.ok(out.includes('rot-canary'), 'the rot-canary line is still present, stating the state');
+      } finally { fs.rmSync(path.dirname(tmp), { recursive: true, force: true }); }
+    }
+  });
+
+  test(`[${copy}] the session-start rot-canary line keeps today's wording with no config and with rotCanaryMode auto`, () => {
+    for (const text of [undefined, JSON.stringify({ rotCanaryMode: 'auto' })]) {
+      const tmp = sandbox(text);
+      try { assert.ok(conductorOut(copy, tmp).includes('hooks auto-scan touched files'), 'the auto-scan line is kept when the scan runs'); }
+      finally { fs.rmSync(path.dirname(tmp), { recursive: true, force: true }); }
+    }
+  });
+
+  test(`[${copy}] the AG adapter path (argv event) uses the same line: off in the config, on with none`, () => {
+    const stdin = JSON.stringify({ workspacePaths: [] });
+    const offTmp = sandbox(JSON.stringify({ rotCanaryMode: 'off' }));
+    const onTmp = sandbox(undefined);
+    try {
+      const offOut = run(hookOf(copy, 'coalmine-conductor.js'), stdin, offTmp).stdout;
+      const onOut = run(hookOf(copy, 'coalmine-conductor.js'), stdin, onTmp).stdout;
+      assert.ok(!offOut.includes('hooks auto-scan touched files'), 'AG-path off: no auto-scan promise');
+      assert.ok(onOut.includes('hooks auto-scan touched files'), 'AG-path on: the auto-scan line stays');
+    } finally {
+      fs.rmSync(path.dirname(offTmp), { recursive: true, force: true });
+      fs.rmSync(path.dirname(onTmp), { recursive: true, force: true });
+    }
+  });
+}
