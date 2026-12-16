@@ -2,7 +2,9 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [3.28.15] - 2026-12-17
+
+The global config's off switch works in any letter case
 
 ### Fixed
 - **A global config's off switch works in any letter case.** A `rotCanaryMode` (or the older `mode`) of `"OFF"`, `"Off"`, `"MANUAL"` or `"Manual"` set only in `~/.claude/.coalmine.json` was ignored, and the session-end scan still ran. Now each on/off and mode key (`rotCanaryMode`, `enableConductor`, `updateMode`, `scanEverything`, `autoFixMode`) in the global config is read in any case. A value the key does not know, such as a typo, reads as its quiet value (`off` or `false`; `autoFixMode` reads `interactive`, which only offers a menu), and `null` reads as not set. A single canary name written without brackets in the global `disabledCanaries` works too. A project config still only lowers these keys. If you copied `rot-canary-stop.ps1` or `rot-canary-touch.ps1`, copy them again. — test: scripts/lib/global-enum.test.mjs, scripts/lib/ps-config.test.ps1, scripts/lib/ps-hooks.test.ps1
