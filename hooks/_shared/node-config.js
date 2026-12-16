@@ -499,9 +499,9 @@ function dropProject(merged, globalCfg, key, legacy) {
   }
 }
 const SAFER_ENUM = {
-  updateMode: { order: ['off', 'remind', 'ask', 'auto'], default: 'ask' },
-  enableConductor: { order: [false, true], default: true, legacy: 'conductor' }, // index 0 = safest; default = config-schema.mjs's declared factory default (README Configure table)
-  rotCanaryMode: { order: ['off', 'manual', 'auto'], default: 'auto', legacy: 'mode' },
+  updateMode: { order: ['off', 'remind', 'ask', 'auto'], default: 'ask', unknown: 'off' },
+  enableConductor: { order: [false, true], default: true, legacy: 'conductor', unknown: false }, // index 0 = safest; default = config-schema.mjs's declared factory default (README Configure table)
+  rotCanaryMode: { order: ['off', 'manual', 'auto'], default: 'auto', legacy: 'mode', unknown: 'off' },
   // scanEverything (CWK-057): boolean-as-enum-of-two, same shape as enableConductor but the
   // OPPOSITE polarity — here `true` is the LOUDER side (every scope cut off = more files
   // scanned = more tokens), so index 0 is `false`. §9's blast test decides the direction, not
@@ -511,11 +511,31 @@ const SAFER_ENUM = {
   // clamp a global away; only a project that sets the key is constrained, and it may still
   // QUIETEN (`true`→`false`). No legacy alias: the key is new, it has never shipped under
   // another name.
-  scanEverything: { order: [false, true], default: false },
+  scanEverything: { order: [false, true], default: false, unknown: false },
   // autoFixMode (16f, CWK2-044 row 17; the chief's ruling (a)): `safe` (auto-apply fixes) is the LOUDEST value, so index 0 is `off`. A project config may only move it toward
   // safer, `safe` counts only from the user's own global config, and an absent global is the schema default `interactive` (not "anything goes"). No legacy alias.
-  autoFixMode: { order: ['off', 'interactive', 'safe'], default: 'interactive' },
+  autoFixMode: { order: ['off', 'interactive', 'safe'], default: 'interactive', unknown: 'interactive' },
 };
+// The user's own GLOBAL config, canonicalized once right after it is read: a value in
+// any letter case, or a quoted boolean, becomes the known member; a value outside the enum (a
+// typo) becomes `unknown`, so a mistyped off switch never reads as consent to act; null reads as
+// absent. Each NAME (key and legacy) is folded in place, never merged into one.
+function canonGlobal(cfg) {
+  if (!cfg) return cfg;
+  const out = { ...cfg };
+  for (const [key, { order, unknown, legacy }] of Object.entries(SAFER_ENUM)) {
+    for (const name of legacy ? [key, legacy] : [key]) {
+      const v = out[name];
+      if (v === undefined) continue;
+      if (v === null) { delete out[name]; continue; }
+      const s = typeof v === 'object' ? '' : String(v).toLowerCase();
+      const hit = order.findIndex((m) => String(m) === s);
+      out[name] = hit === -1 ? unknown : order[hit];
+    }
+  }
+  for (const name of ['disabledCanaries', 'disable']) if (typeof out[name] === 'string') out[name] = [out[name]];
+  return out;
+}
 // UNION-MERGE KEYS (hooks-safety.md section 9): a strArr key here is QUIETEN-only —
 // more entries can only REDUCE what a hook acts on, never escalate spend/consent — so
 // the project layer may ADD to the global layer's list, never silently drop an entry
@@ -554,7 +574,8 @@ function loadCfg(base) {
   _cfgBase = key;
   _cfg = null;
   try {
-    const globalCfg = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+    const globalRaw = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+    const globalCfg = canonGlobal(globalRaw);
     const projRoot = findGitRoot(base === undefined ? process.cwd() : base);
     const projectCfg = readCfgFile(projectConfigPath(projRoot), projRoot);
     if (globalCfg || projectCfg) {
@@ -577,8 +598,7 @@ function loadCfg(base) {
         if (projectVal === undefined) continue; // project expressed no opinion via either name
         const globalVal = via(globalCfg, key, legacy);
         const globalValue = globalVal !== undefined ? globalVal : def;
-        const gi0 = order.indexOf(fold(globalValue));
-        const gi = gi0 === -1 ? order.indexOf(def) : gi0; // an unknown GLOBAL value reads as the schema default
+        const gi = order.indexOf(fold(globalValue)); // canonGlobal left only members (or nothing), so this is never -1
         const pi = order.indexOf(fold(projectVal));
         if (pi === -1) {
           // R13 / CWK-158 item 1 + CWK-141 (1): an unknown or ill-typed PROJECT value (null, a
@@ -605,7 +625,7 @@ function loadCfg(base) {
       // 16f row 17: what the merge decided for autoFixMode, for autoFixLine() in the conductor and the stop hook. Only when a config sets the key at all.
       try {
         const spec = SAFER_ENUM.autoFixMode;
-        const gRaw = globalCfg ? globalCfg.autoFixMode : undefined;
+        const gRaw = globalRaw ? globalRaw.autoFixMode : undefined;
         const pRaw = projectCfg ? projectCfg.autoFixMode : undefined;
         if (gRaw !== undefined || pRaw !== undefined) {
           const m = fold(merged.autoFixMode);

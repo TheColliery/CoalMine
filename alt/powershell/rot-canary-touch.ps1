@@ -99,6 +99,35 @@ function Read-CoalmineConfigFile {
   }
 }
 
+function Get-CanonicalGlobal {
+  # Node parity: canonGlobal in hooks/_shared/node-config.js. The user's own GLOBAL
+  # config, canonicalized once right after it is read: a value in any letter case becomes the
+  # known member, a typo becomes `unknown` (a mistyped off switch never reads as consent), and
+  # null is removed. Each NAME (key and legacy) is folded in place, never merged into one.
+  param($Cfg, $SaferEnum)
+  if ($null -eq $Cfg) { return $null }
+  $out = [ordered]@{}
+  foreach ($prop in $Cfg.PSObject.Properties) { $out[$prop.Name] = $prop.Value }
+  foreach ($key in $SaferEnum.Keys) {
+    $spec = $SaferEnum[$key]
+    foreach ($name in @($key, $spec.legacy)) {
+      if (-not $name -or -not $out.Contains($name)) { continue }
+      $v = $out[$name]
+      if ($null -eq $v) { $out.Remove($name); continue }
+      $hit = -1
+      if ($spec.order[0] -is [bool]) {
+        $t = ([string]$v).ToLower()
+        if ($t -eq 'true') { $hit = [array]::IndexOf($spec.order, $true) }
+        elseif ($t -eq 'false') { $hit = [array]::IndexOf($spec.order, $false) }
+      } elseif ($v -is [string]) {
+        $hit = [array]::IndexOf($spec.order, $v.ToLower())
+      }
+      $out[$name] = if ($hit -eq -1) { $spec.unknown } else { $spec.order[$hit] }
+    }
+  }
+  return [PSCustomObject]$out
+}
+
 function Resolve-Aliased {
   # Effective scalar value for $Key, preferring the new name -- matches every read
   # site's own `if ($null -ne $cfg.X) {...} else {$cfg.legacyX}` chain. Needed
@@ -213,7 +242,14 @@ function Load-CoalmineConfig {
   # value is stored as-is (not canonicalized to $order[i]) -- the K1 storage-trap
   # fix Node needed (a raw-cased winner reaching a strict === consumer) protects
   # against nothing reachable on this platform's own case-insensitive operators.
-  $globalCfg = Read-CoalmineConfigFile (Join-Path (Join-Path $env:USERPROFILE '.claude') '.coalmine.json')
+  # The enum table lives here, above the global read, because Get-CanonicalGlobal needs it.
+  $saferEnum = @{
+    updateMode = @{ order = @('off', 'remind', 'ask', 'auto'); default = 'ask'; unknown = 'off' } # index 0 = safest; default = config-schema.mjs's declared factory default
+    rotCanaryMode = @{ order = @('off', 'manual', 'auto'); default = 'auto'; legacy = 'mode'; unknown = 'off' }
+    enableConductor = @{ order = @($false, $true); default = $true; legacy = 'conductor'; unknown = $false } # boolean pair -- compared directly below, never .ToLower()'d
+    autoFixMode = @{ order = @('off', 'interactive', 'safe'); default = 'interactive'; unknown = 'interactive' } # `safe` is the loudest: index 0 = off (16f row 17, Node parity)
+  }
+  $globalCfg = Get-CanonicalGlobal (Read-CoalmineConfigFile (Join-Path (Join-Path $env:USERPROFILE '.claude') '.coalmine.json')) $saferEnum
   $projRoot = Find-GitRoot
   $projectCfg = Read-CoalmineConfigFile (Join-Path $projRoot '.coalmine.json') $projRoot
   if (-not $globalCfg -and -not $projectCfg) { return $null }
@@ -230,12 +266,7 @@ function Load-CoalmineConfig {
   # Case-fold both sides before the ordered lookup so a differently-cased project
   # value cannot dodge the CLAMP DECISION (irrelevant to the STORED result on
   # this platform - see the header note above).
-  $saferEnum = @{
-    updateMode = @{ order = @('off', 'remind', 'ask', 'auto'); default = 'ask' } # index 0 = safest; default = config-schema.mjs's declared factory default
-    rotCanaryMode = @{ order = @('off', 'manual', 'auto'); default = 'auto'; legacy = 'mode' }
-    enableConductor = @{ order = @($false, $true); default = $true; legacy = 'conductor' } # boolean pair -- compared directly below, never .ToLower()'d
-    autoFixMode = @{ order = @('off', 'interactive', 'safe'); default = 'interactive' } # `safe` is the loudest: index 0 = off (16f row 17, Node parity)
-  }
+
   foreach ($key in $saferEnum.Keys) {
     $spec = $saferEnum[$key]
     $projectVal = Resolve-Aliased $projectCfg $key $spec.legacy

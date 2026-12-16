@@ -205,5 +205,17 @@ try {
 } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Host ''
+# ── T-55m1-1: a GLOBAL-only typo reads as off in the real Stop hook (Node parity; PS -eq already folds case) ──
+$sb = New-Sandbox
+try {
+  New-Item -ItemType Directory -Path (Join-Path $sb.Root '.claude') -Force | Out-Null
+  '{"rotCanaryMode":"offf"}' | Set-Content -Path (Join-Path (Join-Path $sb.Root '.claude') '.coalmine.json') -Encoding UTF8
+  $codeFile = Join-Path $sb.Root 'g.js'
+  'const g = 1;' | Set-Content -Path $codeFile -Encoding UTF8
+  Set-Content -Path (Join-Path $sb.Temp 'rot-canary-PSGE.touched') -Value ($codeFile + "`r`n") -Encoding UTF8
+  $rs = Invoke-Hook $stop (@{ session_id = 'PSGE'; stop_hook_active = $false } | ConvertTo-Json -Compress) $sb
+  Check 'stop: a GLOBAL rotCanaryMode typo "offf" emits no nudge' ([string]::IsNullOrEmpty($rs.StdOut.Trim()))
+} finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+
 Write-Host "PS hook results: $pass passed, $fail failed"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

@@ -233,5 +233,19 @@ $cap6 = Test-SaferMerge -GlobalCfg @{ autoScanFileCap = 20; autoScanFileCapSlice
 Check '36a cap clamp control: a global raise with no project file stands' (($cap6.autoScanFileCap -eq 20) -and ($cap6.autoScanFileCapSlice -eq 8))
 
 Write-Host ''
+# ---- T-55m1-1: a GLOBAL-only value in any letter case, a typo, and null (Node parity: canonGlobal) ----
+# -ceq, not -eq: PowerShell -eq folds case, so only -ceq proves the STORED value is the canonical member.
+$g1 = Test-SaferMerge -GlobalCfg @{ rotCanaryMode = 'OFF' } -ProjectCfg $null
+Check 'global-enum: a global-only rotCanaryMode "OFF" is stored as the canonical off' ($g1.rotCanaryMode -ceq 'off')
+$g2 = Test-SaferMerge -GlobalCfg @{ mode = 'Manual' } -ProjectCfg $null
+Check 'global-enum: a global-only legacy mode "Manual" is stored as the canonical manual' ($g2.mode -ceq 'manual')
+$g3 = Test-SaferMerge -GlobalCfg @{ rotCanaryMode = 'offf' } -ProjectCfg $null
+Check 'global-enum: a typo global rotCanaryMode is stored as off, not the auto default' ($g3.rotCanaryMode -ceq 'off')
+$g4 = Test-SaferMerge -GlobalCfg @{ rotCanaryMode = $null } -ProjectCfg $null
+Check 'global-enum: a null global rotCanaryMode reads as absent' ($null -eq $g4.rotCanaryMode)
+$g5 = Test-SaferMerge -GlobalCfg @{ enableConductor = 'FALSE' } -ProjectCfg @{ enableConductor = $true }
+Check 'global-enum: a global "FALSE" enableConductor holds against a project true' ($g5.enableConductor -eq $false)
+$g6 = Test-SaferMerge -GlobalCfg @{ rotCanaryMode = 'OFF' } -ProjectCfg @{ rotCanaryMode = 'auto' }
+Check 'global-enum: a global "OFF" holds against a project auto (clamp not weakened)' ($g6.rotCanaryMode -ceq 'off')
 Write-Host "PS results: $pass passed, $fail failed, $skip skipped"
 if ($fail -gt 0) { exit 1 } else { exit 0 }
