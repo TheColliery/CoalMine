@@ -579,7 +579,10 @@ function canonGlobal(cfg) {
       out[name] = hit === -1 ? unknown : order[hit];
     }
   }
-  for (const name of ['disabledCanaries', 'disable']) if (typeof out[name] === 'string') out[name] = [out[name]];
+  for (const name of ['disabledCanaries', 'disable']) {
+    if (out[name] === null) delete out[name];
+    else if (typeof out[name] === 'string') out[name] = [out[name]]; // one name written without the brackets
+  }
   return out;
 }
 // UNION-MERGE KEYS (hooks-safety.md section 9): a strArr key here is QUIETEN-only —

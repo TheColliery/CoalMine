@@ -99,6 +99,6 @@ test('hooks/ and plugin/hooks/ carry the same autoFixMode behaviour (the plugin 
 
 test('the touch hook carries the merge clamp but not the emit (it never reads the value)', () => {
   const touch = fs.readFileSync(path.join(repo, 'hooks', 'rot-canary-touch.js'), 'utf8');
-  assert.match(touch, /autoFixMode: \{ order: \['off', 'interactive', 'safe'\], default: 'interactive'(, unknown: 'interactive')? \}/); // the table may carry the global typo member (T-55m1-1)
+  assert.match(touch, /autoFixMode: \{ order: \['off', 'interactive', 'safe'\], default: 'interactive', unknown: 'interactive' \}/); // the table carries its unknown member (T-55m1-1)
   assert.ok(!/function autoFixLine/.test(touch), 'no unused autoFixLine in the touch hook (a CodeQL unused-function finding)');
 });

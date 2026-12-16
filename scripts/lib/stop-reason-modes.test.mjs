@@ -147,7 +147,7 @@ function loadFixClause() {
   const fnAt = src.indexOf('function fixClause(');
   assert.ok(start >= 0 && fnAt > start, 'the hook still defines FIX_SORT and fixClause');
   const end = src.indexOf('\n}\n', fnAt) + 3;
-  assert.match(src, /autoFixMode: \{ order: \['off', 'interactive', 'safe'\], default: 'interactive'(, unknown: 'interactive')? \}/, 'SAFER_ENUM.autoFixMode default is interactive');
+  assert.match(src, /autoFixMode: \{ order: \['off', 'interactive', 'safe'\], default: 'interactive', unknown: 'interactive' \}/, 'SAFER_ENUM.autoFixMode default is interactive');
   const ctx = vm.createContext({ SAFER_ENUM: { autoFixMode: { order: ['off', 'interactive', 'safe'], default: 'interactive' } } });
   return vm.runInContext(`${src.slice(start, end)}\nfixClause;`, ctx);
 }

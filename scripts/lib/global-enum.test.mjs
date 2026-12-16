@@ -20,10 +20,11 @@ const COPIES = {
 };
 const hookOf = (copy, name) => path.join(COPIES[copy], name);
 
-function run(script, input, tmp) {
-  return spawnSync(process.execPath, [script], {
+function run(script, input, tmp, args = []) {
+  return spawnSync(process.execPath, [script, ...args], {
     input,
     encoding: 'utf8',
+    timeout: 60000,
     cwd: tmp,
     env: { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, USERPROFILE: tmp, HOME: tmp },
   });
@@ -95,7 +96,7 @@ for (const copy of COPY_NAMES) {
   test(`[${copy}] rotCanaryMode: the touch hook records nothing for a global OFF in any case or a typo, and a MANUAL records what lowercase manual records`, () => {
     const lower = sandbox(JSON.stringify({ rotCanaryMode: 'manual' }));
     let baseline;
-    try { baseline = touchRecord(copy, lower); } finally { fs.rmSync(lower, { recursive: true, force: true }); }
+    try { baseline = touchRecord(copy, lower); } finally { fs.rmSync(path.dirname(lower), { recursive: true, force: true }); }
     for (const v of ['OFF', 'Off', 'offf']) {
       const tmp = sandbox(JSON.stringify({ rotCanaryMode: v }));
       try { assert.equal(touchRecord(copy, tmp), '', `touch must record nothing for global ${JSON.stringify(v)}`); }
@@ -103,7 +104,7 @@ for (const copy of COPY_NAMES) {
     }
     const upper = sandbox(JSON.stringify({ rotCanaryMode: 'MANUAL' }));
     try { assert.equal(touchRecord(copy, upper) !== '', baseline !== '', 'MANUAL must behave as lowercase manual'); }
-    finally { fs.rmSync(upper, { recursive: true, force: true }); }
+    finally { fs.rmSync(path.dirname(upper), { recursive: true, force: true }); }
   });
 
   test(`[${copy}] positive twin: with no config, and with a global AUTO, the touch hook records and the stop hook blocks`, () => {
@@ -141,10 +142,10 @@ for (const copy of COPY_NAMES) {
     }
     const remind = sandbox(JSON.stringify({ updateMode: 'REMIND' }));
     try { assert.ok(conductorOut(copy, remind).includes('CoalMine self-update reminder'), 'REMIND acts as remind'); }
-    finally { fs.rmSync(remind, { recursive: true, force: true }); }
+    finally { fs.rmSync(path.dirname(remind), { recursive: true, force: true }); }
     const absent = sandbox(JSON.stringify({ updateMode: null }));
     try { assert.ok(conductorOut(copy, absent).includes('CoalMine self-update'), 'updateMode null reads as absent: the factory ask directive is injected'); }
-    finally { fs.rmSync(absent, { recursive: true, force: true }); }
+    finally { fs.rmSync(path.dirname(absent), { recursive: true, force: true }); }
   });
 
   test(`[${copy}] disabledCanaries: an upper-case name, a bare string and the legacy disable key silence the Stop hook`, () => {
@@ -238,18 +239,25 @@ for (const copy of COPY_NAMES) {
     }
   });
 
-  test(`[${copy}] the AG adapter path (argv event) uses the same line: off in the config, on with none`, () => {
-    const stdin = JSON.stringify({ workspacePaths: [] });
-    const offTmp = sandbox(JSON.stringify({ rotCanaryMode: 'off' }));
-    const onTmp = sandbox(undefined);
-    try {
-      const offOut = run(hookOf(copy, 'coalmine-conductor.js'), stdin, offTmp).stdout;
-      const onOut = run(hookOf(copy, 'coalmine-conductor.js'), stdin, onTmp).stdout;
-      assert.ok(!offOut.includes('hooks auto-scan touched files'), 'AG-path off: no auto-scan promise');
-      assert.ok(onOut.includes('hooks auto-scan touched files'), 'AG-path on: the auto-scan line stays');
-    } finally {
-      fs.rmSync(path.dirname(offTmp), { recursive: true, force: true });
-      fs.rmSync(path.dirname(onTmp), { recursive: true, force: true });
+  test(`[${copy}] the Antigravity and Gemini adapters use the same line: off in the config, on with none`, () => {
+    for (const [event, shape, payload] of [
+      ['PreInvocation', 'injectSteps', { conversationId: 'GE-AG', workspacePaths: [] }],
+      ['SessionStart', 'hookSpecificOutput', {}],
+    ]) {
+      for (const [globalText, promised] of [[JSON.stringify({ rotCanaryMode: 'off' }), false], [undefined, true]]) {
+        const tmp = sandbox(globalText);
+        try {
+          const out = run(hookOf(copy, 'coalmine-conductor.js'), JSON.stringify(payload), tmp, [event]).stdout;
+          assert.ok(out.includes(shape), `${event}: the adapter answered in its own shape`);
+          assert.equal(out.includes('hooks auto-scan touched files'), promised, `${event}: global ${globalText}`);
+        } finally { fs.rmSync(path.dirname(tmp), { recursive: true, force: true }); }
+      }
     }
+  });
+
+  test(`[${copy}] a global null disabledCanaries does not hide the legacy disable name`, () => {
+    const tmp = sandbox(JSON.stringify({ disabledCanaries: null, disable: ['rot-canary'] }));
+    try { assert.equal(stopOut(copy, tmp), '', 'the legacy disable still silences the Stop hook'); }
+    finally { fs.rmSync(path.dirname(tmp), { recursive: true, force: true }); }
   });
 }
