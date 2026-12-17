@@ -2,6 +2,29 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.28.16] - 2026-12-17
+
+A folder above the one you opened counts as the project only when it is yours
+
+### Security
+- **Outside your home folder, a folder above the one the session started in no longer decides the project folder, its CoalMine config or the rule files the conductor reads, unless it can be confirmed as yours.** Affected: from `v3.3.0` through `v3.28.15`; fixed in this version.
+  - A `.git` above the start folder counts only when you own both the folder and the `.git`. On Windows no owner can be read, so none counts there. A `.git` in the start folder itself still counts.
+  - A CoalMine config file no longer marks a project outside your home folder; only a `.git` does. A config in the folder you opened is still read when no `.git` that counts sits above it; otherwise move it to the folder with that `.git`, or run `git init` in the folder you opened.
+  - When the start folder is below a repository's top folder and nothing above it counts, you lose the following from that folder:
+    - its config, every key, including switches that turn a canary off;
+    - the rule-freshness check over its `AGENTS.md`, `STANDARDS.md` and `.claude/rules`;
+    - the onboarding check over the same files, so onboarding may be offered again;
+    - the `MEMORY.md` reminder;
+    - the language guessed from its docs;
+    - its folder as the base `scanExcludePaths` and test folders are matched against;
+    - its folder as the place `configure.mjs` writes the project config.
+  - To use a repository's config, start the session in the repository's top folder, the one with the `.git`. On macOS and Linux a repository you own still counts from its subfolders. For a folder with no `.git` yet, run `git init` in it and start the session there. On Windows `git init` alone is not enough: the session must start in that folder.
+  - Inside your home folder nothing changes for the Node hooks, except that the search never goes above it. A folder reached through a link counts by where it really is: a link in your home folder to a folder elsewhere is outside your home folder.
+  - At session start the conductor says it once per session, in a line that holds `CoalMine config: NOT READ:`, when a folder that used to count no longer does.
+  - Outside your home folder, a command that moves the session into a subfolder no longer changes the project folder, where the host sets `CLAUDE_PROJECT_DIR`.
+  - The PowerShell fallback hooks follow the Windows form of the rule: outside your home folder they read no owner, so no folder above the start folder counts. Inside it they now find the project folder by the same markers as the Node hooks, so a folder that holds a CoalMine config is now the project folder, though these hooks still read only `.coalmine.json` there. If you copied `rot-canary-stop.ps1` or `rot-canary-touch.ps1`, copy them again.
+  - Tests: scripts/lib/config-root-walk.test.mjs, scripts/lib/project-root-owner.test.js, scripts/lib/project-root-ps.test.mjs.
+
 ## [3.28.15] - 2026-12-17
 
 The global config's off switch works in any letter case

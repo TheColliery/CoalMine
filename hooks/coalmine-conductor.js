@@ -1162,8 +1162,8 @@ function rotCanaryLine(cfg) {
   return CONDUCTOR_HEAD[1];
 }
 
-// One line, at most, when a config folder that an earlier walk would have read is no longer read (the walk stopped at
-// the git root or the home folder). Nothing is read at the old folder: this only names it. Folder names are made one
+// One line, at most, when a folder above the start folder that an earlier version took for the project no longer counts
+// (outside the home folder only). Nothing is read at the old folder: this only names it. Folder names are made one
 // line by code point (C0, DEL, U+2028, U+2029 become a space) and cut at 300 characters.
 function oneLineName(p) {
   const flat = String(p).split('').map((ch) => {

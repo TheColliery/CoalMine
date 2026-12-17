@@ -178,7 +178,7 @@ for (const copy of ['source', 'plugin']) {
     } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
   });
 
-  test(`[${copy}] outside home, a config in an ancestor folder is never named as the project by the session-start notice unless it is the start`, () => {
+  test(`[${copy}] outside home: the session-start context names, once, the ancestor folder whose config is no longer read`, () => {
     const sb = sandbox();
     try {
       fs.writeFileSync(path.join(sb.root, '.coalmine.json'), OFF, 'utf8');
