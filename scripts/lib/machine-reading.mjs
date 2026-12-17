@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CoalFace machine reading (R18 F1, owner sheet BB-11): admit work by the LIVE CPU/RAM reading at the moment,
+// CoalFace machine reading: admit work by the LIVE CPU/RAM reading at the moment,
 // with no count of ours. Run it before a wave: `node <skill dir>/scripts/machine-reading.mjs`.
 //   exit 0 = BREATHE (start the wave) · 1 = WAIT (hold it, read again later) · 64 = usage error · 2 = could not read
 // Each call is one fresh reading and keeps no state; the caller calls it again before every wave.
@@ -38,7 +38,7 @@ const round1 = (n) => Math.round(n * 10) / 10;
 
 // Busy share of the delta between two os.cpus() snapshots. null = unmeasured (empty list, no elapsed time).
 // shortcut: every logical CPU counts the same, so on a hybrid box (performance and efficiency cores) the k busiest are
-// not weighted by core class; the per-OS core-class read waits for phase 2 (CWK2-025 finding 1) and a hybrid-box measurement.
+// not weighted by core class; the per-OS core-class read is not built yet and waits for a hybrid-box measurement.
 // usable = os.availableParallelism(): when it is lower than the CPU count the process is confined (an affinity mask, a cpuset),
 // the CPUs it may use are not named by os.cpus(), and the whole-machine mean would read the unusable ones as idle room. The
 // reading is then the mean over the k busiest CPUs (a confined box whose usable CPUs are saturated reads busy). With usable
