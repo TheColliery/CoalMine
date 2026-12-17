@@ -35,38 +35,51 @@ function isGlobalCfgFile(p) {
 // project configured ONLY through the new shape (no `.git` present) would
 // otherwise match nothing and fall through to the raw `startDir` fallback —
 // the exact per-subdir-scatter class hooks-safety.md §8 (the phantom-slug
-// law) already names for a wrongly-anchored state root. Additive-only: each
-// new marker can only make the walk stop LOWER/narrower, `.git` is checked
-// first and still wins wherever it is present.
+// law) already names for a wrongly-anchored state root. Inside home each
+// marker stops the walk at the folder that holds it; `.git` is checked first and
+// still wins wherever it is present.
 // UMB-133 adds the nested legacy shape for the SAME reason: a project
 // configured ONLY through `.claude/.coalmine.json` (no `.git`) would otherwise
 // anchor nowhere. It is checked separately below, NOT in this list, because it
 // is the one marker that can be the GLOBAL file (see isGlobalCfgFile) — and at
 // the home dir that would make the fallback WIDER than `startDir`, the opposite
-// of "only narrower".
+// of stopping at the start folder.
 const ROOT_MARKERS = [
   '.git',
   '.claude/coal/coalmine.json', '.agents/coal/coalmine.json', '.gemini/coal/coalmine.json',
   '.coalmine.json',
 ];
 
+// Does this folder hold one of CoalMine's markers? Asked inside the home folder only.
+function hasRootMarker(dir) {
+  if (ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) return true;
+  const nested = path.join(dir, LEGACY_CONFIGS[0]);
+  return fs.existsSync(nested) && !isGlobalCfgFile(nested);
+}
+
+// The folder the walk starts from. Outside the home folder a command that moved the session into a subfolder of the opened
+// folder must not lose that folder's config, so CLAUDE_PROJECT_DIR, where the host sets it and `dir` is below it, is the start.
+function walkStart(dir) {
+  const opened = process.env.CLAUDE_PROJECT_DIR;
+  if (!opened || !path.isAbsolute(opened)) return dir;
+  const here = projectRoot.physical(dir);
+  if (projectRoot.isInside(here, projectRoot.physical(os.homedir()))) return dir;
+  return projectRoot.isInside(here, projectRoot.physical(opened)) ? opened : dir;
+}
+
 function findGitRoot(startDir) {
-  let dir = path.resolve(startDir);
-  while (true) {
-    if (ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) {
-      return dir;
-    }
-    const nested = path.join(dir, LEGACY_CONFIGS[0]);
-    if (fs.existsSync(nested) && !isGlobalCfgFile(nested)) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      break;
-    }
-    dir = parent;
+  const start = walkStart(startDir);
+  const found = projectRoot.findMarkedRoot(start, os.homedir(), hasRootMarker);
+  if (!found) return start;
+  // The walk works on realpaths; the caller keeps its own spelling. Return the lexical ancestor of start that
+  // resolves to the marked folder, so the root and the touched files it is compared with stay one spelling.
+  let cand = path.resolve(start);
+  for (;;) {
+    if (projectRoot.physical(cand) === found) return cand;
+    const up = path.dirname(cand);
+    if (up === cand) return found;
+    cand = up;
   }
-  return startDir;
 }
 
 // Namespace campaign (#69+#39, owner-designated 2026-08-08). Per-project

@@ -40,6 +40,9 @@ export function syncRegion(text, name, comment, body) {
 // Every synced region in the repo — build-plugin writes, verify checks.
 // Paths are repo-relative.
 export const REGION_TARGETS = [
+  { file: 'hooks/rot-canary-touch.js', name: 'project-root', comment: '//', partial: 'scripts/lib/project-root.js' },
+  { file: 'hooks/rot-canary-stop.js', name: 'project-root', comment: '//', partial: 'scripts/lib/project-root.js' },
+  { file: 'hooks/coalmine-conductor.js', name: 'project-root', comment: '//', partial: 'scripts/lib/project-root.js' },
   { file: 'hooks/rot-canary-touch.js', name: 'node-config', comment: '//', partial: 'hooks/_shared/node-config.js' },
   { file: 'hooks/rot-canary-stop.js', name: 'node-config', comment: '//', partial: 'hooks/_shared/node-config.js' },
   { file: 'hooks/rot-canary-touch.js', name: 'markers', comment: '//', partial: 'hooks/_shared/markers.js' },

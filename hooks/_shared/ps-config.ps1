@@ -1,9 +1,70 @@
+function Get-PhysicalPath {
+  # The real path of a folder, the twin of physical() in scripts/lib/project-root.js: 8.3 names are expanded and links
+  # are followed part by part. Any failure gives the full path as written, as the Node side does.
+  param([string]$Path)
+  $full = [System.IO.Path]::GetFullPath($Path)
+  try {
+    $sep = [char[]]@([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    $cur = [System.IO.Path]::GetPathRoot($full)
+    $todo = New-Object 'System.Collections.Generic.List[string]'
+    $todo.AddRange([string[]]$full.Substring($cur.Length).Split($sep, [System.StringSplitOptions]::RemoveEmptyEntries))
+    $hops = 0
+    while ($todo.Count -gt 0) {
+      $item = Get-Item -LiteralPath (Join-Path $cur $todo[0]) -Force -ErrorAction Stop
+      $todo.RemoveAt(0)
+      $target = if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { @($item.Target)[0] } else { $null }
+      if (-not $target) { $cur = $item.FullName; continue }
+      if (++$hops -gt 40) { return $full }
+      if (-not [System.IO.Path]::IsPathRooted($target)) { $target = Join-Path $cur $target }
+      $target = [System.IO.Path]::GetFullPath($target)
+      $cur = [System.IO.Path]::GetPathRoot($target)
+      $todo.InsertRange(0, [string[]]$target.Substring($cur.Length).Split($sep, [System.StringSplitOptions]::RemoveEmptyEntries))
+    }
+    return $cur
+  } catch { return $full }
+}
+
+function Test-InsideFolder {
+  # Is $Dir the folder $Root or below it? A separator-safe compare, so C:\ab is not inside C:\a.
+  param([string]$Dir, [string]$Root)
+  if ($Dir -ieq $Root) { return $true }
+  return $Dir.StartsWith($Root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-RootMarker {
+  # The Node twin is hasRootMarker in hooks/_shared/node-config.js; asked inside the home folder only.
+  param([string]$Dir)
+  foreach ($m in @('.git', '.claude/coal/coalmine.json', '.agents/coal/coalmine.json', '.gemini/coal/coalmine.json', '.coalmine.json')) {
+    if (Test-Path -LiteralPath (Join-Path $Dir $m)) { return $true }
+  }
+  $nested = Join-Path $Dir '.claude/.coalmine.json'
+  if (-not (Test-Path -LiteralPath $nested)) { return $false }
+  $real = Get-PhysicalPath $nested
+  foreach ($h in @($env:USERPROFILE, [Environment]::GetFolderPath('UserProfile'))) {
+    if ($h -and $real -ieq (Get-PhysicalPath (Join-Path $h '.claude/.coalmine.json'))) { return $false } # the global file
+  }
+  return $true
+}
+
 function Find-GitRoot {
-  $dir = (Get-Location).Path
+  # The same answer as the Node hooks for the same start. Inside the home folder the markers count and the walk stops at
+  # home. Outside it only a .git counts, above the start folder only when its owner can be read as the user's; this script
+  # reads no owner, as Node reads none on Windows, so there the start folder is the project folder.
+  $start = (Get-Location).ProviderPath
+  $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+  if (-not $homeDir) { return $start }
+  $homeDir = Get-PhysicalPath $homeDir
+  $dir = Get-PhysicalPath $start
+  if (-not (Test-InsideFolder $dir $homeDir)) {
+    $opened = $env:CLAUDE_PROJECT_DIR
+    if ($opened -and [System.IO.Path]::IsPathRooted($opened) -and (Test-InsideFolder $dir (Get-PhysicalPath $opened))) { return $opened }
+    return $start
+  }
   while ($true) {
-    if (Test-Path (Join-Path $dir '.git')) { return $dir }
+    if (Test-RootMarker $dir) { return $dir }
+    if ($dir -ieq $homeDir) { return $start }
     $parent = Split-Path $dir -Parent
-    if (-not $parent -or $parent -eq $dir) { return (Get-Location).Path }
+    if (-not $parent -or $parent -eq $dir) { return $start }
     $dir = $parent
   }
 }

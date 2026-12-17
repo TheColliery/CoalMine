@@ -29,6 +29,77 @@ const CONDUCTOR_TAIL = [
   '- Self error-report: if a CoalMine component misbehaves, OFFER to file it at https://github.com/TheColliery/CoalMine/issues/new/choose with a user-reviewed summary — never auto-submit. For a hook fault, follow `references/problem-report.md` in any CoalMine skill.',
 ];
 
+// The project-folder walk, copied whole from scripts/lib/project-root.js; the function gives it a module object of its own.
+const projectRoot = ((module) => {
+// <coalmine-shared: project-root>
+// The one walk that finds a project root (CJS, builtins only). The hooks' config loader, its ESM
+// twin and the journal's anchor all ask it, so they cannot disagree about where a project starts.
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+// The NATIVE realpath, which expands an 8.3 short name; plain realpathSync keeps one. The lexical fallback
+// stays: node/runtime.md section 4's EXCEPTION (this compare only bounds where a read-only walk stops; both sides take it).
+function physical(p) {
+  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+}
+
+// Is `dir` home or below it? path.relative, never a text prefix (`/home/ab` is not inside `/home/a`).
+function isInside(dir, home) {
+  const rel = path.relative(home, dir);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+// True only when the runner owns every path. Node reports no owner on Windows (no getuid), so nothing is owned
+// there. A link is judged by its own owner (lstat), and any failure counts as not owned.
+function ownedByRunner(...paths) {
+  if (paths.length === 0 || typeof process.getuid !== 'function') return false;
+  try {
+    const uid = process.getuid();
+    return paths.every((p) => fs.lstatSync(p).uid === uid);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Walk up from physical(startDir) to the folder that marks a project. INSIDE home the caller's
+ * `hasMarker` decides. OUTSIDE home only a `.git` does: in the start folder itself any `.git` counts,
+ * and in a folder above it only when the runner owns both that folder and its `.git` (a `.git` that
+ * belongs to another account does not mark the project). Stops at home and at the volume root. Returns
+ * null when nothing matched.
+ * @param {string} startDir
+ * @param {string} home
+ * @param {(dir: string) => boolean} hasMarker the caller's marker test, used inside home
+ * @param {boolean} [markersEverywhere] apply `hasMarker` outside home too, with no owner check (only the
+ *   notice that names a config no longer read asks for it)
+ * @returns {string|null}
+ */
+function findMarkedRoot(startDir, home, hasMarker, markersEverywhere) {
+  const startAbs = physical(startDir);
+  let dir = startAbs;
+  const homeAbs = physical(home);
+  for (;;) {
+    let marked;
+    if (markersEverywhere || isInside(dir, homeAbs)) {
+      marked = hasMarker(dir);
+    } else {
+      const gitPath = path.join(dir, '.git');
+      marked = fs.existsSync(gitPath) && (dir === startAbs || ownedByRunner(dir, gitPath));
+    }
+    if (marked) return dir;
+    if (dir === homeAbs) return null;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+module.exports = { physical, isInside, findMarkedRoot, ownedByRunner };
+// </coalmine-shared: project-root>
+return module.exports;
+})({ exports: {} });
 // <coalmine-shared: node-config> — synced from hooks/_shared/node-config.js by build-plugin; edit the partial, not this block
 // UMB-133 (2026-09-21): the two LEGACY per-project shapes, in read order — first
 // existing wins, both AFTER the canonical three. Before this the nested shape
@@ -67,38 +138,51 @@ function isGlobalCfgFile(p) {
 // project configured ONLY through the new shape (no `.git` present) would
 // otherwise match nothing and fall through to the raw `startDir` fallback —
 // the exact per-subdir-scatter class hooks-safety.md §8 (the phantom-slug
-// law) already names for a wrongly-anchored state root. Additive-only: each
-// new marker can only make the walk stop LOWER/narrower, `.git` is checked
-// first and still wins wherever it is present.
+// law) already names for a wrongly-anchored state root. Inside home each
+// marker stops the walk at the folder that holds it; `.git` is checked first and
+// still wins wherever it is present.
 // UMB-133 adds the nested legacy shape for the SAME reason: a project
 // configured ONLY through `.claude/.coalmine.json` (no `.git`) would otherwise
 // anchor nowhere. It is checked separately below, NOT in this list, because it
 // is the one marker that can be the GLOBAL file (see isGlobalCfgFile) — and at
 // the home dir that would make the fallback WIDER than `startDir`, the opposite
-// of "only narrower".
+// of stopping at the start folder.
 const ROOT_MARKERS = [
   '.git',
   '.claude/coal/coalmine.json', '.agents/coal/coalmine.json', '.gemini/coal/coalmine.json',
   '.coalmine.json',
 ];
 
+// Does this folder hold one of CoalMine's markers? Asked inside the home folder only.
+function hasRootMarker(dir) {
+  if (ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) return true;
+  const nested = path.join(dir, LEGACY_CONFIGS[0]);
+  return fs.existsSync(nested) && !isGlobalCfgFile(nested);
+}
+
+// The folder the walk starts from. Outside the home folder a command that moved the session into a subfolder of the opened
+// folder must not lose that folder's config, so CLAUDE_PROJECT_DIR, where the host sets it and `dir` is below it, is the start.
+function walkStart(dir) {
+  const opened = process.env.CLAUDE_PROJECT_DIR;
+  if (!opened || !path.isAbsolute(opened)) return dir;
+  const here = projectRoot.physical(dir);
+  if (projectRoot.isInside(here, projectRoot.physical(os.homedir()))) return dir;
+  return projectRoot.isInside(here, projectRoot.physical(opened)) ? opened : dir;
+}
+
 function findGitRoot(startDir) {
-  let dir = path.resolve(startDir);
-  while (true) {
-    if (ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) {
-      return dir;
-    }
-    const nested = path.join(dir, LEGACY_CONFIGS[0]);
-    if (fs.existsSync(nested) && !isGlobalCfgFile(nested)) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      break;
-    }
-    dir = parent;
+  const start = walkStart(startDir);
+  const found = projectRoot.findMarkedRoot(start, os.homedir(), hasRootMarker);
+  if (!found) return start;
+  // The walk works on realpaths; the caller keeps its own spelling. Return the lexical ancestor of start that
+  // resolves to the marked folder, so the root and the touched files it is compared with stay one spelling.
+  let cand = path.resolve(start);
+  for (;;) {
+    if (projectRoot.physical(cand) === found) return cand;
+    const up = path.dirname(cand);
+    if (up === cand) return found;
+    cand = up;
   }
-  return startDir;
 }
 
 // Namespace campaign (#69+#39, owner-designated 2026-08-08). Per-project
@@ -1078,12 +1162,42 @@ function rotCanaryLine(cfg) {
   return CONDUCTOR_HEAD[1];
 }
 
+// One line, at most, when a config folder that an earlier walk would have read is no longer read (the walk stopped at
+// the git root or the home folder). Nothing is read at the old folder: this only names it. Folder names are made one
+// line by code point (C0, DEL, U+2028, U+2029 become a space) and cut at 300 characters.
+function oneLineName(p) {
+  const flat = String(p).split('').map((ch) => {
+    const c = ch.charCodeAt(0);
+    return (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) ? ' ' : ch;
+  }).join('');
+  // Cut on a code point: never leave a lone high surrogate at the end.
+  let cut = Math.min(flat.length, 300);
+  if (cut < flat.length) { const last = flat.charCodeAt(cut - 1); if (last >= 0xd800 && last <= 0xdbff) cut -= 1; }
+  return flat.slice(0, cut);
+}
+
+function configNoticeLine(base) {
+  const start = walkStart(base);
+  const home = os.homedir();
+  const was = projectRoot.findMarkedRoot(start, home, hasRootMarker, true);
+  if (!was) return null;
+  const now = findGitRoot(base);
+  if (projectRoot.physical(was) === projectRoot.physical(now)) return null;
+  const w = oneLineName(was);
+  const n = oneLineName(now);
+  if (fs.existsSync(path.join(was, '.git'))) {
+    return `- CoalMine config: NOT READ: ${w} has a .git but could not be confirmed as yours, so no CoalMine config or rule file is read from it; the project folder is now ${n}. If ${w} is your project, start the session in it (relay to the user in their language).`;
+  }
+  return `- CoalMine config: NOT READ: ${w} is outside your home folder, so a config file there no longer marks the project; the project folder is now ${n}. If ${w} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${n}/.claude/coal/coalmine.json (relay to the user in their language).`;
+}
+
 function buildLines(cfg, base) {
   let skipOnboarding = false;
   try { skipOnboarding = !!(cfg && cfg.skipOnboarding === true) || hasVerifiedStamp(findGitRoot(base)); } catch {}
   let notes = [];
   try { notes = configPathNotes(findGitRoot(base)); } catch {}
   try { const af = autoFixLine(cfg); if (af) notes.push('- ' + af); } catch {}
+  try { const cn = configNoticeLine(base); if (cn) notes.push(cn); } catch {}
   const head = [CONDUCTOR_HEAD[0], rotCanaryLine(cfg), ...CONDUCTOR_HEAD.slice(2)];
   return skipOnboarding ? [...head, ...notes, ...CONDUCTOR_TAIL] : [...head, ONBOARDING, ...notes, ...CONDUCTOR_TAIL];
 }
@@ -1093,8 +1207,8 @@ function buildLines(cfg, base) {
 // the one sanctioned channel this hook already has (buildLines feeds all three
 // modes — CC stdout, AG injectSteps, Gemini additionalContext; Phoenix #13: no
 // new channel, no stderr). Two notes, both constant text around a FIXED path
-// from the lists below — never a name taken from the directory, so a cloned
-// repo cannot steer what this line says:
+// from the lists below, and no name taken from the directory (the NOT READ line of
+// configNoticeLine is the one line that names a folder, made one line first):
 //   * a LEGACY hit -> one migration notice naming the canonical path;
 //   * a file at a NON-candidate path -> `IGNORED: <path> is not a config path;
 //     canonical = .claude/coal/coalmine.json`.

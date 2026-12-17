@@ -41,6 +41,10 @@ const TESTS = [
   'scripts/lib/hooks.test.mjs',
   // T-55m1-1: a global-only on/off or mode value is read in any letter case; a typo reads quiet (Node copies; the PS twins run in their own suites).
   'scripts/lib/global-enum.test.mjs',
+  // The project-folder walk: real hooks and configure.mjs (config-root-walk), the owner reads (project-root-owner, CJS), and the PowerShell walk against the Node walk (project-root-ps).
+  'scripts/lib/config-root-walk.test.mjs',
+  'scripts/lib/project-root-owner.test.js',
+  'scripts/lib/project-root-ps.test.mjs',
   // c98 (CW-055): does the Antigravity route's Stop hook reach a sweep that removes the stale conductor markers? Witness, with a Claude Code control.
   'scripts/lib/ag-marker-sweep.test.mjs',
   // 29l (a): the Stop hook sweeps its markers folder only when the folder passes the owner, type and mode checks.
@@ -199,7 +203,7 @@ async function main() {
 
   const onDisk = [];
   for (const dir of ['scripts', 'scripts/lib']) {
-    for (const f of fs.readdirSync(path.join(repo, dir))) if (f.endsWith('.test.mjs')) onDisk.push(`${dir}/${f}`);
+    for (const f of fs.readdirSync(path.join(repo, dir))) if (/\.test\.(mjs|js)$/.test(f)) onDisk.push(`${dir}/${f}`);
   }
   const orphans = onDisk.filter((f) => !TESTS.includes(f));
   if (orphans.length) {

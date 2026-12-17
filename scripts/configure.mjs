@@ -13,6 +13,7 @@ import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, checkRepoWriteTarget, isNoW
 import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
 import { trackedStatus } from './lib/tracked-status.mjs';
+import { findMarkedRoot, physical } from './lib/project-root.js';
 
 // The three per-agent-dir shapes were added by the namespace campaign
 // (#69+#39, owner-designated 2026-08-08) alongside the LEGACY dotfile: a
@@ -30,35 +31,14 @@ const ROOT_MARKERS = [
   '.coalmine.json',
 ];
 
+// Inside the home folder the markers above count. Outside it only a .git does: in the start folder any .git, above it
+// only one this account owns (scripts/lib/project-root.js). The nested legacy file marks only the folder configure was
+// run from: the writer never moves a file it finds on an ancestor.
 function findGitRoot(startDir) {
-  let dir = path.resolve(startDir);
-  while (true) {
-    if (ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) {
-      return dir;
-    }
-    // UMB-133: the nested legacy shape anchors too, except when it is the GLOBAL
-    // file (root = `~`) — see hooks/_shared/node-config.js's findGitRoot.
-    // R13 / CWK-158 item 5 (B-u3-2b): the WRITER anchors on the nested shape only AT the start dir,
-    // never on an ancestor. isGlobalCfgFile compares against os.homedir(), which a sandboxed HOME
-    // (the CONTRIBUTING prescription) moves away from the real profile -- so a walk from a fixture under
-    // the real home found the REAL ~/.claude/.coalmine.json as a "legacy project config" and migrated
-    // (moved + deleted) it. What the code does: the nested legacy file anchors the walk ONLY in the folder
-    // configure ran from. A `.git` above that folder still anchors it (the git-root branch below), so a
-    // legacy config at that git root is still read and migrated even when run from a subfolder (witness:
-    // run from src/deep, the project root's legacy file migrated). That case is guarded by the CONTRIBUTING
-    // sandbox rule, not by this code; closing it is queued with CWK-158's remainder. The hooks' READ walk is
-    // unchanged.
-    const nested = path.join(dir, LEGACY_CONFIGS[0]);
-    if (fs.existsSync(nested) && !isGlobalCfgFile(nested) && dir === path.resolve(startDir)) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      break;
-    }
-    dir = parent;
-  }
-  return startDir;
+  const start = path.resolve(startDir);
+  const hasMarker = (dir) => ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))
+    || (dir === physical(start) && fs.existsSync(path.join(dir, LEGACY_CONFIGS[0])) && !isGlobalCfgFile(path.join(dir, LEGACY_CONFIGS[0])));
+  return findMarkedRoot(start, os.homedir(), hasMarker) || start;
 }
 
 function printHelp() {

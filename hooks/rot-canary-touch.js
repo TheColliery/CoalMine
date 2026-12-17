@@ -25,6 +25,77 @@ function rcMode() {
   return 'auto';
 }
 
+// The project-folder walk, copied whole from scripts/lib/project-root.js; the function gives it a module object of its own.
+const projectRoot = ((module) => {
+// <coalmine-shared: project-root>
+// The one walk that finds a project root (CJS, builtins only). The hooks' config loader, its ESM
+// twin and the journal's anchor all ask it, so they cannot disagree about where a project starts.
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+// The NATIVE realpath, which expands an 8.3 short name; plain realpathSync keeps one. The lexical fallback
+// stays: node/runtime.md section 4's EXCEPTION (this compare only bounds where a read-only walk stops; both sides take it).
+function physical(p) {
+  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+}
+
+// Is `dir` home or below it? path.relative, never a text prefix (`/home/ab` is not inside `/home/a`).
+function isInside(dir, home) {
+  const rel = path.relative(home, dir);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+// True only when the runner owns every path. Node reports no owner on Windows (no getuid), so nothing is owned
+// there. A link is judged by its own owner (lstat), and any failure counts as not owned.
+function ownedByRunner(...paths) {
+  if (paths.length === 0 || typeof process.getuid !== 'function') return false;
+  try {
+    const uid = process.getuid();
+    return paths.every((p) => fs.lstatSync(p).uid === uid);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Walk up from physical(startDir) to the folder that marks a project. INSIDE home the caller's
+ * `hasMarker` decides. OUTSIDE home only a `.git` does: in the start folder itself any `.git` counts,
+ * and in a folder above it only when the runner owns both that folder and its `.git` (a `.git` that
+ * belongs to another account does not mark the project). Stops at home and at the volume root. Returns
+ * null when nothing matched.
+ * @param {string} startDir
+ * @param {string} home
+ * @param {(dir: string) => boolean} hasMarker the caller's marker test, used inside home
+ * @param {boolean} [markersEverywhere] apply `hasMarker` outside home too, with no owner check (only the
+ *   notice that names a config no longer read asks for it)
+ * @returns {string|null}
+ */
+function findMarkedRoot(startDir, home, hasMarker, markersEverywhere) {
+  const startAbs = physical(startDir);
+  let dir = startAbs;
+  const homeAbs = physical(home);
+  for (;;) {
+    let marked;
+    if (markersEverywhere || isInside(dir, homeAbs)) {
+      marked = hasMarker(dir);
+    } else {
+      const gitPath = path.join(dir, '.git');
+      marked = fs.existsSync(gitPath) && (dir === startAbs || ownedByRunner(dir, gitPath));
+    }
+    if (marked) return dir;
+    if (dir === homeAbs) return null;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+module.exports = { physical, isInside, findMarkedRoot, ownedByRunner };
+// </coalmine-shared: project-root>
+return module.exports;
+})({ exports: {} });
 // <coalmine-shared: node-config> — synced from hooks/_shared/node-config.js by build-plugin; edit the partial, not this block
 // UMB-133 (2026-09-21): the two LEGACY per-project shapes, in read order — first
 // existing wins, both AFTER the canonical three. Before this the nested shape
@@ -63,38 +134,51 @@ function isGlobalCfgFile(p) {
 // project configured ONLY through the new shape (no `.git` present) would
 // otherwise match nothing and fall through to the raw `startDir` fallback —
 // the exact per-subdir-scatter class hooks-safety.md §8 (the phantom-slug
-// law) already names for a wrongly-anchored state root. Additive-only: each
-// new marker can only make the walk stop LOWER/narrower, `.git` is checked
-// first and still wins wherever it is present.
+// law) already names for a wrongly-anchored state root. Inside home each
+// marker stops the walk at the folder that holds it; `.git` is checked first and
+// still wins wherever it is present.
 // UMB-133 adds the nested legacy shape for the SAME reason: a project
 // configured ONLY through `.claude/.coalmine.json` (no `.git`) would otherwise
 // anchor nowhere. It is checked separately below, NOT in this list, because it
 // is the one marker that can be the GLOBAL file (see isGlobalCfgFile) — and at
 // the home dir that would make the fallback WIDER than `startDir`, the opposite
-// of "only narrower".
+// of stopping at the start folder.
 const ROOT_MARKERS = [
   '.git',
   '.claude/coal/coalmine.json', '.agents/coal/coalmine.json', '.gemini/coal/coalmine.json',
   '.coalmine.json',
 ];
 
+// Does this folder hold one of CoalMine's markers? Asked inside the home folder only.
+function hasRootMarker(dir) {
+  if (ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) return true;
+  const nested = path.join(dir, LEGACY_CONFIGS[0]);
+  return fs.existsSync(nested) && !isGlobalCfgFile(nested);
+}
+
+// The folder the walk starts from. Outside the home folder a command that moved the session into a subfolder of the opened
+// folder must not lose that folder's config, so CLAUDE_PROJECT_DIR, where the host sets it and `dir` is below it, is the start.
+function walkStart(dir) {
+  const opened = process.env.CLAUDE_PROJECT_DIR;
+  if (!opened || !path.isAbsolute(opened)) return dir;
+  const here = projectRoot.physical(dir);
+  if (projectRoot.isInside(here, projectRoot.physical(os.homedir()))) return dir;
+  return projectRoot.isInside(here, projectRoot.physical(opened)) ? opened : dir;
+}
+
 function findGitRoot(startDir) {
-  let dir = path.resolve(startDir);
-  while (true) {
-    if (ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) {
-      return dir;
-    }
-    const nested = path.join(dir, LEGACY_CONFIGS[0]);
-    if (fs.existsSync(nested) && !isGlobalCfgFile(nested)) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      break;
-    }
-    dir = parent;
+  const start = walkStart(startDir);
+  const found = projectRoot.findMarkedRoot(start, os.homedir(), hasRootMarker);
+  if (!found) return start;
+  // The walk works on realpaths; the caller keeps its own spelling. Return the lexical ancestor of start that
+  // resolves to the marked folder, so the root and the touched files it is compared with stay one spelling.
+  let cand = path.resolve(start);
+  for (;;) {
+    if (projectRoot.physical(cand) === found) return cand;
+    const up = path.dirname(cand);
+    if (up === cand) return found;
+    cand = up;
   }
-  return startDir;
 }
 
 // Namespace campaign (#69+#39, owner-designated 2026-08-08). Per-project
@@ -1018,10 +1102,11 @@ function hasSizeDeclaration(lines) {
 // ponytail: delimiter-less suffix names (FooTests.cs, FooTest.java) are missed
 // unless a test dir places them — extend the basename regex if that class shows
 // up flagged in practice.
-// NAMED RESIDUAL (the ancestor guard leaks in one config): findGitRoot CLIMBS PAST a
-// non-git workspace, so when an OUTER repo owns the .git, a workspace dir merely
-// NAMED test/spec becomes an in-root segment — <outer>/test/proj/src/big.js is then
-// silently exempt for that whole subtree. Narrow config, silent-miss failure mode.
+// NAMED RESIDUAL (the ancestor guard leaks in one config): inside the home folder
+// findGitRoot still climbs past a non-git workspace, so when an OUTER repo owns the
+// .git, a workspace dir merely named test/spec becomes an in-root segment, and
+// <outer>/test/proj/src/big.js is silently exempt for that subtree. Outside home it
+// no longer climbs on Windows. Narrow config, silent-miss failure mode.
 // Deliberately not "fixed" by anchoring on baseDir instead: that only trades this
 // miss for a different one (a hook launched with cwd below the real root).
 const TEST_DIR_SEGMENTS = new Set(['test', 'tests', '__tests__', 'spec', 'specs']);

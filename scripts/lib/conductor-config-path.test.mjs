@@ -23,6 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CONDUCTOR = path.join(repo, 'hooks', 'coalmine-conductor.js');
@@ -176,13 +177,9 @@ test('UMB-133: the Antigravity adapter carries the IGNORED line on injectSteps[]
 
 // --- the global-file guard: at root == home, .claude/.coalmine.json IS the global -------------
 
-// The walk must not STOP at the home dir merely because the global config lives under it
-// (that would anchor a non-git dir at `~`, WIDER than startDir — the opposite of "additive,
-// only narrower"). Layout: <base>/.git and a stamped rule file at <base>/.claude/rules, with
-// HOME = <base>/home holding the global file. cwd = <base>/home/sub (no .git anywhere between).
-//   guarded  : the walk skips home's marker, continues, stops at <base> -> stamp seen -> onboarding SUPPRESSED
-//   unguarded: the walk stops at home -> home has no rule roots -> onboarding PRESENT
-test('UMB-133: the walk does NOT anchor at the home dir just because the GLOBAL config sits under it', (t) => {
+// The walk stops at home: a folder above home is never read. The cell pins the layout with a global file in home
+// and a .git above it: the onboarding line is printed, because no project folder was found below home.
+test('UMB-133: the walk stops at home and reads nothing above it, so a .git above home marks no project', (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-cfgpath-base-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   fs.mkdirSync(path.join(base, '.git'));
@@ -195,8 +192,23 @@ test('UMB-133: the walk does NOT anchor at the home dir just because the GLOBAL 
   const r = run(cwd, home);
   assert.equal(r.status, 0);
   assert.ok(r.stdout.includes('[CoalMine]'), 'the conductor still runs');
-  assert.ok(!r.stdout.includes(ONBOARDING),
-    `the walk must reach <base> (its stamped rule root suppresses onboarding), not stop at the home dir, got:\n${r.stdout}`);
+  assert.ok(r.stdout.includes(ONBOARDING),
+    'the start below home is the project folder here, so the onboarding line is printed; a .git above home marks nothing');
+});
+
+// The global file in home is not a project marker: home is not made the project folder by it. A stamped rule file
+// under home is read only when home is the project, so its absence from the onboarding line answers the question.
+test('UMB-133: the GLOBAL config in home does not make home the project folder', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-cfgpath-gh-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  put(home, '.claude/.coalmine.json', { updateMode: 'off' });       // the GLOBAL file
+  fs.mkdirSync(path.join(home, '.claude', 'rules'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'rules', 'gold.md'), '<!-- coalmine: verified 2026-07-01 revalidate 90d -->\n', 'utf8');
+  const cwd = path.join(home, 'sub');
+  fs.mkdirSync(cwd, { recursive: true });
+  const r = run(cwd, home);
+  assert.equal(r.status, 0);
+  assert.ok(r.stdout.includes(ONBOARDING), 'home holds only the global file, so it is not the project and the onboarding line is printed');
 });
 
 test('UMB-133: at root == home the nested legacy path is the GLOBAL config, never reported or read as a project one', (t) => {
@@ -261,7 +273,9 @@ for (const [name, runIt, text] of [['Antigravity', agRun, agText], ['Gemini', ge
 // hooks are synced from), in-process, with HOME and cwd sandboxed and restored.
 test('UMB-133: loadCfg(base) never returns another base\'s config, and loadCfg() still reads the process cwd', (t) => {
   const src = fs.readFileSync(path.join(repo, 'hooks', '_shared', 'node-config.js'), 'utf8');
-  const { loadCfg } = new Function('fs', 'os', 'path', `${src}\nreturn { loadCfg };`)(fs, os, path);
+  // Each hook places the project-root region before node-config, and the partial calls it.
+  const projectRootSrc = fs.readFileSync(path.join(repo, 'scripts', 'lib', 'project-root.js'), 'utf8');
+  const { loadCfg } = new Function('fs', 'os', 'path', 'require', `const projectRoot = ((module) => {\n${projectRootSrc}\nreturn module.exports;\n})({ exports: {} });\n${src}\nreturn { loadCfg };`)(fs, os, path, createRequire(import.meta.url));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-cfgpath-lc-home-'));
   const A = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-cfgpath-lc-a-'));
   const B = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-cfgpath-lc-b-'));

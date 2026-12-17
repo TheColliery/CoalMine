@@ -407,6 +407,7 @@ try {
       ['assets/', 'the plugin icon: a binary PNG with no prose; its bytes are checked against plugin/assets/ by the byte compare in the plugin block'],
       ['.gitattributes', 'a pattern file; no prose'],
       ['.gitignore', 'a pattern file; no prose'],
+      ['scripts/lib/owner-stand-in.cjs', 'a test-only stand-in for process.getuid and lstat, required by project-root-owner.test.js; no prose'],
       ['.markdownlint.json', 'JSON carries no comments'],
       ['.claude-plugin/', 'JSON manifests; no comments, and their paths are gate-checked elsewhere'],
       ['.github/dependabot.yml', 'GitHub config, no prose'],
