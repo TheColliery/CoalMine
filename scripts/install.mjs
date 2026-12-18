@@ -955,7 +955,7 @@ if (targetKey === 'all') {
   copyDefaultConfig();
   console.log(`\nDone: ${present.length} agent(s) → ${dirs} skills dir(s), ${installs} skill install(s)${fails ? `, ${fails} failed` : ''}.`);
   console.log(`  Not auto-covered (run explicitly): claude (prefer the plugin), cline. Agent still missing? Open a platform-report so we can pin it.`);
-  console.log(`Verify: node scripts/verify.mjs`);
+  console.log(`Verify: node ${path.join(repo, 'scripts', 'verify.mjs')}`);
   // CWK-071: this was `process.exit(process.exitCode || 0)` -- a no-op around the
   // code (exitCode is already whatever the loop above left it at), kept only for
   // its SIDE EFFECT of stopping here so the single-target path below never runs
@@ -1028,7 +1028,7 @@ console.log('\nConfiguring git hooks...');
 installGitHooks();
 copyDefaultConfig();
 console.log(`\nDone: ${n}/${skills.length} skill(s) → ${dest}${failed ? ` (${failed} failed)` : ''}`);
-console.log(`Verify: node scripts/verify.mjs`);
+console.log(`Verify: node ${path.join(repo, 'scripts', 'verify.mjs')} ${targetArg}`);
 }
 
 main();

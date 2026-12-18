@@ -132,3 +132,19 @@ test('home given by its 8.3 name: both sides name the same folder', { skip: NO_P
   dir('home-folder-name', 'git', '.git');
   compare(root, [{ name: 'home given by its 8.3 name', home: short, start: dir('home-folder-name', 'git', 'src'), want: path.join(home, 'git') }]);
 });
+
+test('a home folder at the top of a disk counts as no home: both sides apply the outside-home rule', { skip: NO_PS }, (t) => {
+  const { root, dir, file } = layout(t);
+  const top = path.parse(root).root;
+  const rows = [];
+  const row = (name, start, want) => rows.push({ name, start, want, home: top });
+  file('out', 'cfg', '.coalmine.json');
+  row('a config above the start does not mark the project', dir('out', 'cfg', 'sub'), dir('out', 'cfg', 'sub'));
+  dir('out', 'own', '.git');
+  row('a .git in the start folder marks it', dir('out', 'own'), dir('out', 'own'));
+  if (!HAS_OWNER) {
+    dir('out', 'above', '.git');
+    row('a .git above the start, no owner to read', dir('out', 'above', 'sub'), dir('out', 'above', 'sub'));
+  }
+  compare(root, rows);
+});

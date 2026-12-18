@@ -46,7 +46,9 @@ function physical(p) {
 }
 
 // Is `dir` home or below it? path.relative, never a text prefix (`/home/ab` is not inside `/home/a`).
+// A home that is the top folder of a disk counts as no home: every folder would be inside it.
 function isInside(dir, home) {
+  if (path.dirname(home) === home) return false;
   const rel = path.relative(home, dir);
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
@@ -1188,7 +1190,10 @@ function configNoticeLine(base) {
   if (fs.existsSync(path.join(was, '.git'))) {
     return `- CoalMine config: NOT READ: ${w} has a .git but could not be confirmed as yours, so no CoalMine config or rule file is read from it; the project folder is now ${n}. If ${w} is your project, start the session in it (relay to the user in their language).`;
   }
-  return `- CoalMine config: NOT READ: ${w} is outside your home folder, so a config file there no longer marks the project; the project folder is now ${n}. If ${w} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${n}/.claude/coal/coalmine.json (relay to the user in their language).`;
+  const homeAbs = projectRoot.physical(home);
+  const homeIsTop = path.dirname(homeAbs) === homeAbs;
+  const where = homeIsTop ? 'is not counted as inside your home folder, which is the top folder of the disk' : 'is outside your home folder';
+  return `- CoalMine config: NOT READ: ${w} ${where}, so a config file there no longer marks the project; the project folder is now ${n}. If ${w} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${n}/.claude/coal/coalmine.json (relay to the user in their language).`;
 }
 
 function buildLines(cfg, base) {

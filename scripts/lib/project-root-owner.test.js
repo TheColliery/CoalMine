@@ -236,11 +236,80 @@ test('markersEverywhere asks the caller\'s marker outside home and reads no owne
   assert.strictEqual(stand.reads.length, 0);
 });
 
-test('ownedByRunner is false for an unreadable path and for a path another account owns', (t) => {
+// A home that is the top folder of a disk counts as no home: no folder is inside it, so the outside-home rule holds everywhere.
+test('a home at the top of a disk: a marker above the start folder with no .git does not mark, and the marker is never asked', (t) => {
+  const { base, outer, start } = layout(t);
+  const asked = [];
+  const hasMarker = (d) => { asked.push(d); return d === outer; };
+  standIn(t, { owner: () => RUNNER });
+  assert.strictEqual(findMarkedRoot(start, path.parse(base).root, hasMarker), null);
+  assert.strictEqual(asked.length, 0);
+});
+
+test('a home at the top of a disk: a .git above the start folder marks the project when the runner owns it', (t) => {
+  const { base, outer, start } = layout(t);
+  fs.mkdirSync(path.join(outer, '.git'));
+  standIn(t, { owner: () => RUNNER });
+  assert.strictEqual(findMarkedRoot(start, path.parse(base).root, noMarker), outer);
+});
+
+test('a home at the top of a disk: a .git another account owns does not mark the project', (t) => {
+  const { base, outer, start } = layout(t);
+  fs.mkdirSync(path.join(outer, '.git'));
+  standIn(t, { owner: () => OTHER });
+  assert.strictEqual(findMarkedRoot(start, path.parse(base).root, noMarker), null);
+});
+
+test('a home at the top of a disk: the start folder\'s own .git marks it, even when another account owns it', (t) => {
+  const { base, start } = layout(t);
+  fs.mkdirSync(path.join(start, '.git'));
+  standIn(t, { owner: () => OTHER });
+  assert.strictEqual(findMarkedRoot(start, path.parse(base).root, noMarker), start);
+});
+
+test('an empty home, asked from another working folder: a marker above does not mark, a .git the runner owns does', (t) => {
+  const { outer, start } = layout(t);
+  const asked = [];
+  const hasMarker = (d) => { asked.push(d); return d === outer; };
+  standIn(t, { owner: () => RUNNER });
+  assert.strictEqual(findMarkedRoot(start, '', hasMarker), null);
+  assert.strictEqual(asked.length, 0);
+  fs.mkdirSync(path.join(outer, '.git'));
+  assert.strictEqual(findMarkedRoot(start, '', noMarker), outer);
+});
+
+test('a home that does not resolve: the same answers as an empty home', (t) => {
+  const { base, outer, start } = layout(t);
+  const missing = path.join(base, 'no-such-home');
+  fs.mkdirSync(path.join(outer, '.git'));
+  standIn(t, { owner: () => RUNNER });
+  assert.strictEqual(findMarkedRoot(start, missing, noMarker), outer);
+  fs.rmSync(path.join(outer, '.git'), { recursive: true, force: true });
+  const asked = [];
+  assert.strictEqual(findMarkedRoot(start, missing, (d) => { asked.push(d); return d === outer; }), null);
+  assert.strictEqual(asked.length, 0);
+});
+
+test('an ordinary home is unchanged: a marker between the start folder and home still marks, with no owner read', (t) => {
+  const { home } = layout(t);
+  const a = path.join(home, 'a');
+  const start = path.join(a, 'b');
+  fs.mkdirSync(start, { recursive: true });
+  const stand = standIn(t, { owner: () => 'throw' });
+  assert.strictEqual(findMarkedRoot(start, home, (d) => d === a), a);
+  assert.strictEqual(stand.reads.length, 0);
+});
+
+test('ownedByRunner is false for an unreadable path and for a path another account owns, and true for the runner\'s own file', (t) => {
   const { outer } = layout(t);
-  standIn(t, { owner: (p) => (p === outer ? 'throw' : OTHER) });
+  const mine = path.join(outer, 'mine');
+  const theirs = path.join(outer, 'theirs');
+  fs.writeFileSync(mine, '');
+  fs.writeFileSync(theirs, '');
+  standIn(t, { owner: (p) => (p === outer ? 'throw' : p === mine ? RUNNER : OTHER) });
   assert.strictEqual(ownedByRunner(outer), false);
-  assert.strictEqual(ownedByRunner(path.join(outer, 'x')), false);
+  assert.strictEqual(ownedByRunner(theirs), false);
+  assert.strictEqual(ownedByRunner(mine), true);
 });
 
 test('ownedByRunner with no path is false, even when getuid is present', (t) => {

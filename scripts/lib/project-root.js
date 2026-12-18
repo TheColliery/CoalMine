@@ -12,7 +12,9 @@ function physical(p) {
 }
 
 // Is `dir` home or below it? path.relative, never a text prefix (`/home/ab` is not inside `/home/a`).
+// A home that is the top folder of a disk counts as no home: every folder would be inside it.
 function isInside(dir, home) {
+  if (path.dirname(home) === home) return false;
   const rel = path.relative(home, dir);
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }

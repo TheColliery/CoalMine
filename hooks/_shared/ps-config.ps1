@@ -27,6 +27,7 @@ function Get-PhysicalPath {
 function Test-InsideFolder {
   # Is $Dir the folder $Root or below it? A separator-safe compare, so C:\ab is not inside C:\a.
   param([string]$Dir, [string]$Root)
+  if ([string]::IsNullOrEmpty([System.IO.Path]::GetDirectoryName($Root))) { return $false } # a folder at the top of a disk counts as no home, as isInside in scripts/lib/project-root.js
   if ($Dir -ieq $Root) { return $true }
   return $Dir.StartsWith($Root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
 }

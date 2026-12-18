@@ -45,6 +45,8 @@ const TESTS = [
   'scripts/lib/config-root-walk.test.mjs',
   'scripts/lib/project-root-owner.test.js',
   'scripts/lib/project-root-ps.test.mjs',
+  'scripts/lib/home-root-walk.test.mjs',
+  'scripts/lib/verify-cwd.test.mjs',
   // c98 (CW-055): does the Antigravity route's Stop hook reach a sweep that removes the stale conductor markers? Witness, with a Claude Code control.
   'scripts/lib/ag-marker-sweep.test.mjs',
   // 29l (a): the Stop hook sweeps its markers folder only when the folder passes the owner, type and mode checks.

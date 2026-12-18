@@ -368,9 +368,10 @@ try {
     // whole `agentHomes` collision fix from CWK-075 r2 depends on them staying out of
     // scope. Feeding them to check-ignore would FAIL ten correct ship-text citations
     // (measured: gold-standard/SKILL.md, both commands, README, CONTRIBUTING).
+    // TARGETS are built from the folder verify.mjs is run from (scripts/lib/targets.mjs), so they are read against that folder: from a user's project the agent folders are still the agent folders.
     const agentHomeRoots = new Set();
     for (const t of Object.values(TARGETS)) {
-      const r = path.relative(repo, t).split(path.sep).join('/');
+      const r = path.relative(process.cwd(), t).split(path.sep).join('/');
       if (r && !r.startsWith('..') && !path.isAbsolute(r)) agentHomeRoots.add(r.split('/')[0]);
     }
     const walkMd = (dir, out = []) => {
@@ -453,7 +454,7 @@ try {
     // (Claude's ~/.claude/skills) is already excluded by the OUTSIDE test upstream.
     const agentHomes = new Set();
     for (const t of Object.values(TARGETS)) {
-      const r = path.relative(repo, t).split(path.sep).join('/');
+      const r = path.relative(process.cwd(), t).split(path.sep).join('/');
       if (r && !r.startsWith('..') && !path.isAbsolute(r)) agentHomes.add(r);
     }
     // agentHomeRoots (above) is the ROOT of each of these; both are derived from the same
