@@ -77,3 +77,29 @@ for (const copy of Object.keys(COPIES)) {
     assert.equal(conductorOut(copy, home, start, shortHome), '', 'the config at the marked folder is read: silent');
   });
 }
+
+// The Stop hook started from the 8.3 spelling of a subfolder of a marked folder, with the touched file recorded in that same
+// spelling: the project folder is given back in the caller's spelling, so the touched file is inside it and is scanned.
+for (const copy of Object.keys(COPIES)) {
+  test(`[${copy}] a start spelled by its 8.3 name: the Stop hook still asks for the scan of a file touched there`, (t) => {
+    if (process.platform !== 'win32') { t.skip('Windows only: 8.3 names'); return; }
+    const { home } = sandbox(t);
+    const proj = path.join(home, 'project-with-a-long-name');
+    fs.mkdirSync(path.join(proj, 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(proj, '.git'));
+    const shortProj = shortName(proj);
+    if (!/~\d/.test(path.basename(shortProj))) { t.skip('this volume gives the folder no 8.3 name'); return; }
+    const start = path.join(shortProj, 'sub');
+    const touched = path.join(start, 'probe-file.js');
+    fs.writeFileSync(touched, 'x', 'utf8');
+    fs.mkdirSync(path.join(home, 'coalmine'), { mode: 0o700 });
+    fs.writeFileSync(path.join(home, 'coalmine', 'rot-canary-SN.touched'), `${touched}\n`, 'utf8');
+    const env = { ...process.env, TEMP: home, TMP: home, TMPDIR: home, USERPROFILE: home, HOME: home };
+    delete env.CLAUDE_PROJECT_DIR;
+    const r = spawnSync(process.execPath, [path.join(COPIES[copy], 'rot-canary-stop.js')], {
+      input: JSON.stringify({ session_id: 'SN', stop_hook_active: false }), encoding: 'utf8', timeout: 60000, cwd: start, env,
+    });
+    assert.equal(r.status, 0, 'the stop hook exits 0 on every path');
+    assert.ok(r.stdout.length > 0, 'the touched file is inside the project folder, so the scan is asked for');
+  });
+}

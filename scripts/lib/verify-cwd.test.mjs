@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-test('verify.mjs run from another folder reports no repository finding that a run inside the repository does not', (t) => {
+test('verify.mjs run from another folder passes, with no FAIL line', (t) => {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-verify-cwd-'));
   t.after(() => fs.rmSync(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'verify.mjs')], { cwd: project, encoding: 'utf8', timeout: 300000 });

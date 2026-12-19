@@ -26,8 +26,8 @@ function Get-PhysicalPath {
 
 function Test-InsideFolder {
   # Is $Dir the folder $Root or below it? A separator-safe compare, so C:\ab is not inside C:\a.
-  param([string]$Dir, [string]$Root)
-  if ([string]::IsNullOrEmpty([System.IO.Path]::GetDirectoryName($Root))) { return $false } # a folder at the top of a disk counts as no home, as isInside in scripts/lib/project-root.js
+  param([string]$Dir, [string]$Root, [switch]$AllowTop)
+  if (-not $AllowTop -and [string]::IsNullOrEmpty([System.IO.Path]::GetDirectoryName($Root))) { return $false } # a folder at the top of a disk counts as no home, as isInside in scripts/lib/project-root.js
   if ($Dir -ieq $Root) { return $true }
   return $Dir.StartsWith($Root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
 }
@@ -58,7 +58,7 @@ function Find-GitRoot {
   $dir = Get-PhysicalPath $start
   if (-not (Test-InsideFolder $dir $homeDir)) {
     $opened = $env:CLAUDE_PROJECT_DIR
-    if ($opened -and [System.IO.Path]::IsPathRooted($opened) -and (Test-InsideFolder $dir (Get-PhysicalPath $opened))) { return $opened }
+    if ($opened -and [System.IO.Path]::IsPathRooted($opened) -and (Test-InsideFolder $dir (Get-PhysicalPath $opened) -AllowTop)) { return $opened }
     return $start
   }
   while ($true) {

@@ -183,7 +183,9 @@ function walkStart(dir) {
   if (!opened || !path.isAbsolute(opened)) return dir;
   const here = projectRoot.physical(dir);
   if (projectRoot.isInside(here, projectRoot.physical(os.homedir()))) return dir;
-  return projectRoot.isInside(here, projectRoot.physical(opened)) ? opened : dir;
+  // Not isInside: its top-of-disk rule is for the home folder; a folder the host named at the top of a disk still holds the folders below it.
+  const rel = path.relative(projectRoot.physical(opened), here);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) ? opened : dir;
 }
 
 function findGitRoot(startDir) {

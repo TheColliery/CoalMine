@@ -148,3 +148,9 @@ test('a home folder at the top of a disk counts as no home: both sides apply the
   }
   compare(root, rows);
 });
+
+test('a folder the host named at the top of a disk is still the start: both sides keep it for a working folder below it', { skip: NO_PS }, (t) => {
+  const { root, home, dir } = layout(t);
+  const top = path.parse(root).root;
+  compare(root, [{ name: 'outside home, the host named the top of the disk', start: dir('out', 'sub'), want: top, home, opened: top }]);
+});
