@@ -2,6 +2,23 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.28.17] - 2026-12-20
+
+A home folder at the top of a disk counts as no home, and verify runs from any folder
+
+Nothing changes unless your home folder is the top folder of a disk (`/`, a drive root such as `C:\`, or the top of a network share). The `verify.mjs` fix applies to everyone.
+
+### Security
+- **If your home folder is the top folder of a disk, every folder now counts as outside it, so the rules of 3.28.16 for a folder outside your home folder apply everywhere.** Affected: from `v3.3.0` through `v3.28.16`; 3.28.16 did not reach a home folder at the top of a disk. Fixed in this version. This covers the Node hooks, `configure.mjs` and the PowerShell hooks.
+  - Above the start folder only a `.git` counts, and only when you own both the folder and the `.git`. On Windows no owner can be read, so none counts there.
+  - What you lose when the start folder is below a repository's top folder is listed in the 3.28.16 entry below. To get it back, start the session in the folder that holds the `.git`.
+  - The session-start line now says "is not counted as inside your home folder, which is the top folder of the disk" for such a folder.
+  - If you copied `rot-canary-stop.ps1` or `rot-canary-touch.ps1`, copy them again.
+  - Tests: scripts/lib/project-root-owner.test.js, scripts/lib/project-root-ps.test.mjs.
+
+### Fixed
+- **`verify.mjs`, run from your project folder as the README gives it, no longer fails on CoalMine's own repository checks after a correct install.** It gave "not reachable from a clone" failures about `.claude/` and `.agents/` and exited 1; it now gives the same result from any folder. The installer's closing `Verify:` line now gives the full path to `verify.mjs`. — test: scripts/lib/verify-cwd.test.mjs
+
 ## [3.28.16] - 2026-12-17
 
 A folder above the one you opened counts as the project only when it is yours
