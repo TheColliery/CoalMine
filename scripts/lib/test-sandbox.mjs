@@ -128,7 +128,8 @@ const realRm = (dir) => fs.rmSync(dir, { recursive: true, force: true });
 // that does not exist yet still lands in the right place. An unresolvable root fails closed. The default root is the OS temp folder: a caller that
 // removes anything elsewhere must name its root, and nothing widens the default.
 function resolveForContainment(target) {
-  let probe = path.resolve(target);
+  // Joined as text, never path.resolve: that reads link/.. as text, while the system follows the link. Where the system follows it, so does this check.
+  let probe = path.isAbsolute(target) ? target : process.cwd() + path.sep + target;
   const rest = [];
   for (;;) {
     try {
@@ -155,12 +156,19 @@ function assertInsideRoot(dir, root) {
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`removeTree refused: target ${realTarget} is not inside its root ${realRoot}; nothing was deleted`);
   }
+  return realTarget;
 }
+// The path that is checked is the path that is deleted: rm gets the real path assertInsideRoot checked, never the spelling it was given.
 export function removeTree(dir, { root = os.tmpdir(), budgetMs = TEARDOWN_BUDGET_MS, pollMs = TEARDOWN_POLL_MS, rm = realRm, now = Date.now, sleep = blockingSleep } = {}) {
-  assertInsideRoot(dir, root);
+  if (typeof dir !== 'string' || dir === '') {
+    const e = new TypeError('removeTree refused: no target path was given; nothing was deleted');
+    e.code = typeof dir === 'string' ? 'ERR_INVALID_ARG_VALUE' : 'ERR_INVALID_ARG_TYPE'; // the code Node gives a wrong argument, so a caller keyed on it still reads it
+    throw e;
+  }
+  const target = assertInsideRoot(dir, root);
   const until = now() + budgetMs;
   for (;;) {
-    try { rm(dir); return; } catch (e) {
+    try { rm(target); return; } catch (e) {
       if (!(e && HELD.has(e.code)) || now() >= until) throw e;
       sleep(pollMs);
     }

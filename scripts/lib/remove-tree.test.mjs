@@ -170,3 +170,63 @@ test('removeTree removes a child of its root (positive twin)', (t) => {
   assert.ok(!fs.existsSync(child));
   assert.ok(fs.existsSync(A), 'the root itself stays');
 });
+
+// 57m5: the path that is checked is the path that is deleted. Each case below names what a person keeps.
+// A link inside the root whose parent is outside it: base/root/link -> base/other, so root/link/../outside names base/outside
+// where the system follows the link (POSIX), and root/outside where it reads `..` as text (Windows). Which one this volume does
+// is read from the volume, never from process.platform.
+function linkLayout(t) {
+  const base = freshTempRoot(t);
+  const root = path.join(base, 'root');
+  const outside = path.join(base, 'outside');
+  fs.mkdirSync(root);
+  fs.mkdirSync(path.join(base, 'other'));
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'keep.txt'), 'keep');
+  const link = path.join(root, 'link');
+  try { fs.symlinkSync(path.join(base, 'other'), link, 'junction'); } catch (e) { return { skip: `no folder link can be made here (${e.code})` }; }
+  const raw = (name) => [link, '..', name].join(path.sep); // joined as text, never normalized: the caller's own spelling
+  return { base, root, outside, raw, followsLink: fs.existsSync(raw('outside')) };
+}
+
+test('removeTree given root/link/../outside, the link leading out: the folder outside survives, and where the link is followed the call is refused', (t) => {
+  const l = linkLayout(t);
+  if (l.skip) { t.skip(l.skip); return; }
+  if (l.followsLink) assert.throws(() => removeTree(l.raw('outside'), { root: l.root }), /removeTree refused/);
+  else removeTree(l.raw('outside'), { root: l.root });
+  assert.ok(fs.existsSync(path.join(l.outside, 'keep.txt')), 'the folder outside the root and its file are still there');
+});
+
+test('removeTree given root/link/../missing, a target not there yet: nothing outside is deleted, and where the link is followed the call is refused', (t) => {
+  const l = linkLayout(t);
+  if (l.skip) { t.skip(l.skip); return; }
+  const calls = [];
+  const rm = (p) => calls.push(p);
+  if (l.followsLink) {
+    assert.throws(() => removeTree(l.raw('missing'), { root: l.root, rm }), /removeTree refused/);
+    assert.deepEqual(calls, [], 'nothing is handed to rm');
+  } else {
+    removeTree(l.raw('missing'), { root: l.root, rm });
+    assert.deepEqual(calls, [path.join(fs.realpathSync.native(l.root), 'missing')], 'rm gets the path that was checked');
+  }
+  assert.ok(fs.existsSync(path.join(l.outside, 'keep.txt')), 'the folder outside the root is still there');
+});
+
+test('removeTree hands rm the real path it checked, never the spelling it was given', (t) => {
+  const base = freshTempRoot(t);
+  const root = path.join(base, 'root');
+  fs.mkdirSync(path.join(root, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'child'));
+  const calls = [];
+  removeTree([root, 'sub', '..', 'child'].join(path.sep), { root, rm: (p) => calls.push(p) });
+  assert.deepEqual(calls, [path.join(fs.realpathSync.native(root), 'child')]);
+});
+
+test('removeTree refuses an empty or missing target before it resolves anything, and rm is never called', () => {
+  const calls = [];
+  const rm = (p) => calls.push(p);
+  const top = path.parse(process.cwd()).root; // a root the working folder is inside, so only the empty-path check can refuse
+  assert.throws(() => removeTree('', { root: top, rm }), /removeTree refused: no target/);
+  assert.throws(() => removeTree(undefined, { root: top, rm }), /removeTree refused: no target/);
+  assert.deepEqual(calls, []);
+});
