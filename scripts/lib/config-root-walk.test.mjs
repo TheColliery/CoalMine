@@ -280,8 +280,8 @@ for (const copy of ['source', 'plugin']) {
     try {
       fs.writeFileSync(path.join(sb.root, '.coalmine.json'), OFF, 'utf8');
       const out = conductorOut(copy, sb, sb.proj);
-      const suggested = path.join(sb.proj, '.claude', 'coal', 'coalmine.json');
-      assert.ok(out.includes(JSON.stringify(suggested)), 'the whole suggested config path is one quoted string, so no quote falls inside it');
+      const suggested = [sb.proj, fs.realpathSync.native(sb.proj)].map((p) => JSON.stringify(path.join(p, '.claude', 'coal', 'coalmine.json')));
+      assert.ok(suggested.some((s) => out.includes(s)), 'the whole suggested config path is one quoted string, so no quote falls inside it');
     } finally { fs.rmSync(sb.root, { recursive: true, force: true }); }
   });
 }
