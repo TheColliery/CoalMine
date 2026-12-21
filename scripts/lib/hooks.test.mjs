@@ -1010,7 +1010,9 @@ test("stop hook floors a GLOBAL tempSweepStaleDays:0 to >=1 — must not delete 
 test('scanExcludePaths (2026-07-30): a matching touched file is dropped from the nudge, a non-matching one still surfaces, and the skip count is reported', () => {
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
     const kept = path.join(tmp, 'real-code.js');
     const skipped = path.join(tmp, 'scratchpad-probe.js');
     fs.writeFileSync(kept, 'x');
@@ -1035,7 +1037,9 @@ test('scanExcludePaths (CWK-054): when EVERY touched file is excluded, the stop 
   // ran and found nothing. A suppressed scan must not look like a clean one.
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
     const a = path.join(tmp, 'scratchpad-a.js');
     const b = path.join(tmp, 'scratchpad-b.js');
     fs.writeFileSync(a, 'x');
@@ -1064,7 +1068,9 @@ test('scanExcludePaths (CWK-054): anti-cry-wolf holds — a stop that touched NO
   // The new disclosure fires on "touched AND all cut", never on "touched nothing".
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
     const base = path.join(tmp, 'coalmine', 'rot-canary-SE10');
     fs.writeFileSync(base + '.touched', '');
 
@@ -1087,8 +1093,7 @@ test('scanEverything (CWK-057): bypasses scanExcludePaths — an excluded file I
     // GLOBAL layer carries the key: a project-level true would be CLAMPED to false by
     // hooks-safety.md §9 (that clamp has its own test below), so arming it from the project
     // layer here would prove the clamp works, not that the bypass works.
-    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'), JSON.stringify({ scanEverything: true }), 'utf8');
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'), JSON.stringify({ scanEverything: true, scanExcludePaths: ['scratchpad'] }), 'utf8');
     const excluded = path.join(tmp, 'scratchpad-probe.js');
     fs.writeFileSync(excluded, 'x');
     const base = path.join(tmp, 'coalmine', 'rot-canary-SE11');
@@ -1143,8 +1148,9 @@ test('scanEverything (CWK-057): a PROJECT-level true is clamped to false when th
   // shape as enableConductor/rotCanaryMode, opposite polarity: here `true` is the LOUDER side.
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'),
-      JSON.stringify({ scanEverything: true, scanExcludePaths: ['scratchpad'] }), 'utf8');
+    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanEverything: true }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }), 'utf8');
     const excluded = path.join(tmp, 'scratchpad-probe.js');
     const kept = path.join(tmp, 'real-code.js');
     fs.writeFileSync(excluded, 'x');
@@ -1166,7 +1172,9 @@ test('scanEverything (CWK-057): a PROJECT-level true is clamped to false when th
 test('scanExcludePaths honors a * wildcard fragment (lightweight glob, not a full glob engine)', () => {
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['*.scratch.js'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['*.scratch.js'] }), 'utf8');
     const kept = path.join(tmp, 'probe.js');
     const skipped = path.join(tmp, 'probe.scratch.js');
     fs.writeFileSync(kept, 'x');
@@ -1193,7 +1201,9 @@ test('scanExcludePaths: consecutive "*" in a fragment cannot blow the latency bu
   // any project .coalmine.json (untrusted, hooks-safety.md section 9) can plant it.
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['****ZZZ'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['****ZZZ'] }), 'utf8');
     // Long, non-matching filename reproduces the backtracking shape; 150 'a's plus
     // the sandbox tmp path comfortably clears the ~180-char repro length.
     const f = path.join(tmp, 'a'.repeat(150) + '.js');
@@ -1225,7 +1235,9 @@ test('scanExcludePaths: alternating "*" (the classic evil-regex shape) cannot bl
   const tmp = mkTmp();
   try {
     const frag = 'a*'.repeat(10) + 'ZZZ'; // 'ZZZ' as the improbable-by-chance marker (matches the sibling test's convention)
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: [frag] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: [frag] }), 'utf8');
     const f = path.join(tmp, 'a'.repeat(100) + '.js'); // no 'ZZZ' -> forces a full non-match scan
     fs.writeFileSync(f, 'x');
     const base = path.join(tmp, 'coalmine', 'rot-canary-SE8');
@@ -1250,7 +1262,9 @@ test('scanExcludePaths fragments use "/" portably — a "/"-separated fragment s
   // separator, so this test exercises the real bug/fix on whichever platform runs it.
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['**/scratchpad/**'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['**/scratchpad/**'] }), 'utf8');
     fs.mkdirSync(path.join(tmp, 'scratchpad'), { recursive: true });
     const f = path.join(tmp, 'scratchpad', 'probe.mjs');
     fs.writeFileSync(f, 'x');
@@ -1281,7 +1295,9 @@ test('scanExcludePaths: a literal "?" in a fragment does not over-match (regress
   // leg sharing a test with a leg that runs hides the runnable leg's real pass).
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['notes?.js'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['notes?.js'] }), 'utf8');
     const unrelated = path.join(tmp, 'notes.js'); // must NOT match — 's' must not become optional
     fs.writeFileSync(unrelated, 'x');
     const base = path.join(tmp, 'coalmine', 'rot-canary-SE5');
@@ -1305,7 +1321,9 @@ test('scanExcludePaths: a literal "?" in a fragment matches its literal target (
   // Own test, own visible skip — never folded into a test that also runs.
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['notes?.js'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['notes?.js'] }), 'utf8');
     let literalFile;
     try {
       literalFile = path.join(tmp, 'notes?.js');
@@ -1340,7 +1358,9 @@ test('scanExcludePaths: every touched file excluded + no memory-drift → no LOU
   // above); it is no longer indistinguishable from a session that scanned and found nothing.
   const tmp = mkTmp();
   try {
-    fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['probe'] }), 'utf8');
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'),
+      JSON.stringify({ scanExcludePaths: ['probe'] }), 'utf8');
     const skipped = path.join(tmp, 'probe.js');
     fs.writeFileSync(skipped, 'x');
     const base = path.join(tmp, 'coalmine', 'rot-canary-SE4');
@@ -1533,7 +1553,8 @@ test('merge drops __proto__/constructor/prototype keys (pollution cannot ride th
   }
 });
 
-test('scanExcludePaths merges as a UNION across global+project — a project list cannot silently drop a global exclusion (hooks-safety.md section 9)', () => {
+test('scanExcludePaths: only the GLOBAL list is applied — a project list neither drops nor adds an exclusion, and the session end says how many fragments were left out', () => {
+  // hooks-safety.md section 9 names this key as a per-repository scope cut that a cloned file must not switch off; the global list is the user's own.
   const tmp = mkTmp();
   try {
     fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
@@ -1542,20 +1563,21 @@ test('scanExcludePaths merges as a UNION across global+project — a project lis
 
     const kept = path.join(tmp, 'real.js');
     const globalExcluded = path.join(tmp, 'global-lab-probe.js');
-    const projectExcluded = path.join(tmp, 'project-lab-probe.js');
+    const projectNamed = path.join(tmp, 'project-lab-probe.js');
     fs.writeFileSync(kept, 'x');
     fs.writeFileSync(globalExcluded, 'x');
-    fs.writeFileSync(projectExcluded, 'x');
+    fs.writeFileSync(projectNamed, 'x');
     const base = path.join(tmp, 'coalmine', 'rot-canary-SE2');
-    fs.writeFileSync(base + '.touched', `${kept}\n${globalExcluded}\n${projectExcluded}\n`);
+    fs.writeFileSync(base + '.touched', `${kept}\n${globalExcluded}\n${projectNamed}\n`);
 
     const r = runHook(STOP, JSON.stringify({ session_id: 'SE2', stop_hook_active: false }), tmp);
     assert.equal(r.status, 0);
     const out = JSON.parse(r.stdout);
     assert.ok(out.reason.includes('real.js'), 'a non-excluded file still surfaces');
-    assert.ok(!out.reason.includes('global-lab-probe.js'), 'the GLOBAL exclusion must still apply even though the project set its own list (union, not override)');
-    assert.ok(!out.reason.includes('project-lab-probe.js'), 'the project exclusion applies too');
-    assert.ok(out.reason.includes('2 file(s) skipped'), 'both exclusions counted in the skip clause');
+    assert.ok(!out.reason.includes('global-lab-probe.js'), 'the GLOBAL exclusion applies');
+    assert.ok(out.reason.includes('project-lab-probe.js'), 'the PROJECT list is not applied, so its fragment does not exclude this file');
+    assert.ok(out.reason.includes('1 file(s) skipped'), 'only the global exclusion is counted in the skip clause');
+    assert.match(out.systemMessage || '', /Scan scope: 1 fragment\(s\) of scanExcludePaths in the project config were not applied/, 'the not-applied note carries the project count');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

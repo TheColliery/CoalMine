@@ -95,7 +95,8 @@ test('scanExcludePaths matches the project-relative path: an ancestor folder nam
   fs.mkdirSync(path.join(proj, 'src'));
   fs.mkdirSync(path.join(proj, 'scratchpad'));
   fs.mkdirSync(path.join(sandbox, 'coalmine'), { mode: 0o700 });
-  fs.writeFileSync(path.join(proj, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }));
+  fs.mkdirSync(path.join(sandbox, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(sandbox, '.claude', '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }));
   const real = path.join(proj, 'src', 'real.js');
   const lab = path.join(proj, 'scratchpad', 'lab.js');
   fs.writeFileSync(real, 'x');
@@ -196,7 +197,8 @@ test('scanExcludePaths: the project-relative match survives two spellings of the
   fs.mkdirSync(path.join(proj, 'src'));
   fs.mkdirSync(path.join(proj, 'scratchpad'));
   fs.mkdirSync(path.join(sandbox, 'coalmine'), { mode: 0o700 });
-  fs.writeFileSync(path.join(proj, '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }));
+  fs.mkdirSync(path.join(sandbox, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(sandbox, '.claude', '.coalmine.json'), JSON.stringify({ scanExcludePaths: ['scratchpad'] }));
   const linkHome = mkDir(t, 'cm-r14-spell-link-');
   const link = path.join(linkHome, 'link'); // a second spelling of `real` itself, so the ancestor folder shows in BOTH spellings
   try { fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir'); }
