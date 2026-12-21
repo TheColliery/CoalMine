@@ -39,6 +39,8 @@ const TESTS = [
   // 17a (CWK2-042): the project-write folder pin (writeRepoFile / mkdirRepoParents), the write twin of folder-pin.test.mjs.
   'scripts/lib/write-folder-pin.test.mjs',
   'scripts/lib/hooks.test.mjs',
+  'scripts/lib/scan-exclude-scope.test.mjs',
+  'scripts/lib/config-line.test.mjs',
   // T-55m1-1: a global-only on/off or mode value is read in any letter case; a typo reads quiet (Node copies; the PS twins run in their own suites).
   'scripts/lib/global-enum.test.mjs',
   // The project-folder walk: real hooks and configure.mjs (config-root-walk), the owner reads (project-root-owner, CJS), and the PowerShell walk against the Node walk (project-root-ps).

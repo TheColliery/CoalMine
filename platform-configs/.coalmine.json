@@ -71,8 +71,8 @@
   // ## Path fragments/globs (* wildcard; use "/" as the separator — it works on every OS)
   // ## skipped by the session-end auto-scan — for throwaway LAB TOOLING ONLY (scratch
   // ## probes, one-shot harnesses). Shipped/tracked source is never excluded by this key.
-  // ## Filtered before the autoScanFileCap slice. Global + project layers UNION (a
-  // ## project may only ADD exclusions, never remove a global one).
+  // ## Filtered before the autoScanFileCap slice. Only the list in your GLOBAL config
+  // ## (~/.claude/.coalmine.json) is applied; a list in a project config is not.
   // # Setting type: Array of Strings
   // # Default value: []
   "scanExcludePaths": [],

@@ -2,6 +2,14 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.28.18] - 2026-12-21
+
+The session-end scan applies only the scan-exclude list in your global config
+
+### Security
+- **The session-end scan applies only the `scanExcludePaths` list in your global config (`~/.claude/.coalmine.json`).** A project's list, a cloned repository's included, is not applied. In Claude Code, when the session-end scan runs, its message says how many of the project's fragments were not applied. If you rely on a project list for lab folders, move it into `~/.claude/.coalmine.json`. The skills' shared config line, the commented config template and the instruction templates for Cline, Copilot, Cursor and Windsurf say the same for a manual run; the agent follows that text, and no check enforces it. Affected: from `v3.14.0`, which added the key, through `v3.28.17`.
+  - Tests: scripts/lib/scan-exclude-scope.test.mjs, scripts/lib/config-line.test.mjs.
+
 ## [3.28.17] - 2026-12-20
 
 A home folder at the top of a disk counts as no home, and verify runs from any folder
