@@ -1144,7 +1144,8 @@ function hasVerifiedStamp(root) {
 // computes the clamped value, emit it). Empty unless a config sets the key. It lives here and in the stop hook, not in the shared region, because the touch hook never reads it.
 function autoFixLine(cfg) {
   const a = cfg && cfg.autoFixNote;
-  if (!a) return '';
+  // the line is always emitted, so an agent reads the effective mode even with no config.
+  if (!a) return `[CoalMine] autoFixMode in effect: ${SAFER_ENUM.autoFixMode.default} (the factory default)`;
   const why = a.lowered ? `a project "${a.lowered}" is lowered to "${a.mode}"; "safe" counts only from the global config`
     : a.ignored ? 'an unusable project value is ignored; "safe" counts only from the global config'
     : a.from === 'project' ? 'from the project config; "safe" counts only from the global config'
@@ -1187,15 +1188,15 @@ function configNoticeLine(base) {
   if (!was) return null;
   const now = findGitRoot(base);
   if (projectRoot.physical(was) === projectRoot.physical(now)) return null;
-  const w = oneLineName(was);
-  const n = oneLineName(now);
+  const w = JSON.stringify(oneLineName(was)); // a folder name is a quoted JSON string in the line
+  const n = JSON.stringify(oneLineName(now));
   if (fs.existsSync(path.join(was, '.git'))) {
     return `- CoalMine config: NOT READ: ${w} has a .git but could not be confirmed as yours, so no CoalMine config or rule file is read from it; the project folder is now ${n}. If ${w} is your project, start the session in it (relay to the user in their language).`;
   }
   const homeAbs = projectRoot.physical(home);
   const homeIsTop = path.dirname(homeAbs) === homeAbs;
   const where = homeIsTop ? 'is not counted as inside your home folder, which is the top folder of the disk' : 'is outside your home folder';
-  return `- CoalMine config: NOT READ: ${w} ${where}, so a config file there no longer marks the project; the project folder is now ${n}. If ${w} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${n}/.claude/coal/coalmine.json (relay to the user in their language).`;
+  return `- CoalMine config: NOT READ: ${w} ${where}, so a config file there no longer marks the project; the project folder is now ${n}. If ${w} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${JSON.stringify(path.join(oneLineName(now), '.claude', 'coal', 'coalmine.json'))} (relay to the user in their language).`;
 }
 
 function buildLines(cfg, base) {

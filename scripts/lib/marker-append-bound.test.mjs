@@ -71,7 +71,7 @@ test('an append that would take the marker past MARKER_MAX_BYTES is refused: the
   const r = stop(cfg);
   const out = JSON.parse(r.stdout);
   assert.equal(out.decision, 'block', 'the stop hook still reads the list and asks for the scan');
-  assert.ok(out.reason.includes(first), 'and names the entry that was already recorded');
+  assert.ok(out.reason.includes(JSON.stringify(first)), 'and names the entry that was already recorded, as a quoted string');
 });
 
 test('an append that lands EXACTLY on the bound is allowed (the bound is inclusive: the reader accepts a marker of MARKER_MAX_BYTES)', (t) => {

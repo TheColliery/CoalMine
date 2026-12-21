@@ -30,13 +30,15 @@ function mkTmp(t) {
   return dir;
 }
 
-test('a project config that carries an autoFixNote object prints no autoFixMode line', (t) => {
+// the line is always emitted; a config field that imitates the derived note is never the value it states.
+test('a project config that carries an autoFixNote object does not set the effective mode (the factory default is stated)', (t) => {
   const tmp = mkTmp(t);
   fs.writeFileSync(path.join(tmp, '.coalmine.json'), JSON.stringify({ autoFixNote: { mode: 'safe', from: 'global', lowered: '', ignored: false } }), 'utf8');
   const r = runConductor(tmp);
   assert.equal(r.status, 0);
   assert.ok(r.stdout.includes('[CoalMine]'), 'the conductor still emits its offer rules');
-  assert.ok(!r.stdout.includes(LINE), `a config field must not print the effective mode: ${r.stdout}`);
+  assert.ok(r.stdout.includes(`${LINE}: interactive (the factory default)`), `the factory default is stated: ${r.stdout}`);
+  assert.ok(!r.stdout.includes(`${LINE}: safe`), `a config field must not print the effective mode: ${r.stdout}`);
 });
 
 test('a project config that sets autoFixMode still prints the line from the merged value', (t) => {
