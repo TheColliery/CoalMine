@@ -15,11 +15,13 @@ import { gitEnv } from './git-env.mjs';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STOP = path.join(repo, 'hooks', 'rot-canary-stop.js');
 
-// Every GIT_* name out, and the CLAUDE_* and debug switches that would change what the hook reads.
-function hookEnv(home) {
-  const env = { ...process.env, TEMP: home, TMP: home, TMPDIR: home, USERPROFILE: home, HOME: home };
+// Every GIT_* name out, the locale names out (the note's language must not follow the parent's locale), and the CLAUDE_*
+// and debug switches that would change what the hook reads. The parent env is a parameter so a leg can pass its own.
+function hookEnv(home, parent = process.env) {
+  const env = { ...parent, TEMP: home, TMP: home, TMPDIR: home, USERPROFILE: home, HOME: home };
   for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
-  for (const k of ['CLAUDE_PROJECT_DIR', 'CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ATTENDED', 'COALMINE_DEBUG']) delete env[k];
+  for (const k of ['CLAUDE_PROJECT_DIR', 'CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ATTENDED', 'COALMINE_DEBUG',
+    'LANG', 'LC_ALL', 'LC_MESSAGES', 'LANGUAGE']) delete env[k];
   return env;
 }
 
@@ -48,12 +50,12 @@ function writeGlobalConfig(sb, obj) {
   fs.mkdirSync(path.join(sb.root, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(sb.root, '.claude', '.coalmine.json'), JSON.stringify(obj), 'utf8');
 }
-function runStop(sb) {
+function runStop(sb, parent) {
   const r = spawnSync(process.execPath, [STOP], {
     input: JSON.stringify({ session_id: 'SCOPE', stop_hook_active: false }),
     encoding: 'utf8',
     cwd: sb.proj,
-    env: hookEnv(sb.root),
+    env: hookEnv(sb.root, parent),
     timeout: 60000,
   });
   assert.equal(r.status, 0, 'the hook exits 0');
@@ -88,4 +90,11 @@ test('a project "*" does not switch off the scan when the global list names only
   assert.equal(out.decision, 'block', 'the touched file is still asked for');
   assert.ok(out.reason.includes('a.js'), 'the touched file is named in the scan report');
   assert.match(out.systemMessage || '', NOT_APPLIED, 'the not-applied note carries N = 1');
+});
+
+test('the session-end note stays in English when the parent locale is Japanese', (t) => {
+  const sb = sandbox(t);
+  writeProjectConfig(sb, { scanExcludePaths: ['src'] });
+  const out = runStop(sb, { ...process.env, LANG: 'ja_JP.UTF-8' });
+  assert.match(out.systemMessage || '', NOT_APPLIED, 'the note is the English sentence, whatever LANG the parent carries');
 });
