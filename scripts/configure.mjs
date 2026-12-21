@@ -133,6 +133,17 @@ function main() {
   const globalIdx = args.indexOf('--global');
   const isGlobal = globalIdx !== -1;
   if (isGlobal) args.splice(globalIdx, 1);
+  // 63m6 CW-195: a globalOnly key is read from the global config only, so without --global it is refused here, before any
+  // path is computed, read, backed up or written. The flag named in the message is the row's own first flag.
+  if (!isGlobal) {
+    const onlyGlobal = CONFIG_SCHEMA.find((s) => s.globalOnly && args.some((a) => (s.flags || []).includes(a) || a === `--${s.key}`));
+    if (onlyGlobal) {
+      const flag = onlyGlobal.flags[0];
+      console.error(`${flag} is read from your global config only: run it again with --global (it writes ~/.claude/.coalmine.json).`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const projectRoot = findGitRoot(process.cwd());
   // UMB-133: BOTH legacy shapes migrate (`.claude/.coalmine.json`, then the
   // root dotfile). Never on the --global layer: with a project root of `~` the

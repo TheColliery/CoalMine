@@ -1536,7 +1536,8 @@ const TRANSLATIONS = {
 // computes the clamped value, emit it). Empty unless a config sets the key. It lives here and in the conductor, not in the shared region, because the touch hook never reads it.
 function autoFixLine(cfg) {
   const a = cfg && cfg.autoFixNote;
-  if (!a) return '';
+  // the line is always emitted, so an agent reads the effective mode even with no config.
+  if (!a) return `[CoalMine] autoFixMode in effect: ${SAFER_ENUM.autoFixMode.default} (the factory default)`;
   const why = a.lowered ? `a project "${a.lowered}" is lowered to "${a.mode}"; "safe" counts only from the global config`
     : a.ignored ? 'an unusable project value is ignored; "safe" counts only from the global config'
     : a.from === 'project' ? 'from the project config; "safe" counts only from the global config'
@@ -1795,7 +1796,7 @@ function main() {
         // B-u1-L6: each line is a path + findings the model reads inside the block reason; strip control characters.
         const sm = [...new Set(markerLines(smellsRaw))].sort();
         if (sm.length) {
-          smellText = t.smellPrefix + sm.map((x) => '  ' + x).join('\n');
+          smellText = t.smellPrefix + sm.map((x) => '  ' + JSON.stringify(x)).join('\n');
         }
       }
     } catch {}
@@ -1805,7 +1806,7 @@ function main() {
       skipNoticeText = (t.scanExcludeNotice || '').replace('{N}', String(skippedCount));
     }
 
-    const list = scan.map((x) => '  - ' + x).join('\n');
+    const list = scan.map((x) => '  - ' + JSON.stringify(x)).join('\n');
     // 16f row 17: the effective autoFixMode rides the scan report the agent acts on, only when a config sets the key.
     let autoFixText = '';
     try { const af = autoFixLine(loadCfg(AG_BASE)); if (af) autoFixText = '\n\n' + af; } catch {}

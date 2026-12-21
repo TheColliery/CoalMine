@@ -82,9 +82,14 @@ for (const surface of SURFACES) {
         assert.match(got.why, why);
       });
     }
-    test(`${surface} ${which}: with no config setting the key there is NO autoFixMode line (nothing to say, Phoenix #13)`, (t) => {
-      assert.equal(effective(surface, which, { project: { skipOnboarding: true } }, t), null);
-      assert.equal(effective(surface, which, {}, t), null);
+    // the line is always emitted, so a session with no config still states the effective mode (the factory default).
+    test(`${surface} ${which}: with no config setting the key the line is always emitted and names the factory default`, (t) => {
+      for (const cfg of [{ project: { skipOnboarding: true } }, {}]) {
+        const got = effective(surface, which, cfg, t);
+        assert.ok(got, 'the line is always emitted');
+        assert.equal(got.mode, 'interactive');
+        assert.match(got.why, /^the factory default$/);
+      }
     });
   }
 }

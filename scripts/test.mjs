@@ -40,6 +40,8 @@ const TESTS = [
   'scripts/lib/write-folder-pin.test.mjs',
   'scripts/lib/hooks.test.mjs',
   'scripts/lib/scan-exclude-scope.test.mjs',
+  // 63m6 part B: the session-end report and the session-start folder note print names as JSON strings, and the autoFixMode line is always present.
+  'scripts/lib/hook-output-quoting.test.mjs',
   'scripts/lib/config-line.test.mjs',
   // T-55m1-1: a global-only on/off or mode value is read in any letter case; a typo reads quiet (Node copies; the PS twins run in their own suites).
   'scripts/lib/global-enum.test.mjs',
@@ -55,6 +57,8 @@ const TESTS = [
   'scripts/lib/stop-sweep-folder.test.mjs',
   'scripts/lib/install.test.mjs',
   'scripts/lib/configure.test.mjs',
+  // 63m6 CW-195: --scan-exclude is read from the global config only, so configure.mjs needs --global for it and writes nothing without it.
+  'scripts/lib/configure-global-only.test.mjs',
   'scripts/lib/regions.test.mjs',
   'scripts/lib/consistency.test.mjs',
   // CWK-142: the consistency CLI's --base / cwd / fail-loud / usage surface, spawned against temp fixtures.
