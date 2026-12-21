@@ -2,6 +2,18 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.28.19] - 2026-12-21
+
+Names in hook output are quoted, and the config tool writes the scan-exclude list to your global config
+
+### Security
+- **The touched file paths and tripwire lines in the session-end report, and the folder names and the suggested config path in the session-start note about where the project folder is, are printed as JSON strings. The `[CoalMine] autoFixMode in effect: ...` line is always present, on its own line, in the Claude Code plugin's hooks (the PowerShell fallback prints none).** With no config it reads `interactive (the factory default)`. The rot-canary skill says the hook's line is the one that begins `[CoalMine] autoFixMode in effect:`; a quoted name holding those words is data. A hook decides what it prints; whether an agent reading the report follows the skill's sentence is not measured against a failing case. Affected: the session-end lines in earlier versions, the session-start folder note from `v3.28.16`, through `v3.28.18`.
+  - Tests: scripts/lib/hook-output-quoting.test.mjs.
+
+### Changed
+- **`node scripts/configure.mjs --scan-exclude <paths>` writes to your global config (`~/.claude/.coalmine.json`) and needs `--global`.** Without `--global` it stops, writes nothing and tells you to add `--global`; its help line says the list comes from your global config. The global list applies in every project, so its fragments should name lab folders.
+  - Tests: scripts/lib/configure-global-only.test.mjs.
+
 ## [3.28.18] - 2026-12-21
 
 The session-end scan applies only the scan-exclude list in your global config
