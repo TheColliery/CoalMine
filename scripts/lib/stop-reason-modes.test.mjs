@@ -124,11 +124,14 @@ for (const surface of SURFACES) {
     }
   }
 
-  test(`${surface} stop: no config reads as interactive and carries no autoFixMode line`, (t) => {
+  test(`${surface} stop: no config reads as interactive and states the factory default line`, (t) => {
     const { reason, line } = stopReason(surface, { project: { language: 'en' } }, t);
     assert.ok(reason.includes(MODE.en.interactive), 'the factory default is interactive');
     assert.ok(!reason.includes(MODE.en.safe) && !reason.includes(MODE.en.off), 'no other mode sentence');
-    assert.equal(line, null, 'no config sets the key, so no autoFixMode line');
+    // the line is always emitted; with no config it states the factory default.
+    assert.ok(line, 'the line is always emitted');
+    assert.equal(line[1], 'interactive');
+    assert.equal(line[2], 'the factory default');
   });
 
   test(`${surface} stop: a project "safe" with no global is lowered to interactive (the clamp)`, (t) => {
