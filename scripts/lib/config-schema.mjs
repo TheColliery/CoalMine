@@ -12,6 +12,7 @@
 //   titleCase store enum Title-Cased (defaultTier: Light/Standard/Heavy; 'auto' stays lowercase)
 //   lower     lowercase each 'strArr' item on write
 //   flags     extra CLI aliases besides --<key> (legacy names included)
+//   globalOnly the hooks read this key from the global config only: configure.mjs refuses it without --global
 //   help      one-line description for --help
 
 export const CONFIG_SCHEMA = [
@@ -25,7 +26,7 @@ export const CONFIG_SCHEMA = [
   { key: 'tripwireMaxLines', type: 'int', min: 1, max: 100000, flags: ['-n'], help: 'Line count that flags a source file as a smell; test files and files declaring the over-run (top-of-file "ponytail:/waiver: <N> lines" comment) are exempt (default: 800)' },
   { key: 'tempSweepStaleDays', type: 'int', min: 1, max: 3650, flags: ['-w'], help: 'Age in days before session temp files are swept (default: 7). A project config can only raise it: a lower value counts only from the global config' },
   { key: 'watchedExtensions', type: 'strArr', lower: true, flags: ['-e'], help: 'Comma-separated file extensions the touch hook watches (empty = defaults)' },
-  { key: 'scanExcludePaths', type: 'strArr', flags: ['--scan-exclude'], help: 'Comma-separated path fragments/globs (* wildcard, / separator on every OS) skipped by the session-end auto-scan — for throwaway lab tooling only (scratch probes, one-shot harnesses); shipped/tracked source is never excluded by this key (default: [])' },
+  { key: 'scanExcludePaths', type: 'strArr', globalOnly: true, flags: ['--scan-exclude'], help: 'Comma-separated path fragments/globs (* wildcard, / separator on every OS) skipped by the session-end auto-scan — for throwaway lab tooling only (scratch probes, one-shot harnesses); shipped/tracked source is never excluded by this key. Read from your global config (~/.claude/.coalmine.json) only, so --scan-exclude needs --global; a project config list is not applied (default: [])' },
   { key: 'scanEverything', type: 'bool', flags: ['--scan-everything'], help: 'Bypass EVERY scan-scope cut for the run — scanExcludePaths ignored, autoScanFileCap not applied (default: off). Positive polarity: true = more scanning. Does NOT re-enable a disabled canary, and does not reach the recording-side cuts (watchedExtensions, tmpdir) — those decide what is recorded, before a scan-time key can be read — nor the tripwireMaxFileSizeKb pre-flag cap' },
   { key: 'ruleRevalidateDays', type: 'int', min: 1, max: 3650, flags: ['-v', '--antivirusStalenessDays'], help: 'Days before general rules need re-validation (default: 90)' },
   { key: 'platformRuleRevalidateDays', type: 'int', min: 1, max: 3650, flags: ['-g'], help: 'Days before platform/model rules need re-validation (default: 30)' },
