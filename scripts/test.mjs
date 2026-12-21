@@ -55,6 +55,8 @@ const TESTS = [
   'scripts/lib/stop-sweep-folder.test.mjs',
   'scripts/lib/install.test.mjs',
   'scripts/lib/configure.test.mjs',
+  // 63m6 CW-195: --scan-exclude is read from the global config only, so configure.mjs needs --global for it and writes nothing without it.
+  'scripts/lib/configure-global-only.test.mjs',
   'scripts/lib/regions.test.mjs',
   'scripts/lib/consistency.test.mjs',
   // CWK-142: the consistency CLI's --base / cwd / fail-loud / usage surface, spawned against temp fixtures.
