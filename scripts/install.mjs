@@ -31,6 +31,9 @@ import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, MAX_DOC_BYTES, repoEntryKin
 import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
 import { trackedStatus } from './lib/tracked-status.mjs';
+import { notPlainText } from './lib/not-plain-text.mjs';
+import readText from '../hooks/_shared/read-text.cjs';
+const { decodeText } = readText;
 
 // CWK-137 -- every path below cwd is REPO-DERIVED, i.e. untrusted: a cloned repository can
 // plant `.github/copilot-instructions.md -> ~/.bashrc`, a junction on `.agents`, or a FIFO
@@ -89,6 +92,14 @@ const CM_END   = '<!-- COALMINE:END -->';
 const CM_START_HASH = '# COALMINE:START';
 const CM_END_HASH   = '# COALMINE:END';
 
+// a user's file that does not decode as UTF-8 is refused by name, never read as text and written back changed.
+const notPlainUtf8 = (rel, why) => `  [refused] ${notPlainText(rel, why, '-- save it as UTF-8 text with no NUL byte in it and re-run; the file is left as it is.')}`;
+// The text a user's file is written back as: a file that arrived with the UTF-8 mark keeps it (decodeText takes the mark off the text).
+function withMarkOf(bytes, text) {
+  const hasMark = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  return hasMark ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')]) : text;
+}
+
 function upsertConfig(destFile, tplFile) {
   try {
     const tplPath = path.join(platformDir, tplFile);
@@ -113,12 +124,19 @@ function upsertConfig(destFile, tplFile) {
       console.log(`  created ${path.relative(root, destFile)}`);
       return;
     }
-    existing = readRepoFileBounded(destFile, root, MAX_DOC_BYTES);
-    if (existing === null) {
+    const existingBytes = readRepoBytesBounded(destFile, root, MAX_DOC_BYTES);
+    if (existingBytes === null) {
       console.warn(refuseMsg(path.relative(root, destFile), `unreadable or larger than ${MAX_DOC_BYTES} bytes`));
       process.exitCode = 1;
       return;
     }
+    const decoded = decodeText(existingBytes, MAX_DOC_BYTES);
+    if (decoded.why !== null) {
+      console.warn(notPlainUtf8(path.relative(root, destFile), decoded.why));
+      process.exitCode = 1;
+      return;
+    }
+    existing = decoded.text;
     const si = existing.indexOf(start);
     const ei = existing.indexOf(end);
 
@@ -130,12 +148,12 @@ function upsertConfig(destFile, tplFile) {
       const te = tplContent.indexOf(end);
       const block = ts !== -1 && te !== -1 && te > ts ? tplContent.slice(ts, te + end.length) : tplContent;
       existing = existing.slice(0, si) + block + existing.slice(ei + end.length);
-      writeRepoFile(destFile, existing, root);
+      writeRepoFile(destFile, withMarkOf(existingBytes, existing), root);
       console.log(`  updated ${path.relative(process.cwd(), destFile)}`);
     } else {
       // Append new CoalMine section
       const sep = existing.trim().length === 0 ? '' : (existing.endsWith('\n') ? '\n' : '\n\n');
-      writeRepoFile(destFile, existing + sep + tplContent + '\n', root);
+      writeRepoFile(destFile, withMarkOf(existingBytes, existing + sep + tplContent + '\n'), root);
       console.log(`  appended ${path.relative(process.cwd(), destFile)}`);
     }
   } catch (e) {
@@ -243,9 +261,9 @@ function genericHook(name, backupHash = '') {
   ].join('\n');
 }
 
-// The git blob id of a text: the value the wrapper's `git hash-object` gives for the same bytes (29q (a)). null when git cannot answer.
-function gitBlobHash(text) {
-  const r = spawnSync('git', ['hash-object', '--stdin'], { input: text, encoding: 'utf8', env: gitEnv(process.cwd()), timeout: GIT_TIMEOUT_MS });
+// The git blob id of a file's bytes: the value the wrapper's `git hash-object` gives for the same bytes (29q (a)). null when git cannot answer.
+function gitBlobHash(bytes) {
+  const r = spawnSync('git', ['hash-object', '--stdin'], { input: bytes, encoding: 'utf8', env: gitEnv(process.cwd()), timeout: GIT_TIMEOUT_MS });
   if (r.error || r.status !== 0) return null;
   const h = String(r.stdout).trim();
   return /^[0-9a-f]{40,64}$/.test(h) ? h : null;
@@ -318,8 +336,11 @@ function installGitHooks() {
         // copy of it would carry the link's target bytes into the backup slot.
         const hookWhy = checkRepoWriteTarget(hookPath, hooksRoot);
         if (hookWhy) { console.warn(refuseMsg(`git hook ${hookName}`, hookWhy)); process.exitCode = 1; continue; }
-        const current = lexists(hookPath) ? readRepoFileBounded(hookPath, hooksRoot, MAX_DOC_BYTES) : '';
-        if (current === null) throw new Error(`${hookPath} is unreadable or larger than ${MAX_DOC_BYTES} bytes`);
+        const currentBytes = lexists(hookPath) ? readRepoBytesBounded(hookPath, hooksRoot, MAX_DOC_BYTES) : Buffer.alloc(0);
+        if (currentBytes === null) throw new Error(`${hookPath} is unreadable or larger than ${MAX_DOC_BYTES} bytes`);
+        // a hook that does not decode as UTF-8 is not ours, whatever its header says: it is backed up as the bytes it is.
+        const decoded = decodeText(currentBytes, MAX_DOC_BYTES);
+        const isOwn = decoded.why === null && isOwnHook(currentBytes.toString('utf8')); // the mark stays in this text: CoalMine writes no hook that starts with one
         // R13 / CWK-158 item 2: a hook the repo TRACKS (core.hooksPath at a versioned directory) is the maintainer's file, not ours to
         // rewrite: that would leave a modified tracked file that, once committed, replaces the team's hook with a stub. Same refusal as
         // uninstall (CWK-096); "could not tell" is not "untracked". 29am (T-29al-8): this covers a hook that carries our own header too.
@@ -331,7 +352,7 @@ function installGitHooks() {
             continue;
           }
         }
-        if (lexists(hookPath) && !isOwnHook(current)) {
+        if (lexists(hookPath) && !isOwn) {
           const backup = hookPath + '.pre-coalmine';
           // lexists, not existsSync: a DANGLING link in the backup slot reads as absent to
           // existsSync and a copy would then write through it.
@@ -340,18 +361,18 @@ function installGitHooks() {
             process.exitCode = 1;
             continue;
           }
-          writeRepoFile(backup, current, hooksRoot);
+          writeRepoFile(backup, currentBytes, hooksRoot);
           try { fs.chmodSync(backup, fs.lstatSync(hookPath).mode & 0o777); }
           catch (e) { console.warn(`  [warn] could not keep the mode of the backup ${backup}: ${e.message}`); process.exitCode = 1; }
-          backupHash = gitBlobHash(current);
+          backupHash = gitBlobHash(currentBytes);
           if (!backupHash) throw new Error(`could not record the hash of the backup at ${backup}, so the backup would not be trusted`);
           console.log(`  backed up existing ${hookName} → ${backup}`);
         } else if (lexists(hookPath)) {
-          backupHash = parseBackupHash(current); // our own wrapper: it recorded the backup it was made with
+          backupHash = parseBackupHash(decoded.text); // our own wrapper: it recorded the backup it was made with
           const legacyBackup = hookPath + '.pre-coalmine';
           // 29q c36 item 1: an OLD CoalMine wrapper (no want= line) beside a backup. That backup was made by an earlier CoalMine
           // install, so it is adopted and its blob id recorded; a backup beside any other active hook is never adopted.
-          if (backupHash === null && isOwnHook(current) && lexists(legacyBackup)) {
+          if (backupHash === null && isOwn && lexists(legacyBackup)) {
             const legacyBytes = readRepoBytesBounded(legacyBackup, hooksRoot, MAX_DOC_BYTES);
             if (legacyBytes === null) throw new Error(`${legacyBackup} is unreadable or larger than ${MAX_DOC_BYTES} bytes`);
             backupHash = gitBlobHash(legacyBytes);
@@ -399,7 +420,13 @@ function uninstallGitHooks() {
     if (dirWhy) { console.warn(refuseMsg('git hooks', dirWhy)); process.exitCode = 1; return; }
     const sharedNoteU = sharedHooksNote(hooksDir, gitDir);
     if (sharedNoteU) console.log(sharedNoteU);
-    const readHook = (p) => (lexists(p) ? readRepoFileBounded(p, hooksRoot, MAX_DOC_BYTES) : null);
+    // The hook's text when its bytes decode as UTF-8, else null: a file that does not decode is not CoalMine's.
+    const readHook = (p) => {
+      const bytes = lexists(p) ? readRepoBytesBounded(p, hooksRoot, MAX_DOC_BYTES) : null;
+      if (bytes === null) return null;
+      const d = decodeText(bytes, MAX_DOC_BYTES);
+      return d.why === null ? bytes.toString('utf8') : null;
+    };
 
     const hookNames = ['pre-commit', 'pre-push'];
     for (const hookName of hookNames) {
@@ -411,8 +438,9 @@ function uninstallGitHooks() {
       // obsolete CoalMine gate as if it were theirs. Discard, never restore.
       // 29kk: the backup's bytes and identity are seeded here and re-checked before it is restored over the wrapper (T-29jw-5).
       const backupSeed = seedOf(backupPath, hooksRoot, MAX_DOC_BYTES);
-      const backupBody = backupSeed === null ? null : backupSeed.bytes.toString('utf8');
-      if (backupBody !== null && isOwnHook(backupBody)) {
+      // The ownership test reads the decoded text: a backup that does not decode is not ours, so it is never discarded.
+      const backupDecoded = backupSeed === null ? null : decodeText(backupSeed.bytes, MAX_DOC_BYTES);
+      if (backupDecoded !== null && backupDecoded.why === null && isOwnHook(backupSeed.bytes.toString('utf8'))) {
         fs.unlinkSync(backupPath);
         console.log(`  discarded stale CoalMine backup: ${hookName}.pre-coalmine`);
       }
@@ -431,11 +459,12 @@ function uninstallGitHooks() {
       if (lexists(backupPath)) {
         // CWK-137: restore by content, through the contained writer -- never a copy that
         // follows a link at either end. An unreadable/linked backup is left in place.
-        const why = backupBody === null ? `${backupPath} is not a readable regular file inside the hooks dir` : checkRepoWriteTarget(hookPath, hooksRoot);
+        const why = backupSeed === null ? `${backupPath} is not a readable regular file inside the hooks dir` : checkRepoWriteTarget(hookPath, hooksRoot);
         if (why) { console.warn(refuseMsg(`git hook ${hookName}`, why)); process.exitCode = 1; continue; }
         // 29q (a): restore only the backup the installed wrapper recorded (its blob id). A backup that does not match stays where it is.
+        // The blob id is of the bytes, so a backup that does not decode as UTF-8 is restored as the bytes it is.
         const recorded = parseBackupHash(readHook(hookPath) ?? '');
-        if (!recorded || gitBlobHash(backupBody) !== recorded) {
+        if (!recorded || gitBlobHash(backupSeed.bytes) !== recorded) {
           console.warn(`  [kept] ${hookName}: ${backupPath} is not the backup CoalMine recorded, so it is not restored. Review it, then restore it by hand if you want it.`);
           process.exitCode = 1;
           continue;
@@ -528,12 +557,18 @@ function uninstallConfig(arg) {
     const why = checkRepoWriteTarget(destFile, root);
     // The trigger config is the user's file too: its raw bytes are read once here, and the move-aside below compares against them.
     const contentSeed = why ? null : seedOf(destFile, root, MAX_DOC_BYTES);
-    let content = contentSeed === null ? null : contentSeed.bytes.toString('utf8');
-    if (content === null) {
+    if (contentSeed === null) {
       console.warn(refuseMsg(path.relative(root, destFile), why || `unreadable or larger than ${MAX_DOC_BYTES} bytes`));
       process.exitCode = 1;
       return;
     }
+    const decoded = decodeText(contentSeed.bytes, MAX_DOC_BYTES);
+    if (decoded.why !== null) {
+      console.warn(notPlainUtf8(path.relative(root, destFile), decoded.why));
+      process.exitCode = 1;
+      return;
+    }
+    let content = decoded.text;
 
     const isHash = cfg.tpl.includes('clinerules');
     const start  = isHash ? CM_START_HASH : CM_START;
@@ -574,7 +609,7 @@ function uninstallConfig(arg) {
         console.log(`  removed empty trigger config: ${rel} (your file is kept at ${bak}, ${bakNote})`);
       } else {
         try {
-          writeRepoFile(destFile, content + '\n', root);
+          writeRepoFile(destFile, withMarkOf(contentSeed.bytes, content + '\n'), root);
         } catch (e) {
           console.warn(`  ${rel} could not be written (${e.message}); your file is at ${bak}; rename it back.`);
           process.exitCode = 1;

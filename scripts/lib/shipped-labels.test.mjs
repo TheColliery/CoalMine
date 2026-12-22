@@ -55,7 +55,7 @@ test('36a pass 2: every label shape catches its own planted control', () => {
 
 test('36a pass 2: ordinary prose and the allow-listed standard names are not labels', () => {
   assert.equal(shapeOf('Read the file and return the summary.', false), null);
-  assert.equal(shapeOf('Encode the text as UTF-8 and hash it with SHA-256.', false), null, 'standard names pass');
+  assert.equal(shapeOf('Encode the text as UTF-8, not UTF-16, and hash it with SHA-256.', false), null, 'standard names pass');
   assert.equal(shapeOf('Log injection is CWE-117; dates are ISO-8601.', false), null, 'CWE and ISO identifiers pass');
   assert.equal(shapeOf('UTF-8 is not a label, but CWK-057 is', false), 'queue row', 'an allowed token does not hide a real label on the same line');
   for (const a of ALLOW) assert.ok(a.reason.length > 0, 'every allow-list entry names its reason');

@@ -2,6 +2,12 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [Unreleased]
+
+### Fixed
+- **The config tool and the installer check that your file is plain UTF-8 text before they read it.** `node scripts/configure.mjs` stops at a config file that is not plain UTF-8 text: it names the file and the reason, writes nothing and exits 1. When a config is malformed JSON, its `.bak` backup holds the file's own bytes. `node scripts/install.mjs` keeps your own git hook byte for byte and gives it back on uninstall. It leaves a rules file it cannot decode as it is, says so and exits 1. A rules file that starts with a UTF-8 byte order mark keeps the mark. Before `configure.mjs` writes anything, it judges every option and reads the config a second time: if the two reads differ, it leaves the file as it is, says so and exits 1. It rebuilds a malformed config outside the legacy paths only after its backup is written; when that `.bak` already holds another backup, it leaves both files as they are, says so and exits 1. A config at a legacy path is still moved to its own `.bak`, and the run says whether that replaced an earlier one. `configure.mjs` writes its config without a byte order mark. An install or uninstall by an older version could rewrite a rules file or a git hook that is not UTF-8 text; if that happened to yours, the copy to look for is your own backup or git.
+  - Tests: scripts/lib/text-forms-writeback.test.mjs, scripts/lib/read-text.test.mjs.
+
 ## [3.28.19] - 2026-12-21
 
 Names in hook output are quoted, and the config tool writes the scan-exclude list to your global config
