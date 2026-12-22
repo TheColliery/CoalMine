@@ -234,7 +234,7 @@ try {
   Remove-Item (Join-Path $sb.Temp 'rot-canary-PSTWICE.touched')
   $null = Invoke-Hook $touch $edit $sb
   Check 'stop: an acknowledgement left without its list does not answer for a new list of the same length' ((Invoke-Hook $stop $end $sb).StdOut -match '"decision"')
-} finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+} catch { Check ("stop: every edited batch is asked about threw: " + $_.Exception.Message) $false } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
 
 # A sweep stamp dated a year ahead is no stamp: the stop still sweeps another session's 8-day-old list.
 $sb = New-Sandbox
@@ -248,7 +248,7 @@ try {
   $stdin = (@{ session_id = 'PSFUT'; stop_hook_active = $false } | ConvertTo-Json -Compress)
   $r = Invoke-Hook $stop $stdin $sb
   Check 'stop: a sweep stamp dated a year ahead is no stamp: an 8-day-old list of another session is swept' (-not (Test-Path $oldList))
-} finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+} catch { Check ("stop: a sweep stamp dated a year ahead is no stamp threw: " + $_.Exception.Message) $false } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
 
 # Two files in one batch: after the stop asks, an edit to the second only is asked again, and it is the only file named.
 $sb = New-Sandbox
@@ -268,7 +268,7 @@ try {
   try { $reason = [string](($r2.StdOut | ConvertFrom-Json).reason) } catch {}
   Check 'stop: after a scan, the file edited again asks and is named' ($reason -like '*b.js*')
   Check 'stop: after a scan, the file the scan already covered is not named again' ($reason -notlike '*a.js*')
-} finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+} catch { Check ("stop: two files in one batch are named once each threw: " + $_.Exception.Message) $false } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Host "PS hook results: $pass passed, $fail failed"
 if ($fail -gt 0) { exit 1 } else { exit 0 }
