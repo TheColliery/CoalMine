@@ -37,6 +37,10 @@ function markerBase(sid) {
   const dir = ensureMarkerDir();
   return dir ? path.join(dir, `rot-canary-${sid}`) : null;
 }
+// A batch is acknowledged by the LENGTH in bytes of the .touched text the Stop hook read, never by a file time: both hooks measure it here.
+function markerLength(text) { return Buffer.byteLength(text, 'utf8'); }
+// The length a .scanned acknowledgement holds (`bytes <n>`), or null for any other content (an older version's time, junk).
+function ackLength(text) { const m = /^bytes (0|[1-9][0-9]*)$/.exec(text); return m ? Number(m[1]) : null; }
 function readMarker(file) { // text, or null when absent / not a regular file / over the bound / unreadable
   let fd;
   try {

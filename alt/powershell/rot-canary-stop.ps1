@@ -469,19 +469,23 @@ try {
   # reasons above: $env:TEMP is per-user and ACL'd, so this file is already scoped to this
   # user by the directory it sits in. Applies to BOTH WriteAllText calls in this script
   # (this marker and the .scanned acknowledgement marker below).
+  # the stdin is read and the session id named BEFORE the sweep, so the sweep never takes the running session's own markers. Bad stdin still sweeps.
+  $raw = [Console]::In.ReadToEnd()
+  $ownPrefix = $null
+  try { $pi = ($raw.TrimStart([char]0xFEFF) | ConvertFrom-Json); if (Test-ValidSessionId $pi.session_id) { $ownPrefix = "rot-canary-$($pi.session_id)." } } catch {}
   $marker = Join-Path $env:TEMP 'rot-canary-sweep.marker'
   $doSweep = $true
   if ([System.IO.File]::Exists($marker)) {
-    if ([System.IO.File]::GetLastWriteTimeUtc($marker) -gt [DateTime]::UtcNow.AddHours(-24)) { $doSweep = $false }
+    $stampAt = [System.IO.File]::GetLastWriteTimeUtc($marker)
+    if ($stampAt -gt [DateTime]::UtcNow.AddHours(-24) -and $stampAt -le [DateTime]::UtcNow) { $doSweep = $false }
   }
   if ($doSweep) {
     [System.IO.File]::WriteAllText($marker, '')
     Get-ChildItem (Join-Path $env:TEMP 'rot-canary-*'), (Join-Path $env:TEMP 'rotcanary-*') -ErrorAction SilentlyContinue |
-      Where-Object { $_.Name -ne 'rot-canary-sweep.marker' -and $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-$staleDays) } |
+      Where-Object { $_.Name -ne 'rot-canary-sweep.marker' -and ($null -eq $ownPrefix -or -not $_.Name.StartsWith($ownPrefix)) -and $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-$staleDays) } |
       Remove-Item -Force -ErrorAction SilentlyContinue
   }
 
-  $raw = [Console]::In.ReadToEnd()
   if (-not $raw) { exit 0 }
   # Strip a leading BOM some shells prepend when piping stdin.
   $raw = $raw.TrimStart([char]0xFEFF)
@@ -492,19 +496,21 @@ try {
   $touched = "$base.touched"
   if (-not [System.IO.File]::Exists($touched)) { exit 0 }
   $scanned = "$base.scanned"
-  $touchedTicks = [System.IO.File]::GetLastWriteTimeUtc($touched).Ticks
+  # acknowledged only when .scanned holds "bytes <n>" for the byte length n of the list read now (the same rule as the Node twin).
+  $listBytes = [System.Text.Encoding]::UTF8.GetBytes([System.IO.File]::ReadAllText($touched))
+  $touchedLen = $listBytes.Length
+  $fromByte = 0
   if ([System.IO.File]::Exists($scanned)) {
-    # Marker stores the .touched ticks captured at nudge time
-    $stored = 0L
-    $rawMark = ([System.IO.File]::ReadAllText($scanned)).Trim()
-    if ($rawMark -match '^\d+$') { $stored = [long]$rawMark }
-    if ($touchedTicks -le $stored) {
+    $rawMark = [System.IO.File]::ReadAllText($scanned)
+    if ($rawMark -ceq "bytes $touchedLen") {
       # Batch already acknowledged on a previous stop - state no longer needed.
       foreach ($f in @($touched, "$base.smells", $scanned)) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
       exit 0
     }
+    # only the part added since the last ask is this batch.
+    if ($rawMark -cmatch '^bytes ([1-9][0-9]*)$' -and [double]$Matches[1] -lt $touchedLen) { $fromByte = [int]$Matches[1] }
   }
-  $files = [System.IO.File]::ReadAllLines($touched) | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Sort-Object -Unique
+  $files = [System.Text.Encoding]::UTF8.GetString($listBytes, $fromByte, $touchedLen - $fromByte) -split "`r?`n" | Where-Object { $_ -and [System.IO.File]::Exists($_) } | Sort-Object -Unique
   if (-not $files) { exit 0 }
 
   # autoScanFileCap and autoScanFileCapSlice implementation.
@@ -533,8 +539,8 @@ try {
     $sm = [System.IO.File]::ReadAllLines("$base.smells") | Where-Object { $_ } | Sort-Object -Unique
     if ($sm) { $smellText = "`nTripwires flagged at edit time:`n" + (($sm | ForEach-Object { [string]$_ | ConvertTo-Json -Compress }) -join "`n") }
   }
-  # Acknowledgement marker - stores the .touched ticks captured at nudge time.
-  [System.IO.File]::WriteAllText($scanned, [string]$touchedTicks)
+  # Acknowledgement marker - stores the byte length of the .touched list read above.
+  [System.IO.File]::WriteAllText($scanned, "bytes $touchedLen", (New-Object System.Text.UTF8Encoding $false))
   # study q21: only the exact "1" is attended. Any other value means no user can answer, so report only.
   # This surface reads no autoFixMode yet, so it carries no mode sentences (a named gap, not this change).
   $fixClause = if ($env:CLAUDE_CODE_SESSION_ATTENDED -eq '1') { 'If findings exist and a user is present, end by offering the fix menu via your question tool - never fix without a chosen option.' } else { 'No user can answer this session, so report only, with no fixes and no offers.' }

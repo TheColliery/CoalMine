@@ -179,13 +179,10 @@ test('AG plugin Stop adapter: after an edit the Stop command emits {"decision":"
 test('AG plugin Stop adapter (named residual): an edit made after a continue is a new batch and earns another continue; an unedited stop stays silent', (t) => {
   const { sb, proj, plug, touch, stopCmd } = touchThen(t, 'conv-stop-5');
   assert.equal(JSON.parse(runShipped(stopCmd, stopStdin(proj, 'conv-stop-5'), sb, plug).stdout).decision, 'continue');
-  assert.equal(runShipped(stopCmd, stopStdin(proj, 'conv-stop-5', { executionNum: 2 }), sb, plug).stdout, '', 'no edit since the ack: silent');
-  const touched = path.join(sb, 'coalmine', 'rot-canary-conv-stop-5.touched');
-  const later = new Date(Date.now() + 5000);
-  assert.equal(touch(2).status, 0); // the model edits again in the re-entered turn
-  fs.utimesSync(touched, later, later); // a newer mtime than the ack, whatever the filesystem's timestamp grain
-  const again = runShipped(stopCmd, stopStdin(proj, 'conv-stop-5', { executionNum: 3 }), sb, plug);
-  assert.equal(JSON.parse(again.stdout).decision, 'continue', 'the new batch earns another continue');
+  assert.equal(touch(2).status, 0); // the model edits the SAME file in the re-entered turn, before any silent stop has cleared the list
+  const again = runShipped(stopCmd, stopStdin(proj, 'conv-stop-5', { executionNum: 2 }), sb, plug);
+  assert.equal(JSON.parse(again.stdout || '{}').decision, 'continue', 'the new batch earns another continue');
+  assert.equal(runShipped(stopCmd, stopStdin(proj, 'conv-stop-5', { executionNum: 3 }), sb, plug).stdout, '', 'no edit since the ack: silent');
 });
 
 test('AG plugin Stop adapter: a stop the engine did not reach by the model finishing (error, max_steps_exceeded) emits the no-op {} and does NOT consume the batch', (t) => {

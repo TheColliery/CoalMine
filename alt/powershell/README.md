@@ -33,8 +33,8 @@ Back-compat: `~/.claude/.rot-canary-off` (any contents) forces **off**.
 
 The `Stop` hook would re-fire after the agent finishes the scan it requested. It avoids an infinite loop by:
 - bailing when `stop_hook_active` is true (the stop is already a continuation), and
-- writing a `.scanned` marker holding the `.touched` timestamp captured at nudge time; it only re-nudges when `.touched` is newer than that stored value (i.e. new edits happened since the last scan). Unknown/legacy marker content re-nudges rather than being swallowed.
+- writing a `.scanned` marker holding the byte length of the `.touched` list read at nudge time; the next stop nudges again only when the list has another length (i.e. new edits happened since the last scan), and names only the files added since. Unknown/legacy marker content re-nudges rather than being swallowed.
 
 ## Cleanup (Phoenix #1 — zero garbage)
 
-Once a batch is acknowledged (next stop with no new edits), the hook deletes the session's `.touched`/`.smells`/`.scanned` files. On every stop it also sweeps `rot-canary-*` temp files older than 7 days, so sessions killed mid-way can't leak state forever.
+Once a batch is acknowledged (next stop with no new edits), the hook deletes the session's `.touched`/`.smells`/`.scanned` files. At most once a day a stop also sweeps the `rot-canary-*` temp files of other sessions older than `tempSweepStaleDays` (7 by default), so sessions killed mid-way can't leak state forever.

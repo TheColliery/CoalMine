@@ -437,7 +437,15 @@ try {
   $sid = $in.session_id; if (-not (Test-ValidSessionId $sid)) { exit 0 }
   $base = Join-Path $env:TEMP "rot-canary-$sid"
   $touched = "$base.touched"
-  $existing = @(); if ([System.IO.File]::Exists($touched)) { $existing = [System.IO.File]::ReadAllLines($touched) }
+  # the name is looked for only in the part of the list AFTER the byte length the Stop hook acknowledged (0 when that is absent or longer than the list).
+  $listText = ''; if ([System.IO.File]::Exists($touched)) { $listText = [System.IO.File]::ReadAllText($touched) }
+  $listBytes = [System.Text.Encoding]::UTF8.GetBytes($listText)
+  $fromByte = 0
+  # an acknowledgement belongs to the list it was written for: with no list it is a leftover, and a new list could reach the same length.
+  if (-not $listText) { [System.IO.File]::Delete("$base.scanned") }
+  $ackText = ''; if ([System.IO.File]::Exists("$base.scanned")) { $ackText = [System.IO.File]::ReadAllText("$base.scanned") }
+  if ($ackText -cmatch '^bytes (0|[1-9][0-9]*)$') { $n = [int]$Matches[1]; if ($n -le $listBytes.Length) { $fromByte = $n } }
+  $existing = @([System.Text.Encoding]::UTF8.GetString($listBytes, $fromByte, $listBytes.Length - $fromByte) -split "`n" | ForEach-Object { $_.TrimEnd("`r") } | Where-Object { $_ })
   # Node parity (hooks-safety section 3): compare paths case-insensitively on Windows to avoid duplicate entries
   $fCmp = $f.ToLower(); $existingCmp = $existing | ForEach-Object { $_.ToLower() }
   if ($existingCmp -notcontains $fCmp) { [System.IO.File]::AppendAllText($touched, "$f`r`n") }

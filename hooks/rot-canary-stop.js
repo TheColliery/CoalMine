@@ -961,6 +961,10 @@ function markerBase(sid) {
   const dir = ensureMarkerDir();
   return dir ? path.join(dir, `rot-canary-${sid}`) : null;
 }
+// A batch is acknowledged by the LENGTH in bytes of the .touched text the Stop hook read, never by a file time: both hooks measure it here.
+function markerLength(text) { return Buffer.byteLength(text, 'utf8'); }
+// The length a .scanned acknowledgement holds (`bytes <n>`), or null for any other content (an older version's time, junk).
+function ackLength(text) { const m = /^bytes (0|[1-9][0-9]*)$/.exec(text); return m ? Number(m[1]) : null; }
 function readMarker(file) { // text, or null when absent / not a regular file / over the bound / unreadable
   let fd;
   try {
@@ -1062,7 +1066,7 @@ function cleanupSession(base) {
 // The days come from the GLOBAL config, and a project file may only RAISE them (hooks-safety.md §9, a removal edge):
 // a cloned repo ships its own .coalmine.json, and a lower project value would widen what this sweep deletes across
 // every project on the machine. Floor 1 on both layers: a raw 0 pushes the cutoff to "now", and sweepStale() runs
-// BEFORE this session's own .touched/.smells/.scanned markers are read, so 0 deletes this session's markers too.
+// BEFORE this session's own .touched/.smells/.scanned markers are read, so 0 deletes the live markers of every OTHER session (this session's own are skipped).
 // A negative or fractional value skews the cutoff the same way; NaN/non-finite is ignored. Factory 7 otherwise.
 function tempSweepDaysOf(cfg) {
   const v = cfg && cfg.tempSweepStaleDays;
@@ -1081,7 +1085,9 @@ function getTempSweepStaleDays() {
   } catch {}
   return base;
 }
-function sweepStale(canaryActive) {
+function sweepStale(canaryActive, ownSid) {
+  // The running session's own markers are never swept by its own stop: a list older than the sweep age is still the batch it holds.
+  const isOwn = (f) => ownSid !== null && f.startsWith('rot-canary-' + ownSid + '.');
   sweepHatch();
   try {
     // The sweep reaches into the markers folder by name, so it runs only when that folder passes ensureMarkerDir's owner,
@@ -1139,7 +1145,9 @@ function sweepStale(canaryActive) {
       //     PERSISTS — never obeyed, never written through, but not self-healed. Do not
       //     restate "rename replaces it" unqualified; that is only the file-link case.
       const st = fs.lstatSync(marker);
-      if (!st.isSymbolicLink() && Date.now() - st.mtimeMs < 24 * 60 * 60 * 1000) return;
+      // a stamp dated later than now is no stamp (its age is negative): the sweep runs.
+      const stampAge = Date.now() - st.mtimeMs;
+      if (!st.isSymbolicLink() && stampAge >= 0 && stampAge < 24 * 60 * 60 * 1000) return;
     } catch {} // no marker yet → sweep now
     const stamp = path.join(markerDir, `.sweep-${process.pid}.tmp`);
     try {
@@ -1245,6 +1253,7 @@ function sweepStale(canaryActive) {
       // coalmine-conductor-* markers to sweep.
       const isConductorMarker = f.startsWith('coalmine-conductor-');
       if (!isCanaryTemp && !isConductorMarker) continue;
+      if (isOwn(f)) continue;
       // The canary's OWN temp is swept only on the active path ("a disabled
       // canary does no work", Node≡PS parity) — but the CONDUCTOR's markers are
       // collected regardless of rot-canary mode: they belong to a different,
@@ -1265,6 +1274,7 @@ function sweepStale(canaryActive) {
     try { markerFiles = fs.readdirSync(markerDir); } catch {} // absent on a CC-only / no-AG box
     for (const f of markerFiles) {
       if (f === 'rot-canary-sweep.marker') continue; // the throttle gate itself, re-stamped moments ago
+      if (isOwn(f)) continue;
       // `.tmp` too, not just `*.marker` (INSPECT L3): the rename stamp is unlinked on the
       // exception path, but process death between the write and the rename strands one that
       // nothing else we own could ever collect. A live stamp exists for microseconds and the
@@ -1588,6 +1598,16 @@ function markerLines(raw) {
   return raw.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l && !UNSAFE_RECORD_CHARS.test(l));
 }
 
+// The session id of this stdin, or null. Reads stdin once: PRE_RAW keeps the text for the later read.
+function readOwnSid() {
+  try {
+    if (PRE_RAW === null) PRE_RAW = fs.readFileSync(0, 'utf8');
+    const pi = JSON.parse(PRE_RAW.trim());
+    const s = pi && (pi.conversationId || pi.session_id || pi.sessionId);
+    return typeof s === 'string' && /^[A-Za-z0-9_-]+$/.test(s) ? s : null;
+  } catch { return null; }
+}
+
 function main() {
   hatch('start', { argv: process.argv[2] ? 'adapter' : 'plain' });
   agBaseFromStdin();
@@ -1602,7 +1622,8 @@ function main() {
   // having no AG adapter, never has conductor markers to collect.
   const ov = projectOverride();
   const canaryActive = ov !== 'off' && ov !== 'manual' && rcMode() === 'auto';
-  sweepStale(canaryActive);
+  // the session's own id is read first, so the sweep never takes the running session's own markers (bad stdin still sweeps, with no own id).
+  sweepStale(canaryActive, readOwnSid());
   if (!canaryActive) return hatchGuard('canary-inactive');
 
   let raw = '';
@@ -1634,28 +1655,26 @@ function main() {
   const touchedRaw = readMarker(touched);
   if (touchedRaw === null) return hatchGuard('no-touched-marker');
 
-  let touchedMtime = 0;
-  try { touchedMtime = fs.statSync(touched).mtimeMs; } catch { return hatchGuard('touched-unstatable'); }
-
+  // a batch is acknowledged only when `.scanned` holds `bytes <n>` for the length n of the list read now. A file time, junk,
+  // or a length the list does not have is not an acknowledgement: that batch asks.
+  const touchedLen = markerLength(touchedRaw);
   const scanned = base + '.scanned';
+  // only the part of the list added since the last ask is this batch: a file edited again after a scan is asked for once more, and a stop that
+  // reports the whole list again would re-ask every file.
+  let fromByte = 0;
   try {
-    const scannedRaw = readMarker(scanned);
-    if (scannedRaw !== null) {
-      const content = scannedRaw.trim();
-      // Unknown/legacy marker content (empty pre-v2.4 format) → 0 so the batch
-      // re-nudges rather than being silently swallowed and deleted.
-      const lastMtime = content ? Number(content) : 0;
-      if (touchedMtime <= lastMtime) {
-        // Batch already acknowledged on a previous stop — state no longer needed.
-        cleanupSession(base);
-        return hatchGuard('already-acknowledged');
-      }
+    const ackedLen = ackLength(readMarker(scanned) || '');
+    if (ackedLen !== null && ackedLen < touchedLen) fromByte = ackedLen;
+    if (ackedLen === touchedLen) {
+      // Batch already acknowledged on a previous stop — state not needed.
+      cleanupSession(base);
+      return hatchGuard('already-acknowledged');
     }
   } catch {}
 
   let files = [];
   try {
-    files = [...new Set(markerLines(touchedRaw).map((x) => path.normalize(x)))];
+    files = [...new Set(markerLines(Buffer.from(touchedRaw, 'utf8').subarray(fromByte).toString('utf8')).map((x) => path.normalize(x)))];
   } catch { return hatchGuard('files-unparsed'); }
   if (!files.length) return hatchGuard('no-recorded-edit'); // no recorded edit → nothing moved this session
 
@@ -1818,7 +1837,7 @@ function main() {
     reason = t.reason(list, smellText, fixMode, attendedSession) + capNoticeText + skipNoticeText + autoFixText;
   }
 
-  // Acknowledgement marker — store the mtime of .touched when we started the check
+  // Acknowledgement marker — store the byte length of the .touched text this check read
   // (so a later stop in this batch re-surfaces neither the scan nor the drift note).
   // CWK-202 (AG): a stop the engine did not reach by the model finishing (terminationReason error or max_steps_exceeded) neither nudges nor acknowledges the batch,
   // so the next ordinary stop still surfaces it; and the AG continue below is emitted only when the ack really landed (writeMarkerAtomic reports failure by returning false).
@@ -1831,7 +1850,7 @@ function main() {
       // wx temp + rename inside the owner-only marker dir (R14, CSV-4): a symlink planted at .scanned is REPLACED,
       // never written through, and the file is created 0o600 each batch (the CWK-043 N1 residual for a pre-existing
       // looser file no longer applies to a rewrite).
-      acked = writeMarkerAtomic(scanned, String(touchedMtime)) === true;
+      acked = writeMarkerAtomic(scanned, 'bytes ' + touchedLen) === true;
     } catch {}
   }
 
@@ -1843,7 +1862,7 @@ function main() {
   // stop the engine did not reach by the model finishing (terminationReason error or max_steps_exceeded: forcing a re-entry there fights the
   // engine), and an ack marker that did not land (without it the next stop would nudge the same batch again: fail closed, no loop). AG's Stop
   // payload carries no stop_hook_active, so the ack marker written above is a per-BATCH guard, not a per-round one: the second stop of a batch finds
-  // .scanned >= .touched and returns before this point, but a fix round that edits again writes a newer .touched and earns another continue. The
+  // .scanned holds the length of .touched and returns before this point, but a fix round that edits again appends to .touched, so its length differs from the ack, and earns another continue. The
   // loop is bounded by the model ceasing to edit, or by the engine's max_steps_exceeded (a stop this branch answers with {}); no marker is added
   // (the head's ruling, 09b INSPECT LOW-1: the residual is named, not closed). That the engine honours the field in a headless `-p` run is NOT measured (an edit cannot be made under the
   // junior pool's no-write wall); the unit tests pin the shape the doc names.

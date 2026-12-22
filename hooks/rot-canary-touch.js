@@ -915,6 +915,10 @@ function markerBase(sid) {
   const dir = ensureMarkerDir();
   return dir ? path.join(dir, `rot-canary-${sid}`) : null;
 }
+// A batch is acknowledged by the LENGTH in bytes of the .touched text the Stop hook read, never by a file time: both hooks measure it here.
+function markerLength(text) { return Buffer.byteLength(text, 'utf8'); }
+// The length a .scanned acknowledgement holds (`bytes <n>`), or null for any other content (an older version's time, junk).
+function ackLength(text) { const m = /^bytes (0|[1-9][0-9]*)$/.exec(text); return m ? Number(m[1]) : null; }
 function readMarker(file) { // text, or null when absent / not a regular file / over the bound / unreadable
   let fd;
   try {
@@ -1233,11 +1237,18 @@ function main() {
   if (!base) return hatchGuard('no-marker-dir'); // the marker dir is not ours / not trustworthy: record nothing (fail-silent)
   const touched = base + '.touched';
 
-  let existing = [];
-  try { existing = (readMarker(touched) || '').split('\n').filter(Boolean).map((x) => path.normalize(x)); } catch {}
+  // the name is looked for only in the part of the list AFTER the length the Stop hook acknowledged (0 when that is absent, or
+  // longer than the list). A name the batch already acknowledged is therefore appended again, one line per batch.
+  let listText = '';
+  try { listText = readMarker(touched) || ''; } catch {}
+  // an acknowledgement belongs to the list it was written for: with no list it is a leftover, and a new list may reach the same length.
+  if (!listText) { try { fs.unlinkSync(base + '.scanned'); } catch {} }
+  const ackedLen = ackLength(readMarker(base + '.scanned') || '');
+  const fromByte = ackedLen !== null && ackedLen <= markerLength(listText) ? ackedLen : 0;
+  const pending = Buffer.from(listText, 'utf8').subarray(fromByte).toString('utf8').split('\n').filter(Boolean).map((x) => path.normalize(x));
   const isWin = process.platform === 'win32';
   const fCompare = isWin ? normF.toLowerCase() : normF;
-  const existingCompare = isWin ? existing.map((x) => x.toLowerCase()) : existing;
+  const existingCompare = isWin ? pending.map((x) => x.toLowerCase()) : pending;
   // `mode: 0o600` for the same threat reason as the sibling markers, NOT because a scanner
   // asked: `appendFileSync` is genuinely not one of js/insecure-temporary-file's 14 modelled
   // sinks, so nothing flags this line — but it is a FLAT os.tmpdir() write in the same
