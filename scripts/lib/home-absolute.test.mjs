@@ -201,13 +201,13 @@ for (const copy of Object.keys(COPIES)) {
     for (const home of [sb.homeAbs, 'relhome']) assert.match(start(home), /autoFixMode in effect: off/, `the project config is found with the home ${home}`);
   });
 
-  test(`[${copy}] a relative home: a mode file in the working folder is not the user's`, (t) => {
+  test(`[${copy}] a relative home: no mode file is read, so the stop asks`, (t) => {
     const sb = sandbox(t);
     fs.mkdirSync(path.join(sb.proj, '.claude'));
     fs.writeFileSync(path.join(sb.proj, '.claude', '.rot-canary-mode'), 'off', 'utf8');
     const file = path.join(sb.proj, 'a.js');
     fs.writeFileSync(file, '1;\n', 'utf8');
-    assert.equal(asksFor(copy, sb, './././', sb.proj, file), true, 'it is not read');
+    assert.equal(asksFor(copy, sb, './././', sb.proj, file), true, 'the stop asks');
   });
 }
 
