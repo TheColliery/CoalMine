@@ -14,6 +14,9 @@ import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
 import { trackedStatus } from './lib/tracked-status.mjs';
 import { findMarkedRoot, physical } from './lib/project-root.js';
+import readText from '../hooks/_shared/read-text.cjs';
+import { notPlainText } from './lib/not-plain-text.mjs';
+const { decodeText } = readText;
 
 // The three per-agent-dir shapes were added by the namespace campaign
 // (#69+#39, owner-designated 2026-08-08) alongside the LEGACY dotfile: a
@@ -144,6 +147,29 @@ function main() {
       return;
     }
   }
+  // Flag table and parse: judged before the config is read, so a refused option writes nothing and backs nothing up.
+  const flagMap = new Map();
+  for (const spec of CONFIG_SCHEMA) {
+    flagMap.set(`--${spec.key}`, spec);
+    for (const f of spec.flags || []) flagMap.set(f, spec);
+  }
+  const updates = [];
+  for (let i = 0; i < args.length; i++) {
+    const spec = flagMap.get(args[i]);
+    if (!spec) {
+      console.error(`Error: Unrecognized option '${args[i]}'`);
+      printHelp();
+      process.exitCode = 1;
+      return;
+    }
+    const parsed = parseValue(spec, args[++i]);
+    if (parsed.error) {
+      console.error(`Error: ${parsed.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    updates.push([spec.key, parsed.value]);
+  }
   const projectRoot = findGitRoot(process.cwd());
   // UMB-133: BOTH legacy shapes migrate (`.claude/.coalmine.json`, then the
   // root dotfile). Never on the --global layer: with a project root of `~` the
@@ -167,9 +193,11 @@ function main() {
   const refuse = (p, why) => {
     // a read-only FILE names itself and its fix in the reason (T-29mk-D2): no link advice for it
     if (why.includes(READONLY_FIX)) { console.error(`Error: ${why}.`); process.exitCode = 1; return; }
-    console.error(`Error: refused to use the config file ${p}: ${why}.`);
     // a refused FOLDER already carries FOLDER_FIX in its reason; only a refused FILE gets the file instruction (17a INSPECT LOW-1)
-    if (!why.includes(FOLDER_FIX)) console.error('CoalMine will not read, back up, or write a config through a link or outside the project. Replace it with a regular file inside the project (or delete it) and re-run.');
+    // a folder where a file belongs is not a link: the link advice would name the wrong fault
+    const isFolder = (() => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } })();
+    console.error(`Error: refused to use the config file ${p}: ${why}.${isFolder && !why.includes(FOLDER_FIX) ? ' A folder is there: move it away and re-run.' : ''}`);
+    if (!why.includes(FOLDER_FIX) && !isFolder) console.error('CoalMine will not read, back up, or write a config through a link or outside the project. Replace it with a regular file inside the project (or delete it) and re-run.');
     process.exitCode = 1;
   };
   // Every target is checked BEFORE the first write (T-29mk-D2, H2): the config, its new home, and the backup a migration or a malformed config makes.
@@ -196,14 +224,21 @@ function main() {
   let hadComments = false;
   let rawConfig = null;
   let readSeed = null; // BB-533: the raw bytes of the file read here, compared with the moved-aside backup
+  let malformed = false; // the config was read and did not parse: backed up before the rebuild, once every check has passed
   let migrationFailed = false; // set when the legacy move did not end clean: the success line is then not printed
   if (lexists(readPath)) {
     readSeed = seedOf(readPath, isGlobal ? null : projectRoot, MAX_CONFIG_BYTES);
-    rawConfig = readSeed === null ? null : readSeed.bytes.toString('utf8');
     // Present but unreadable, not a regular file, or over the bound: refuse -- rebuilding
     // from defaults would overwrite a file we never managed to read.
-    if (rawConfig === null) { refuse(readPath, `not a readable regular file of at most ${MAX_CONFIG_BYTES} bytes`); return; }
-    rawConfig = rawConfig.replace(/^\uFEFF/, '');
+    if (readSeed === null) { refuse(readPath, `not a readable regular file of at most ${MAX_CONFIG_BYTES} bytes`); return; }
+    // Not UTF-8 text (a stray byte, UTF-16, NULs): refused by name and nothing is written, so no byte the user wrote is replaced.
+    const decoded = decodeText(readSeed.bytes, MAX_CONFIG_BYTES);
+    if (decoded.why !== null) {
+      console.error(`Error: ${notPlainText(readPath, decoded.why, '-- save it as UTF-8 text with no NUL byte in it, or move it away to start a new config, and re-run; nothing was written.')}`);
+      process.exitCode = 1;
+      return;
+    }
+    rawConfig = decoded.text;
   }
   if (rawConfig !== null) {
     try {
@@ -251,52 +286,56 @@ function main() {
         delete cfg.pullRequestRemote;
       }
     } catch (e) {
-      // Fail loud (scripts-quality §1): a malformed config we silently overwrite is a
-      // partial failure the user must notice — flag the non-zero exit even though the
-      // run continues from defaults (the old config is backed up where possible).
+      // Fail loud (scripts-quality §1): a malformed config we would overwrite is a partial failure the user must notice, so the run exits 1
+      // even though it continues from defaults. The backup is written at the write step, after every check has passed.
+      malformed = true;
       process.exitCode = 1;
-      if (isLegacyRead(readPath)) {
-        // BB-533: the migration moves this file aside to <legacy>.bak by one rename, and that rename makes the backup; a copy written here
-        // would be replaced by it, so none is written.
-        console.warn(`Warning: existing config is malformed. It will be moved aside to ${readPath}.bak with the migration, and the new config starts from defaults.`);
-      } else {
-        try {
-          // CWK-137: the backup is written from the bytes already read (a bounded, regular,
-          // contained file), through the contained writer -- a planted `.bak` link is refused.
-          // r30a c157 (v): the global .bak is written through the same temp-then-rename writer as the project one, so a kill mid-write never leaves a torn backup.
-          if (isGlobal) writeRepoFile(readPath + '.bak', rawConfig, path.dirname(readPath));
-          else writeRepoFile(readPath + '.bak', rawConfig, projectRoot);
-          console.warn(`Warning: existing config is malformed — backed it up to ${readPath}.bak and rebuilding.`);
-        } catch (bakErr) {
-          // r30a c158: the backup refusal is named, not hidden behind "Overwriting" -- the malformed bytes are not kept.
-          console.warn(`Warning: existing config is malformed, and its backup ${readPath}.bak could not be written (${bakErr.message}); continuing without a backup.`);
-        }
+    }
+  }
+
+  for (const [key, value] of updates) cfg[key] = value;
+
+  // The config is read again, the way it was read first, and its bytes compared with the ones held. One check, made once, right before the first write.
+  const unchangedSinceRead = () => {
+    let again = null;
+    if (lexists(readPath)) {
+      try { again = seedOf(readPath, isGlobal ? null : projectRoot, MAX_CONFIG_BYTES); } catch { again = null; }
+    }
+    const same = readSeed === null ? !lexists(readPath) : again !== null && again.bytes.equals(readSeed.bytes);
+    if (!same) {
+      console.error(`Error: ${readPath} changed while this ran; run it again. Nothing was written.`);
+      process.exitCode = 1;
+    }
+    return same;
+  };
+  if (!unchangedSinceRead()) return;
+
+  if (malformed && !isLegacyRead(readPath)) {
+    const bak = readPath + '.bak';
+    if (lexists(bak)) {
+      // A backup that holds the same bytes is replaced by the same bytes; any other backup is kept, and the run stops.
+      let prior = null;
+      try { prior = seedOf(bak, isGlobal ? null : projectRoot, MAX_CONFIG_BYTES); } catch { prior = null; }
+      const isFile = (() => { try { return fs.lstatSync(bak).isFile(); } catch { return false; } })();
+      if (prior === null ? isFile : !prior.bytes.equals(readSeed.bytes)) {
+        console.error(`Error: ${bak} already holds another backup, so nothing was written. Move it away and run again.`);
+        process.exitCode = 1;
+        return;
       }
     }
-  }
-
-  // Flag lookup: --<key> plus every alias in the table.
-  const flagMap = new Map();
-  for (const spec of CONFIG_SCHEMA) {
-    flagMap.set(`--${spec.key}`, spec);
-    for (const f of spec.flags || []) flagMap.set(f, spec);
-  }
-
-  for (let i = 0; i < args.length; i++) {
-    const spec = flagMap.get(args[i]);
-    if (!spec) {
-      console.error(`Error: Unrecognized option '${args[i]}'`);
-      printHelp();
+    try {
+      // the backup is the bytes read, mark included, never the decoded text
+      writeRepoFile(bak, readSeed.bytes, isGlobal ? path.dirname(readPath) : projectRoot);
+    } catch (bakErr) {
+      console.error(`Error: ${bak} could not be written (${bakErr.message}), so nothing was written.`);
       process.exitCode = 1;
       return;
     }
-    const parsed = parseValue(spec, args[++i]);
-    if (parsed.error) {
-      console.error(`Error: ${parsed.error}`);
-      process.exitCode = 1;
-      return;
-    }
-    cfg[spec.key] = parsed.value;
+    console.warn(`Warning: existing config is malformed — backed it up to ${bak} and rebuilding.`);
+  } else if (malformed) {
+    // BB-533: the migration moves this file aside to <legacy>.bak by one rename, and that rename makes the backup; a copy written here
+    // would be replaced by it, so none is written.
+    console.warn(`Warning: existing config is malformed. It will be moved aside to ${readPath}.bak with the migration, and the new config starts from defaults.`);
   }
 
   try {

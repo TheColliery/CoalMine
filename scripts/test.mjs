@@ -59,6 +59,10 @@ const TESTS = [
   'scripts/lib/configure.test.mjs',
   // 63m6 CW-195: --scan-exclude is read from the global config only, so configure.mjs needs --global for it and writes nothing without it.
   'scripts/lib/configure-global-only.test.mjs',
+  // the one strict text decoder the hooks and the scripts share; its every row is pinned here.
+  'scripts/lib/read-text.test.mjs',
+  // a user's text file that is not plain UTF-8 is refused by name or kept as its bytes, never written back changed.
+  'scripts/lib/text-forms-writeback.test.mjs',
   'scripts/lib/regions.test.mjs',
   'scripts/lib/consistency.test.mjs',
   // CWK-142: the consistency CLI's --base / cwd / fail-loud / usage surface, spawned against temp fixtures.

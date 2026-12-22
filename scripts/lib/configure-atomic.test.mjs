@@ -71,7 +71,7 @@ test('configure --global: a write torn mid-flight leaves no torn global .bak (th
   const r = runConfigure(sb, { CM_SPY_TARGET: bak, CM_SPY_FD: '1', CM_SPY_LOG: sb.log });
   assert.ok(spyTore(sb), `control: the spy tore the .bak write (log: ${fs.existsSync(sb.log) ? fs.readFileSync(sb.log, 'utf8') : 'absent'}; stderr: ${r.stderr})`);
   // r30a c159 (F2): the failed backup is named on stderr, and the line does not promise a backup that was not made.
-  assert.match(r.stderr, /its backup .*\.coalmine\.json\.bak could not be written/, `the failed backup is named: ${r.stderr}`);
+  assert.match(r.stderr, /\.coalmine\.json\.bak could not be written .*so nothing was written/, `the failed backup is named: ${r.stderr}`);
   if (fs.existsSync(bak)) {
     assert.equal(fs.readFileSync(bak, 'utf8'), RAW, `a torn .bak was left behind: ${fs.readFileSync(bak, 'utf8')}`);
   }

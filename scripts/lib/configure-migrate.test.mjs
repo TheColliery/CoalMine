@@ -41,9 +41,19 @@ function newConfigPath(text) {
 }
 
 // The legacy file changes after the seed and is moved aside: the backup holds the change, both files are named, the new config is written, exit 1.
-function changedLeg(t, { mode, openNth, bytes, expectedBak }) {
+function changedLeg(t, { mode, openNth, bytes, expectedBak, refused = false }) {
   const { root, proj, legacy, bak } = legacyProject(t);
   const r = runScript(root, proj, CONFIGURE, ['--autoScanFileCap', '9'], { target: legacy, bytes, act: legacy, mode, openNth });
+  if (refused) {
+    // the change is seen by the read-back before the first write: nothing is moved or written, and the change stays in the legacy file
+    assert.ok(r.injected, 'the change was written before the check (the leg is not vacuous)');
+    assert.equal(r.status, 1, `a changed legacy file exits 1: ${r.stdout}${r.stderr}`);
+    assert.deepEqual(fs.readFileSync(legacy), expectedBak, 'the legacy file keeps the change');
+    assert.equal(fs.existsSync(bak), false, 'no backup is made');
+    assert.equal(fs.existsSync(path.join(proj, '.claude', 'coal', 'coalmine.json')), false, 'no new config is written');
+    assert.match(r.stdout + r.stderr, /changed while this ran; run it again\. Nothing was written\./, 'one line says it changed');
+    return;
+  }
   assert.ok(r.injected, 'the change was written before the destroying call (the leg is not vacuous)');
   assert.equal(r.status, 1, `a changed legacy file exits 1: ${r.stdout}${r.stderr}`);
   assert.equal(fs.existsSync(legacy), false, 'the legacy file is moved aside, not left in place');
@@ -56,14 +66,14 @@ function changedLeg(t, { mode, openNth, bytes, expectedBak }) {
   assert.equal(JSON.parse(fs.readFileSync(newConfigPath(text), 'utf8')).autoScanFileCap, 9, 'the new config is still written with the new value');
 }
 
-test('configure: a legacy config changed after its read (an appended line) is moved aside with the change, the new config is still written, and the run exits 1', (t) => {
+test('configure: a legacy config changed after its read (an appended line) is refused before the move: exit 1, nothing moved, the change stays in the legacy file', (t) => {
   const bytes = Buffer.from('// the user added this line\n');
-  changedLeg(t, { mode: 'append', openNth: 2, bytes, expectedBak: Buffer.concat([Buffer.from(ORIG), bytes]) });
+  changedLeg(t, { mode: 'append', openNth: 2, bytes, expectedBak: Buffer.concat([Buffer.from(ORIG), bytes]), refused: true });
 });
 
-test('configure: a legacy config changed after its read (a same-size replace) is moved aside with the change, the new config is still written, and the run exits 1', (t) => {
+test('configure: a legacy config changed after its read (a same-size replace) is refused before the move: exit 1, nothing moved, the change stays in the legacy file', (t) => {
   const bytes = Buffer.from(ORIG.replace('7', '5'));
-  changedLeg(t, { mode: 'replace', openNth: 2, bytes, expectedBak: bytes });
+  changedLeg(t, { mode: 'replace', openNth: 2, bytes, expectedBak: bytes, refused: true });
 });
 
 test('configure: a legacy config that changes at the destroying call, with no read after the seed, keeps its change in the backup and exits 1 (W-c1)', (t) => {

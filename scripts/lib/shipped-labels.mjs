@@ -31,7 +31,7 @@ export const COMMENT_ONLY_SHAPES = [{ name: 'review code', re: /\b[FML][0-9]\b/ 
 
 // The real non-ID tokens the shapes above would otherwise catch. Each entry names the reason it is not a house label.
 export const ALLOW = [
-  { re: /\bUTF-8\b/g, reason: 'a character encoding\'s standard name' },
+  { re: /\bUTF-(?:8|16)\b/g, reason: 'a character encoding\'s standard name' },
   { re: /\bSHA-256\b/g, reason: 'a hash function\'s standard name' },
   { re: /\bCWE-[0-9]+\b/g, reason: 'an identifier from the public CWE weakness list' },
   { re: /\bISO-8601\b/g, reason: 'the date and time standard\'s name' },
