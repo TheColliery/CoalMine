@@ -5,6 +5,7 @@
 // is automatically settable, validated, and documented here.
 import fs from 'fs';
 import os from 'os';
+import { homeDir } from './lib/home-dir.mjs';
 import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { stripJsonc } from './lib/jsonc.mjs';
@@ -41,7 +42,7 @@ function findGitRoot(startDir) {
   const start = path.resolve(startDir);
   const hasMarker = (dir) => ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))
     || (dir === physical(start) && fs.existsSync(path.join(dir, LEGACY_CONFIGS[0])) && !isGlobalCfgFile(path.join(dir, LEGACY_CONFIGS[0])));
-  return findMarkedRoot(start, os.homedir(), hasMarker) || start;
+  return findMarkedRoot(start, homeDir() || path.parse(start).root, hasMarker) || start;
 }
 
 function printHelp() {
@@ -170,13 +171,18 @@ function main() {
     }
     updates.push([spec.key, parsed.value]);
   }
+  if (isGlobal && !homeDir()) {
+    console.error('Error: your home folder is not an absolute path, so there is no global config to write. Set HOME (USERPROFILE on Windows) to a full path and re-run; nothing was written.');
+    process.exitCode = 1;
+    return;
+  }
   const projectRoot = findGitRoot(process.cwd());
   // UMB-133: BOTH legacy shapes migrate (`.claude/.coalmine.json`, then the
   // root dotfile). Never on the --global layer: with a project root of `~` the
   // nested shape IS the global file, and moving it would orphan the hooks' read.
   const isLegacyRead = (p) => !isGlobal && LEGACY_CONFIGS.some((l) => path.join(projectRoot, l) === p);
   const readPath = isGlobal
-    ? path.join(os.homedir(), '.claude', '.coalmine.json')
+    ? path.join(homeDir(), '.claude', '.coalmine.json')
     : projectConfigPath(projectRoot);
   const writePath = isGlobal
     ? readPath

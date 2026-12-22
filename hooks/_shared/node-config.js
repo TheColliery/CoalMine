@@ -6,6 +6,21 @@
 // the README's `### Deprecated` entry name the canonical path.
 const LEGACY_CONFIGS = ['.claude/.coalmine.json', '.coalmine.json'];
 
+// The account's home folder when it is an absolute path, else null. An empty or relative home is no home
+// (os.homedir() throws on Windows for an empty one).
+function homeDir() {
+  try {
+    const h = os.homedir();
+    return path.isAbsolute(h) ? h : null;
+  } catch { return null; }
+}
+
+// The user's global config, read only when there is a home: no home reads nothing.
+function readGlobalCfg() {
+  const h = homeDir();
+  return h ? readCfgFile(path.join(h, '.claude', '.coalmine.json'), null) : null;
+}
+
 // GLOBAL-FILE GUARD: `<root>/.claude/.coalmine.json` IS the global
 // config when `root` is the home dir (a dotfiles repo at `~`, or a non-git dir
 // under it). It must never be taken for a PROJECT config: read as one it is
@@ -22,7 +37,9 @@ function isGlobalCfgFile(p) {
     // the real profile, so the REAL ~/.claude/.coalmine.json was taken for a project's legacy config and migrated.
     // os.userInfo().homedir reads the OS account record, which no environment variable moves. Compare against both.
     const here = fs.realpathSync.native(p);
-    const homes = [os.homedir()];
+    const homes = [];
+    const envHome = homeDir();
+    if (envHome) homes.push(envHome);
     try { homes.push(os.userInfo().homedir); } catch { /* no account record: the env home alone */ }
     return homes.some((h) => {
       try { return here === fs.realpathSync.native(path.join(h, '.claude', '.coalmine.json')); } catch { return false; }
@@ -63,7 +80,8 @@ function walkStart(dir) {
   const opened = process.env.CLAUDE_PROJECT_DIR;
   if (!opened || !path.isAbsolute(opened)) return dir;
   const here = projectRoot.physical(dir);
-  if (projectRoot.isInside(here, projectRoot.physical(os.homedir()))) return dir;
+  const envHome = homeDir();
+  if (envHome && projectRoot.isInside(here, projectRoot.physical(envHome))) return dir;
   // Not isInside: its top-of-disk rule is for the home folder; a folder the host named at the top of a disk still holds the folders below it.
   const rel = path.relative(projectRoot.physical(opened), here);
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) ? opened : dir;
@@ -71,7 +89,7 @@ function walkStart(dir) {
 
 function findGitRoot(startDir) {
   const start = walkStart(startDir);
-  const found = projectRoot.findMarkedRoot(start, os.homedir(), hasRootMarker);
+  const found = projectRoot.findMarkedRoot(start, homeDir() || path.parse(start).root, hasRootMarker);
   if (!found) return start;
   // The walk works on realpaths; the caller keeps its own spelling. Return the lexical ancestor of start that
   // resolves to the marked folder, so the root and the touched files it is compared with stay one spelling.
@@ -592,7 +610,7 @@ function loadCfg(base) {
   _cfgBase = key;
   _cfg = null;
   try {
-    const globalRaw = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+    const globalRaw = readGlobalCfg();
     const globalCfg = canonGlobal(globalRaw);
     const projRoot = findGitRoot(base === undefined ? process.cwd() : base);
     const projectCfg = readCfgFile(projectConfigPath(projRoot), projRoot);

@@ -21,7 +21,9 @@ const path = require('path');
 // Only AUTO emits the session-end nudge (manual/off do not).
 function rcMode() {
   try {
-    const dir = path.join(os.homedir(), '.claude');
+    const home = homeDir();
+    if (!home) return 'auto';
+    const dir = path.join(home, '.claude');
     if (fs.existsSync(path.join(dir, '.rot-canary-off')) || fs.existsSync(path.join(dir, '.rotcanary-off'))) return 'off'; // legacy name honored
     let f = path.join(dir, '.rot-canary-mode');
     if (!fs.existsSync(f)) f = path.join(dir, '.rotcanary-mode'); // legacy name honored
@@ -125,6 +127,21 @@ return module.exports;
 // the README's `### Deprecated` entry name the canonical path.
 const LEGACY_CONFIGS = ['.claude/.coalmine.json', '.coalmine.json'];
 
+// The account's home folder when it is an absolute path, else null. An empty or relative home is no home
+// (os.homedir() throws on Windows for an empty one).
+function homeDir() {
+  try {
+    const h = os.homedir();
+    return path.isAbsolute(h) ? h : null;
+  } catch { return null; }
+}
+
+// The user's global config, read only when there is a home: no home reads nothing.
+function readGlobalCfg() {
+  const h = homeDir();
+  return h ? readCfgFile(path.join(h, '.claude', '.coalmine.json'), null) : null;
+}
+
 // GLOBAL-FILE GUARD: `<root>/.claude/.coalmine.json` IS the global
 // config when `root` is the home dir (a dotfiles repo at `~`, or a non-git dir
 // under it). It must never be taken for a PROJECT config: read as one it is
@@ -141,7 +158,9 @@ function isGlobalCfgFile(p) {
     // the real profile, so the REAL ~/.claude/.coalmine.json was taken for a project's legacy config and migrated.
     // os.userInfo().homedir reads the OS account record, which no environment variable moves. Compare against both.
     const here = fs.realpathSync.native(p);
-    const homes = [os.homedir()];
+    const homes = [];
+    const envHome = homeDir();
+    if (envHome) homes.push(envHome);
     try { homes.push(os.userInfo().homedir); } catch { /* no account record: the env home alone */ }
     return homes.some((h) => {
       try { return here === fs.realpathSync.native(path.join(h, '.claude', '.coalmine.json')); } catch { return false; }
@@ -182,7 +201,8 @@ function walkStart(dir) {
   const opened = process.env.CLAUDE_PROJECT_DIR;
   if (!opened || !path.isAbsolute(opened)) return dir;
   const here = projectRoot.physical(dir);
-  if (projectRoot.isInside(here, projectRoot.physical(os.homedir()))) return dir;
+  const envHome = homeDir();
+  if (envHome && projectRoot.isInside(here, projectRoot.physical(envHome))) return dir;
   // Not isInside: its top-of-disk rule is for the home folder; a folder the host named at the top of a disk still holds the folders below it.
   const rel = path.relative(projectRoot.physical(opened), here);
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) ? opened : dir;
@@ -190,7 +210,7 @@ function walkStart(dir) {
 
 function findGitRoot(startDir) {
   const start = walkStart(startDir);
-  const found = projectRoot.findMarkedRoot(start, os.homedir(), hasRootMarker);
+  const found = projectRoot.findMarkedRoot(start, homeDir() || path.parse(start).root, hasRootMarker);
   if (!found) return start;
   // The walk works on realpaths; the caller keeps its own spelling. Return the lexical ancestor of start that
   // resolves to the marked folder, so the root and the touched files it is compared with stay one spelling.
@@ -711,7 +731,7 @@ function loadCfg(base) {
   _cfgBase = key;
   _cfg = null;
   try {
-    const globalRaw = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+    const globalRaw = readGlobalCfg();
     const globalCfg = canonGlobal(globalRaw);
     const projRoot = findGitRoot(base === undefined ? process.cwd() : base);
     const projectCfg = readCfgFile(projectConfigPath(projRoot), projRoot);
@@ -832,7 +852,7 @@ const HATCH_OLD = 'debug-hatch.1.jsonl';
 const HATCH_SAFE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const HATCH_OPEN_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
   | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-function hatchDir() { return path.join(os.homedir(), '.claude', 'coal', 'coalmine'); }
+function hatchDir() { const h = homeDir(); return h ? path.join(h, '.claude', 'coal', 'coalmine') : null; }
 function hatchClean(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 'redacted';
   if (typeof v === 'boolean') return v;
@@ -853,6 +873,7 @@ function hatch(ev, fields) {
     for (const k of Object.keys(rec)) rec[k] = hatchClean(rec[k]);
     const line = JSON.stringify(rec) + '\n';
     const dir = hatchDir();
+    if (!dir) return;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const live = path.join(dir, HATCH_FILE);
     let size = 0;
@@ -901,13 +922,14 @@ function hatchCrash(e) {
 // The days are read only once a file is found, so a machine with no hatch file pays no config read.
 // A project file arrives with a clone, so it has no say over a file in the user's home (hooks-safety.md §9, a removal edge): global value, else the factory 7.
 function hatchStaleDays() {
-  const cfg = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+  const cfg = readGlobalCfg();
   const v = cfg && cfg.tempSweepStaleDays;
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.floor(v)) : 7;
 }
 function sweepHatch() {
   try {
     const dir = hatchDir();
+    if (!dir) return;
     let staleMs = null;
     for (const name of [HATCH_FILE, HATCH_OLD]) {
       try {
@@ -1075,7 +1097,7 @@ function tempSweepDaysOf(cfg) {
 function getTempSweepStaleDays() {
   let base = 7;
   try {
-    const globalDays = tempSweepDaysOf(readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null));
+    const globalDays = tempSweepDaysOf(readGlobalCfg());
     if (globalDays !== null) base = globalDays;
   } catch {}
   try {
@@ -1348,7 +1370,7 @@ function scanEverythingOn() {
 function getScanExcludePaths() {
   try {
     if (scanEverythingOn()) return []; // no fragments = the filter below never runs, skippedCount stays 0
-    const g = canonGlobal(readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null));
+    const g = canonGlobal(readGlobalCfg());
     if (g && Array.isArray(g.scanExcludePaths)) {
       return g.scanExcludePaths.filter((x) => typeof x === 'string' && x);
     }

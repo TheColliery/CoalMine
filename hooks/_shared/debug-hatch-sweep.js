@@ -5,13 +5,14 @@
 // The days are read only once a file is found, so a machine with no hatch file pays no config read.
 // A project file arrives with a clone, so it has no say over a file in the user's home (hooks-safety.md §9, a removal edge): global value, else the factory 7.
 function hatchStaleDays() {
-  const cfg = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+  const cfg = readGlobalCfg();
   const v = cfg && cfg.tempSweepStaleDays;
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.floor(v)) : 7;
 }
 function sweepHatch() {
   try {
     const dir = hatchDir();
+    if (!dir) return;
     let staleMs = null;
     for (const name of [HATCH_FILE, HATCH_OLD]) {
       try {

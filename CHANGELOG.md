@@ -2,6 +2,14 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.28.21] - 2026-12-23
+
+A home folder that is empty or not an absolute path is treated as no home
+
+### Security
+- **A home folder that is empty or not an absolute path is treated as no home.** CoalMine then reads and writes nothing global, and finds your project folder as usual. `node scripts/configure.mjs --global`, and `install.mjs` and `verify.mjs` for the `claude` target, say so and exit 1. An install to a folder you name copies the skills, records nothing, says so and exits 1. Set `HOME` (`USERPROFILE` on Windows) to a full path. The PowerShell scripts follow the same rule, with one difference: Windows PowerShell 5.1 cannot tell an empty `USERPROFILE` from an unset one, so there an empty value gives your account's own folder. Affected: from `v2.0.0` through `v3.28.20`. Upgrade.
+  - Tests: scripts/lib/home-absolute.test.mjs, scripts/lib/ps-hooks.test.ps1.
+
 ## [3.28.20] - 2026-12-22
 
 A file edited again after a scan is asked about again, and the config tool and the installer check for plain UTF-8 text

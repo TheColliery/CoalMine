@@ -3,8 +3,8 @@
 // can never drift. Node built-ins only.
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { homeDir } from './home-dir.mjs';
 
 // Paths verified against vendor docs (Jun 2026):
 //   codex → $CWD/.agents/skills per developers.openai.com/codex/skills.md
@@ -14,7 +14,7 @@ import path from 'node:path';
 //   kiro → .kiro/skills (does NOT read .agents/skills); augment → .augment/skills.
 //   Both verified 2026-07-15 (platform-wave pass; exact doc URL not captured).
 export const TARGETS = {
-  claude:      path.join(os.homedir(), '.claude', 'skills'),
+  claude:      path.join(homeDir() ?? '', '.claude', 'skills'),
   antigravity: path.join(process.cwd(), '.agents', 'skills'),
   copilot:     path.join(process.cwd(), '.github', 'skills'),
   codex:       path.join(process.cwd(), '.agents', 'skills'),

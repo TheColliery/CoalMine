@@ -270,5 +270,62 @@ try {
   Check 'stop: after a scan, the file the scan already covered is not named again' ($reason -notlike '*a.js*')
 } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
 
+# A home folder that is not an absolute path is treated as no home: the factory sweep age applies, so a 2-day-old list is kept.
+# The hook runs with USERPROFILE set to the given value (Invoke-Hook pins it to the sandbox root, so this copy takes it as a parameter).
+function Invoke-HookWithHome([string]$script, [string]$stdin, $sb, [string]$homeValue) {
+  $psi = [System.Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $psExe
+  $psi.Arguments = "-NoProfile -NonInteractive -File `"$script`""
+  $psi.WorkingDirectory = $sb.Root
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.UseShellExecute = $false
+  $psi.EnvironmentVariables['TEMP'] = $sb.Temp
+  $psi.EnvironmentVariables['TMP']  = $sb.Temp
+  $psi.EnvironmentVariables['USERPROFILE'] = $homeValue
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $p.StandardInput.Write($stdin)
+  $p.StandardInput.Close()
+  $out = $p.StandardOutput.ReadToEnd()
+  $null = $p.StandardError.ReadToEnd()
+  $p.WaitForExit()
+  return [pscustomobject]@{ ExitCode = $p.ExitCode; StdOut = $out }
+}
+$sb = New-Sandbox
+try {
+  New-Item -ItemType Directory -Path (Join-Path $sb.Root '.claude') -Force | Out-Null
+  '{"tempSweepStaleDays":1}' | Set-Content -Path (Join-Path (Join-Path $sb.Root '.claude') '.coalmine.json') -Encoding UTF8
+  $oldMarker = Join-Path $sb.Temp 'rot-canary-PSRELHOME.touched'
+  Set-Content -Path $oldMarker -Value 'x' -Encoding UTF8
+  [System.IO.File]::SetLastWriteTimeUtc($oldMarker, (Get-Date).ToUniversalTime().AddDays(-2))
+  $stdin = (@{ session_id = 'PSRELHOME1'; stop_hook_active = $false } | ConvertTo-Json -Compress)
+  $r = Invoke-HookWithHome $stop $stdin $sb '.\.\.'
+  Check 'stop: a home that is a relative path is treated as no home: the factory sweep age applies, so a 2-day-old list is kept' (Test-Path $oldMarker)
+} finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+
+# The same project file with the home set to an absolute path: the global value of 1 applies and the 2-day-old list is swept.
+$sb = New-Sandbox
+try {
+  New-Item -ItemType Directory -Path (Join-Path $sb.Root '.claude') -Force | Out-Null
+  '{"tempSweepStaleDays":1}' | Set-Content -Path (Join-Path (Join-Path $sb.Root '.claude') '.coalmine.json') -Encoding UTF8
+  $oldMarker = Join-Path $sb.Temp 'rot-canary-PSABSHOME.touched'
+  Set-Content -Path $oldMarker -Value 'x' -Encoding UTF8
+  [System.IO.File]::SetLastWriteTimeUtc($oldMarker, (Get-Date).ToUniversalTime().AddDays(-2))
+  $stdin = (@{ session_id = 'PSABSHOME1'; stop_hook_active = $false } | ConvertTo-Json -Compress)
+  $r = Invoke-HookWithHome $stop $stdin $sb $sb.Root
+  Check 'control: an absolute home reads its global sweep age, so the 2-day-old list is swept' (-not (Test-Path $oldMarker))
+} finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+
+# The home test accepts what path.isAbsolute accepts, and nothing else; no value at all asks the account.
+. (Join-Path $repo 'hooks\_shared\ps-config.ps1')
+$savedProfile = $env:USERPROFILE
+try {
+  foreach ($h in 'C:\u', 'C:/u', '\\srv\share\u', '/home/u') { $env:USERPROFILE = $h; Check "home: $h is a home" ((Get-HomeDir) -eq $h) }
+  foreach ($h in 'relhome', '.', './././', 'C:u') { $env:USERPROFILE = $h; Check "home: $h is no home" ($null -eq (Get-HomeDir)) }
+  Remove-Item Env:USERPROFILE -ErrorAction SilentlyContinue
+  Check 'home: with no USERPROFILE the account folder is the home' ((Get-HomeDir) -eq [Environment]::GetFolderPath('UserProfile'))
+} finally { $env:USERPROFILE = $savedProfile }
+
 Write-Host "PS hook results: $pass passed, $fail failed"
 if ($fail -gt 0) { exit 1 } else { exit 0 }

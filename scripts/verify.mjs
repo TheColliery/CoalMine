@@ -940,6 +940,8 @@ if (arg && arg.startsWith('-')) {
   // R14 / B-u2-6: a flag-shaped word is not a path; `--help` used to be resolved to ./--help.
   console.error(`Usage: node scripts/verify.mjs [${Object.keys(TARGETS).join('|')}|PATH]   (no argument = verify the repo and dist only)`);
   if (arg !== '--help' && arg !== '-h') fail(`unknown option ${arg}`);
+} else if (arg && arg.toLowerCase() === 'claude' && !path.isAbsolute(TARGETS.claude)) {
+  fail('your home folder is not an absolute path, so there is no claude target to check');
 } else if (arg) {
   const targetKey = arg.toLowerCase();
   // R14 / B-u2-7: own-key lookup, so `verify.mjs constructor` is a path, not Object.

@@ -7,7 +7,7 @@
 // Reads are bounded and contained; anything unusable reads as NO RECORD, never as a claim. A record written by a NEWER schema is
 // never rewritten: it is reported as 'newer' and the caller leaves it alone (the rollback half of the state-schema law).
 import fs from 'node:fs';
-import os from 'node:os';
+import { homeDir } from './home-dir.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, mkdirRepoParents, readRepoBytesBounded, readRepoFileBounded, writeRepoFile } from './repo-fs.mjs';
@@ -15,14 +15,15 @@ import { MAX_CONFIG_BYTES, MAX_DOC_BYTES, mkdirRepoParents, readRepoBytesBounded
 export const RECORD_SCHEMA = 1;
 const BOM = String.fromCharCode(0xfeff);
 
-export function recordDir(home = os.homedir()) { return path.join(home, '.claude', 'coal', 'coalmine'); }
-export function recordFile(home = os.homedir()) { return path.join(recordDir(home), 'install-record.json'); }
+export function recordDir(home = homeDir()) { return home ? path.join(home, '.claude', 'coal', 'coalmine') : null; }
+export function recordFile(home = homeDir()) { const dir = recordDir(home); return dir ? path.join(dir, 'install-record.json') : null; }
 
 const emptyRecord = () => ({ stateSchema: RECORD_SCHEMA, targets: {} });
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // { state: 'ok' | 'none' | 'newer', record } . 'none' covers a missing, unreadable or malformed file; 'newer' a schema above ours.
-export function loadInstallRecord(home = os.homedir()) {
+export function loadInstallRecord(home = homeDir()) {
+  if (!home) return { state: 'none', record: emptyRecord() };
   const raw = readRepoFileBounded(recordFile(home), recordDir(home), MAX_CONFIG_BYTES);
   if (raw === null) return { state: 'none', record: emptyRecord() };
   let parsed;
@@ -36,6 +37,7 @@ export function loadInstallRecord(home = os.homedir()) {
 // Writes the record in one contained step (temp file opened exclusively, then rename; a link at any folder or the file is refused).
 // Throws on failure: the caller warns and sets the exit code, never crashes the install.
 export function saveInstallRecord(home, record) {
+  if (!home) throw new Error('no home folder');
   const dir = recordDir(home);
   mkdirRepoParents(dir, home);
   writeRepoFile(recordFile(home), JSON.stringify(record, null, 2) + '\n', dir);

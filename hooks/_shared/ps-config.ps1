@@ -41,10 +41,19 @@ function Test-RootMarker {
   $nested = Join-Path $Dir '.claude/.coalmine.json'
   if (-not (Test-Path -LiteralPath $nested)) { return $false }
   $real = Get-PhysicalPath $nested
-  foreach ($h in @($env:USERPROFILE, [Environment]::GetFolderPath('UserProfile'))) {
+  foreach ($h in @((Get-HomeDir), [Environment]::GetFolderPath('UserProfile'))) {
     if ($h -and $real -ieq (Get-PhysicalPath (Join-Path $h '.claude/.coalmine.json'))) { return $false } # the global file
   }
   return $true
+}
+
+# The account's home folder when it is an absolute path, else nothing: an empty or relative USERPROFILE is no home. With no
+# USERPROFILE at all the account's own folder is asked, as Node does. Twin of homeDir() in hooks/_shared/node-config.js.
+function Get-HomeDir {
+  $h = $env:USERPROFILE
+  if ($null -eq $h) { $h = [Environment]::GetFolderPath('UserProfile') }
+  if ($h -match '^(?:[A-Za-z]:)?[\\/]') { return $h } # what path.isAbsolute accepts: a drive path, a UNC path, a path from the top
+  return $null
 }
 
 function Find-GitRoot {
@@ -52,7 +61,7 @@ function Find-GitRoot {
   # home. Outside it only a .git counts, above the start folder only when its owner can be read as the user's; this script
   # reads no owner, as Node reads none on Windows, so there the start folder is the project folder.
   $start = (Get-Location).ProviderPath
-  $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+  $homeDir = Get-HomeDir
   if (-not $homeDir) { return $start }
   $homeDir = Get-PhysicalPath $homeDir
   $dir = Get-PhysicalPath $start
@@ -296,7 +305,9 @@ function Load-CoalmineConfig {
     enableConductor = @{ order = @($false, $true); default = $true; legacy = 'conductor'; unknown = $false } # boolean pair -- compared directly below, never .ToLower()'d
     autoFixMode = @{ order = @('off', 'interactive', 'safe'); default = 'interactive'; unknown = 'interactive' } # `safe` is the loudest: index 0 = off (16f row 17, Node parity)
   }
-  $globalCfg = Get-CanonicalGlobal (Read-CoalmineConfigFile (Join-Path (Join-Path $env:USERPROFILE '.claude') '.coalmine.json')) $saferEnum
+  $globalCfg = $null
+  $gh = Get-HomeDir
+  if ($gh) { $globalCfg = Get-CanonicalGlobal (Read-CoalmineConfigFile (Join-Path (Join-Path $gh '.claude') '.coalmine.json')) $saferEnum }
   $projRoot = Find-GitRoot
   $projectCfg = Read-CoalmineConfigFile (Join-Path $projRoot '.coalmine.json') $projRoot
   if (-not $globalCfg -and -not $projectCfg) { return $null }
