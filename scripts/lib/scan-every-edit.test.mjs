@@ -66,9 +66,9 @@ for (const copy of COPIES) {
     const m = markers(sb, 'S2');
     edit(copy, sb, 'S2', sb.a);
     assert.equal(asks(stop(copy, sb, 'S2')), true, 'the first batch asks');
+    edit(copy, sb, 'S2', sb.a);
     const back = new Date(Date.now() - HOUR);
     fs.utimesSync(m.touched, back, back);
-    edit(copy, sb, 'S2', sb.a);
     assert.equal(asks(stop(copy, sb, 'S2')), true, 'an edit after the ack asks, whatever the list time says');
   });
 
@@ -79,8 +79,8 @@ for (const copy of COPIES) {
     assert.equal(asks(stop(copy, sb, 'S3')), true, 'the first batch asks');
     // The list's time set equal to the ack file's own time, sub-millisecond kept (utimes takes seconds).
     const at = fs.statSync(m.scanned).mtimeMs / 1000;
-    fs.utimesSync(m.touched, at, at);
     edit(copy, sb, 'S3', sb.a);
+    fs.utimesSync(m.touched, at, at);
     assert.equal(asks(stop(copy, sb, 'S3')), true, 'an edit after the ack asks when the list time equals the ack time');
   });
 
@@ -147,9 +147,13 @@ for (const copy of COPIES) {
     const future = new Date(Date.now() + YEAR).toISOString().slice(0, 10);
     fs.writeFileSync(stamp, future + '\n');
     const conductor = copy.touch.replace('rot-canary-touch.js', 'coalmine-conductor.js');
+    const before = new Date().toISOString().slice(0, 10);
     run(conductor, { hook_event_name: 'SessionStart', session_id: 'NOW2', source: 'startup' }, sb);
-    const today = new Date().toISOString().slice(0, 10);
-    assert.equal(fs.readFileSync(stamp, 'utf8').trim(), today, 'a stamp in the future is no stamp: the update check is due and the stamp is written for today');
+    const after = new Date().toISOString().slice(0, 10);
+    const written = fs.readFileSync(stamp, 'utf8').trim();
+    assert.match(written, /^\d{4}-\d{2}-\d{2}$/, `the stamp has the YYYY-MM-DD form: ${written}`);
+    assert.notEqual(written, future, 'the planted future date is replaced');
+    assert.ok(written === before || written === after, `the stamp is the date read just before or just after the hook ran (before ${before}, after ${after}): ${written}`);
   });
 }
 

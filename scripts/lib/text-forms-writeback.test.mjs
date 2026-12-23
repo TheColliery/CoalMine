@@ -399,10 +399,13 @@ test('uninstall leaves a hook the user wrote after install when it starts with t
   const sb = sandbox(t);
   const hookPath = path.join(sb.proj, '.git', 'hooks', 'pre-commit');
   const skills = path.join(sb.root, 'skills');
-  installer(sb, [skills]);
+  const inst = installer(sb, [skills]);
+  assert.equal(inst.status, 0, `the install exits 0: ${inst.stdout}${inst.stderr}`);
   const mine = Buffer.concat([MARK, Buffer.from('# CoalMine notes of mine\nexit 0\n', 'utf8')]);
   writeBytes(hookPath, mine);
   const un = installer(sb, ['--uninstall', skills]);
+  // A hook the user wrote is not CoalMine's to remove: it is kept, and the uninstall exits 0.
+  assert.equal(un.status, 0, `the uninstall keeps the hook and exits 0: ${un.stdout}${un.stderr}`);
   assert.ok(fs.existsSync(hookPath), `the hook is not removed: ${un.stdout}${un.stderr}`);
   assert.deepEqual(fs.readFileSync(hookPath), mine, 'the hook keeps its bytes');
 });
