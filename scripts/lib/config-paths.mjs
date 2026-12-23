@@ -7,6 +7,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { homeDir } from './home-dir.mjs';
 
 export const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
 
@@ -31,7 +32,9 @@ export function isGlobalCfgFile(p) {
     // the real profile, so the REAL ~/.claude/.coalmine.json was taken for a project's legacy config and migrated.
     // os.userInfo().homedir reads the OS account record, which no environment variable moves. Compare against both.
     const here = fs.realpathSync.native(p);
-    const homes = [os.homedir()];
+    const homes = [];
+    const envHome = homeDir();
+    if (envHome) homes.push(envHome);
     try { homes.push(os.userInfo().homedir); } catch { /* no account record: the env home alone */ }
     return homes.some((h) => {
       try { return here === fs.realpathSync.native(path.join(h, '.claude', '.coalmine.json')); } catch { return false; }

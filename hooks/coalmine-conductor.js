@@ -111,6 +111,21 @@ return module.exports;
 // the README's `### Deprecated` entry name the canonical path.
 const LEGACY_CONFIGS = ['.claude/.coalmine.json', '.coalmine.json'];
 
+// The account's home folder when it is an absolute path, else null. An empty or relative home is no home
+// (os.homedir() throws on Windows for an empty one).
+function homeDir() {
+  try {
+    const h = os.homedir();
+    return path.isAbsolute(h) ? h : null;
+  } catch { return null; }
+}
+
+// The user's global config, read only when there is a home: no home reads nothing.
+function readGlobalCfg() {
+  const h = homeDir();
+  return h ? readCfgFile(path.join(h, '.claude', '.coalmine.json'), null) : null;
+}
+
 // GLOBAL-FILE GUARD: `<root>/.claude/.coalmine.json` IS the global
 // config when `root` is the home dir (a dotfiles repo at `~`, or a non-git dir
 // under it). It must never be taken for a PROJECT config: read as one it is
@@ -127,7 +142,9 @@ function isGlobalCfgFile(p) {
     // the real profile, so the REAL ~/.claude/.coalmine.json was taken for a project's legacy config and migrated.
     // os.userInfo().homedir reads the OS account record, which no environment variable moves. Compare against both.
     const here = fs.realpathSync.native(p);
-    const homes = [os.homedir()];
+    const homes = [];
+    const envHome = homeDir();
+    if (envHome) homes.push(envHome);
     try { homes.push(os.userInfo().homedir); } catch { /* no account record: the env home alone */ }
     return homes.some((h) => {
       try { return here === fs.realpathSync.native(path.join(h, '.claude', '.coalmine.json')); } catch { return false; }
@@ -168,7 +185,8 @@ function walkStart(dir) {
   const opened = process.env.CLAUDE_PROJECT_DIR;
   if (!opened || !path.isAbsolute(opened)) return dir;
   const here = projectRoot.physical(dir);
-  if (projectRoot.isInside(here, projectRoot.physical(os.homedir()))) return dir;
+  const envHome = homeDir();
+  if (envHome && projectRoot.isInside(here, projectRoot.physical(envHome))) return dir;
   // Not isInside: its top-of-disk rule is for the home folder; a folder the host named at the top of a disk still holds the folders below it.
   const rel = path.relative(projectRoot.physical(opened), here);
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) ? opened : dir;
@@ -176,7 +194,7 @@ function walkStart(dir) {
 
 function findGitRoot(startDir) {
   const start = walkStart(startDir);
-  const found = projectRoot.findMarkedRoot(start, os.homedir(), hasRootMarker);
+  const found = projectRoot.findMarkedRoot(start, homeDir() || path.parse(start).root, hasRootMarker);
   if (!found) return start;
   // The walk works on realpaths; the caller keeps its own spelling. Return the lexical ancestor of start that
   // resolves to the marked folder, so the root and the touched files it is compared with stay one spelling.
@@ -697,7 +715,7 @@ function loadCfg(base) {
   _cfgBase = key;
   _cfg = null;
   try {
-    const globalRaw = readCfgFile(path.join(os.homedir(), '.claude', '.coalmine.json'), null);
+    const globalRaw = readGlobalCfg();
     const globalCfg = canonGlobal(globalRaw);
     const projRoot = findGitRoot(base === undefined ? process.cwd() : base);
     const projectCfg = readCfgFile(projectConfigPath(projRoot), projRoot);
@@ -818,7 +836,7 @@ const HATCH_OLD = 'debug-hatch.1.jsonl';
 const HATCH_SAFE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const HATCH_OPEN_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
   | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-function hatchDir() { return path.join(os.homedir(), '.claude', 'coal', 'coalmine'); }
+function hatchDir() { const h = homeDir(); return h ? path.join(h, '.claude', 'coal', 'coalmine') : null; }
 function hatchClean(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 'redacted';
   if (typeof v === 'boolean') return v;
@@ -839,6 +857,7 @@ function hatch(ev, fields) {
     for (const k of Object.keys(rec)) rec[k] = hatchClean(rec[k]);
     const line = JSON.stringify(rec) + '\n';
     const dir = hatchDir();
+    if (!dir) return;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const live = path.join(dir, HATCH_FILE);
     let size = 0;
@@ -912,16 +931,19 @@ function dayDiff(a, b) {
 }
 
 function updateStampPath() {
-  return path.join(os.homedir(), '.claude', 'coal', 'coalmine', UPDATE_STAMP_NAME);
+  const h = homeDir();
+  return h ? path.join(h, '.claude', 'coal', 'coalmine', UPDATE_STAMP_NAME) : null;
 }
 function oldUpdateStampPath() {
-  return path.join(os.homedir(), '.claude', OLD_UPDATE_STAMP_NAME);
+  const h = homeDir();
+  return h ? path.join(h, '.claude', OLD_UPDATE_STAMP_NAME) : null;
 }
 
 // Read the update-check date: the new location, else the pre-campaign root
 // stamp (migration read). null when neither exists / is unreadable.
 function readUpdateStamp() {
   for (const p of [updateStampPath(), oldUpdateStampPath()]) {
+    if (!p) continue;
     // CWK-137: bounded + regular-file only (a FIFO planted at the stamp path would block
     // SessionStart forever). Home state, so no containment root.
     const body = readRepoFileBounded(p, null, MAX_CONFIG_BYTES);
@@ -946,12 +968,14 @@ function updateDue(stamp, today, days) {
 function writeUpdateStamp(today) {
   try {
     const final = updateStampPath();
+    if (!final) return;
     const dir = path.dirname(final);
     try { fs.mkdirSync(dir, { recursive: true }); } catch {}
     const tmp = final + '.tmp';
     fs.writeFileSync(tmp, today, 'utf8');
     fs.renameSync(tmp, final);
-    try { fs.rmSync(oldUpdateStampPath(), { force: true }); } catch { /* best-effort */ }
+    const oldStamp = oldUpdateStampPath();
+    if (oldStamp) { try { fs.rmSync(oldStamp, { force: true }); } catch { /* best-effort */ } }
   } catch {}
 }
 
@@ -1183,8 +1207,8 @@ function oneLineName(p) {
 
 function configNoticeLine(base) {
   const start = walkStart(base);
-  const home = os.homedir();
-  const was = projectRoot.findMarkedRoot(start, home, hasRootMarker, true);
+  const home = homeDir();
+  const was = projectRoot.findMarkedRoot(start, home || path.parse(start).root, hasRootMarker, true);
   if (!was) return null;
   const now = findGitRoot(base);
   if (projectRoot.physical(was) === projectRoot.physical(now)) return null;
@@ -1193,8 +1217,8 @@ function configNoticeLine(base) {
   if (fs.existsSync(path.join(was, '.git'))) {
     return `- CoalMine config: NOT READ: ${w} has a .git but could not be confirmed as yours, so no CoalMine config or rule file is read from it; the project folder is now ${n}. If ${w} is your project, start the session in it (relay to the user in their language).`;
   }
-  const homeAbs = projectRoot.physical(home);
-  const homeIsTop = path.dirname(homeAbs) === homeAbs;
+  const homeAbs = home ? projectRoot.physical(home) : null;
+  const homeIsTop = homeAbs !== null && path.dirname(homeAbs) === homeAbs;
   const where = homeIsTop ? 'is not counted as inside your home folder, which is the top folder of the disk' : 'is outside your home folder';
   return `- CoalMine config: NOT READ: ${w} ${where}, so a config file there no longer marks the project; the project folder is now ${n}. If ${w} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${JSON.stringify(path.join(oneLineName(now), '.claude', 'coal', 'coalmine.json'))} (relay to the user in their language).`;
 }
@@ -1257,8 +1281,9 @@ function configPathNotes(root) {
   // project location to move to, so pointing it at .claude/coal/coalmine.json would tell
   // the user to do something that does not fix it (Standard System 4: say what to do next).
   try {
-    const globalFile = path.join(os.homedir(), '.claude', '.coalmine.json');
-    const { reason } = readCfgResult(globalFile, null);
+    const home = homeDir();
+    const globalFile = home ? path.join(home, '.claude', '.coalmine.json') : null;
+    const { reason } = globalFile ? readCfgResult(globalFile, null) : { reason: null };
     if (reason) notes.push(unreadableNote(globalFile, reason, GLOBAL_CANONICAL_CFG));
   } catch {}
   return notes;
@@ -1529,7 +1554,8 @@ function main() {
   if (!fileCopy && updateMode !== 'off') {
     try {
       const today = todayISO(Date.now());
-      if (updateDue(readUpdateStamp(), today, updateCheckDays)) {
+      // no home, no stamp to keep: the line has no throttle, so it is not printed
+      if (updateStampPath() && updateDue(readUpdateStamp(), today, updateCheckDays)) {
         const directive = updateDirective(updateMode, updateCheckDays);
         if (directive) lines.push(directive);
         writeUpdateStamp(today); // throttle → no re-nag until the window elapses

@@ -2,6 +2,13 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.28.21] - 2026-12-23
+
+The Node hooks and scripts take only a full path as your home folder
+
+### Security
+- **A home folder that is empty or not an absolute path is treated as no home by the Node hooks and scripts, which then read and write nothing global.**
+
 ## [3.28.20] - 2026-12-22
 
 A file edited again after a scan is asked about again, and the config tool and the installer check for plain UTF-8 text

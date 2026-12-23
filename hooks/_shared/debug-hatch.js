@@ -10,7 +10,7 @@ const HATCH_OLD = 'debug-hatch.1.jsonl';
 const HATCH_SAFE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const HATCH_OPEN_FLAGS = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT
   | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-function hatchDir() { return path.join(os.homedir(), '.claude', 'coal', 'coalmine'); }
+function hatchDir() { const h = homeDir(); return h ? path.join(h, '.claude', 'coal', 'coalmine') : null; }
 function hatchClean(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 'redacted';
   if (typeof v === 'boolean') return v;
@@ -31,6 +31,7 @@ function hatch(ev, fields) {
     for (const k of Object.keys(rec)) rec[k] = hatchClean(rec[k]);
     const line = JSON.stringify(rec) + '\n';
     const dir = hatchDir();
+    if (!dir) return;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const live = path.join(dir, HATCH_FILE);
     let size = 0;

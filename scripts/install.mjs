@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { loadShared as loadSharedFrom, listSkills, installSkillDir, sweepInstallLeftovers, expectedSkillFiles } from './lib/render.mjs';
 import { loadInstallRecord, saveInstallRecord, folderHashes, sameHashes } from './lib/install-record.mjs';
+import { homeDir } from './lib/home-dir.mjs';
 import { TARGETS, detectPresentAgents } from './lib/targets.mjs';
 import { gitEnv } from './lib/git-env.mjs';
 import { MANIFEST_NAME, hashInstalledTree } from './lib/manifest.mjs';
@@ -715,7 +716,7 @@ function removeOwnedSkills(dest, names, entry, shared, root) {
 // This target's record, read once per run. `key` is the target's real path, null while the folder does not exist yet.
 // A record this CoalMine cannot use (newer, or unreadable) gives the target no entry: every folder is judged by its contents.
 function targetRecord(dest) {
-  const loaded = loadInstallRecord(os.homedir());
+  const loaded = loadInstallRecord(homeDir());
   if (loaded.state === 'newer') console.warn('  [CoalMine] the install record was written by a newer CoalMine and was left alone; this run judges every folder by its contents and does not record what it installs.');
   let key = null;
   try { key = fs.realpathSync.native(dest); } catch { /* not created yet: nothing is recorded for it */ }
@@ -748,7 +749,9 @@ function recordInstall(dest, installed, tr) {
     const version = installed.length || !tr.entry || typeof tr.entry.version !== 'string' ? pluginVersion() : tr.entry.version;
     next.targets[key] = { version, skills };
   } else delete next.targets[key];
-  try { saveInstallRecord(os.homedir(), next); }
+  const home = homeDir();
+  if (!home) { console.warn('  [warn] your home folder is not an absolute path, so this install is not recorded, and an uninstall keeps these skill folders. Set HOME (USERPROFILE on Windows) to a full path and re-run.'); process.exitCode = 1; return; }
+  try { saveInstallRecord(home, next); }
   catch (e) { console.warn(`  [warn] could not write the install record: ${e.message}`); process.exitCode = 1; }
 }
 
@@ -1001,6 +1004,12 @@ if (targetKey === 'all') {
 // R14 / B-u2-7: an own-key lookup. `TARGETS['constructor']` is Object, not a path, and crashed the next line.
 const dest = Object.hasOwn(TARGETS, targetKey) ? TARGETS[targetKey] : path.resolve(targetArg);
 
+if (targetKey === 'claude' && !homeDir()) {
+  console.error('Error: your home folder is not an absolute path, so there is no install target to write. Set HOME (USERPROFILE on Windows) to a full path and re-run; nothing was written.');
+  process.exitCode = 1;
+  return;
+}
+
 if (path.resolve(dest) === path.resolve(skillsSrc)) {
   console.error('Target directory cannot be the source skills directory.');
   process.exitCode = 1;
@@ -1027,7 +1036,7 @@ if (isUninstall) {
   if (tr.state !== 'newer' && tr.key !== null && tr.entry) {
     for (const n of removed) delete tr.entry.skills[n];
     if (Object.keys(tr.entry.skills).length === 0) delete tr.record.targets[tr.key];
-    try { saveInstallRecord(os.homedir(), tr.record); }
+    if (homeDir()) try { saveInstallRecord(homeDir(), tr.record); }
     catch (e) { console.warn(`  [warn] could not write the install record: ${e.message}`); process.exitCode = 1; }
   }
   if (previous && kept.length) {
