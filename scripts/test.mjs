@@ -39,6 +39,8 @@ const TESTS = [
   // 17a (CWK2-042): the project-write folder pin (writeRepoFile / mkdirRepoParents), the write twin of folder-pin.test.mjs.
   'scripts/lib/write-folder-pin.test.mjs',
   'scripts/lib/hooks.test.mjs',
+  // the Stop hook asks once per batch of edits; a stamp dated later than now is no stamp.
+  'scripts/lib/scan-every-edit.test.mjs',
   'scripts/lib/scan-exclude-scope.test.mjs',
   // 63m6 part B: the session-end report and the session-start folder note print names as JSON strings, and the autoFixMode line is always present.
   'scripts/lib/hook-output-quoting.test.mjs',

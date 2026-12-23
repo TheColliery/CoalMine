@@ -934,7 +934,7 @@ function readUpdateStamp() {
 function updateDue(stamp, today, days) {
   if (!stamp) return true;
   const d = dayDiff(stamp, today);
-  if (d === null) return true; // unparseable stamp → self-heal by treating as due
+  if (d === null || d < 0) return true; // unparseable stamp → self-heal by treating as due; a stamp dated after today is no stamp
   return d >= days;
 }
 

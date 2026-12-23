@@ -2,11 +2,15 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [3.28.20] - 2026-12-22
+
+A file edited again after a scan is asked about again, and the config tool and the installer check for plain UTF-8 text
 
 ### Fixed
 - **The config tool and the installer check that your file is plain UTF-8 text before they read it.** `node scripts/configure.mjs` stops at a config file that is not plain UTF-8 text: it names the file and the reason, writes nothing and exits 1. When a config is malformed JSON, its `.bak` backup holds the file's own bytes. `node scripts/install.mjs` keeps your own git hook byte for byte and gives it back on uninstall. It leaves a rules file it cannot decode as it is, says so and exits 1. A rules file that starts with a UTF-8 byte order mark keeps the mark. Before `configure.mjs` writes anything, it judges every option and reads the config a second time: if the two reads differ, it leaves the file as it is, says so and exits 1. It rebuilds a malformed config outside the legacy paths only after its backup is written; when that `.bak` already holds another backup, it leaves both files as they are, says so and exits 1. A config at a legacy path is still moved to its own `.bak`, and the run says whether that replaced an earlier one. `configure.mjs` writes its config without a byte order mark. An install or uninstall by an older version could rewrite a rules file or a git hook that is not UTF-8 text; if that happened to yours, the copy to look for is your own backup or git.
   - Tests: scripts/lib/text-forms-writeback.test.mjs, scripts/lib/read-text.test.mjs.
+- **A file edited again after a session-end scan is asked about again.** The next stop asks for the files edited since the last ask, and its file list names only those. A fix made after a scan is an edit, so the next stop asks for that file once more. The first stop after the update may ask once more for a batch you already saw. A session's own stop does not sweep that session's own list. A sweep stamp or an update-check stamp dated later than now counts as none, so the sweep and the update check run. The PowerShell rot-canary scripts follow the same rules for the list and the sweep stamp. Affected: earlier versions, checked back to `v3.0.0`.
+  - Tests: scripts/lib/scan-every-edit.test.mjs, scripts/lib/hooks.test.mjs, scripts/lib/ag-plugin.test.mjs, scripts/lib/ps-hooks.test.ps1.
 
 ## [3.28.19] - 2026-12-21
 

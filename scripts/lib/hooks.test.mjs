@@ -222,9 +222,9 @@ test('stop hook cleans up session temp files once the batch is acknowledged', ()
     const base = path.join(tmp, 'coalmine', 'rot-canary-S2');
     fs.writeFileSync(base + '.touched', 'C:\\proj\\a.js\n');
     fs.writeFileSync(base + '.smells', '');
-    // The .scanned marker stores the .touched mtime captured at nudge time;
-    // touched mtime <= stored value → batch acknowledged → cleanup.
-    fs.writeFileSync(base + '.scanned', String(fs.statSync(base + '.touched').mtimeMs));
+    // The .scanned marker holds the byte length of the .touched text read at nudge time;
+    // the same length on the next stop → batch acknowledged → cleanup.
+    fs.writeFileSync(base + '.scanned', 'bytes ' + Buffer.byteLength(fs.readFileSync(base + '.touched', 'utf8'), 'utf8'));
 
     const r = runHook(STOP, JSON.stringify({ session_id: 'S2', stop_hook_active: false }), tmp);
     assert.equal(r.status, 0);
@@ -977,12 +977,11 @@ test('stop hook floors a GLOBAL tempSweepStaleDays:-30 → does NOT delete a fut
   }
 });
 
-test("stop hook floors a GLOBAL tempSweepStaleDays:0 to >=1 — must not delete this session's own recent marker (M1)", () => {
+test("stop hook floors a GLOBAL tempSweepStaleDays:0 to >=1 — must not delete another session's recent list", () => {
   // Before the >=1 floor, tempSweepStaleDays:0 pushed the sweep cutoff to "now".
   // sweepStale() runs BEFORE this session's own .touched is read below, so a
-  // marker written moments earlier in the SAME session (already older than "now"
-  // by the time the sweep runs) was deleted too — silently suppressing this
-  // session's own end-of-scan nudge. Backdating by a few seconds (not a full day)
+  // marker written moments earlier by ANOTHER session (already older than "now"
+  // by the time the sweep runs) was deleted too. Backdating by a few seconds (not a full day)
   // reproduces "recent but strictly before now" deterministically without relying
   // on process-spawn timing jitter.
   const tmp = mkTmp();
@@ -992,16 +991,14 @@ test("stop hook floors a GLOBAL tempSweepStaleDays:0 to >=1 — must not delete 
     fs.writeFileSync(path.join(tmp, '.claude', '.coalmine.json'), JSON.stringify({ tempSweepStaleDays: 0 }), 'utf8');
     const real = path.join(tmp, 'edited-a.js');
     fs.writeFileSync(real, 'x');
-    const base = path.join(tmp, 'coalmine', 'rot-canary-S7');
+    const base = path.join(tmp, 'coalmine', 'rot-canary-S7OTHER');
     fs.writeFileSync(base + '.touched', real + '\n');
     const recent = Date.now() - 5000;
     fs.utimesSync(base + '.touched', new Date(recent), new Date(recent));
 
     const r = runHook(STOP, JSON.stringify({ session_id: 'S7', stop_hook_active: false }), tmp);
     assert.equal(r.status, 0);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block', 'tempSweepStaleDays:0 must not sweep away this session\'s own few-seconds-old marker');
-    assert.ok(out.reason.includes('edited-a.js'), 'the nudge still lists the touched file');
+    assert.ok(fs.existsSync(base + '.touched'), 'tempSweepStaleDays:0 must not sweep another session\'s few-seconds-old list');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

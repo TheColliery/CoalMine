@@ -155,7 +155,7 @@ try {
 # Before the >=1 floor, 0 pushed the sweep cutoff to "now"; the sweep runs BEFORE
 # the .touched file is read, so a marker written moments earlier (backdated a few
 # seconds here — old enough to be < "now" but nowhere near 1 day) was deleted too,
-# silently suppressing this session's own end-of-scan nudge (Node parity).
+# silently suppressing another session's end-of-scan nudge (Node parity).
 $sb = New-Sandbox
 try {
   # The sweep age is read from the GLOBAL config: USERPROFILE = $sb.Root, so <root>/.claude/.coalmine.json.
@@ -163,7 +163,7 @@ try {
   '{"tempSweepStaleDays":0}' | Set-Content -Path (Join-Path (Join-Path $sb.Root '.claude') '.coalmine.json') -Encoding UTF8
   $realFile = Join-Path $sb.Root 'edited-a.js'
   'x' | Set-Content -Path $realFile -Encoding UTF8
-  $base = Join-Path $sb.Temp 'rot-canary-PSSWEEP'
+  $base = Join-Path $sb.Temp 'rot-canary-PSSWEEPOTHER'
   $touchedFile = "$base.touched"
   Set-Content -Path $touchedFile -Value ($realFile + "`r`n") -Encoding UTF8
   $recent = (Get-Date).ToUniversalTime().AddSeconds(-5)
@@ -172,9 +172,7 @@ try {
   $stdin = (@{ session_id = 'PSSWEEP'; stop_hook_active = $false } | ConvertTo-Json -Compress)
   $r = Invoke-Hook $stop $stdin $sb
   Check 'stop: tempSweepStaleDays:0 exits 0' ($r.ExitCode -eq 0)
-  $decisionBlocked = $false
-  try { $decisionBlocked = (($r.StdOut | ConvertFrom-Json).decision -eq 'block') } catch {}
-  Check "stop: GLOBAL tempSweepStaleDays:0 must not delete this session's own recent marker" $decisionBlocked
+  Check "stop: GLOBAL tempSweepStaleDays:0 must not delete another session's recent marker" (Test-Path $touchedFile)
 } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
 
 # --- 3.26.2: the sweep age comes from the GLOBAL config; a project value may only RAISE it ---
@@ -182,7 +180,7 @@ try {
 $sb = New-Sandbox
 try {
   '{"tempSweepStaleDays":1}' | Set-Content -Path (Join-Path $sb.Root '.coalmine.json') -Encoding UTF8
-  $oldMarker = Join-Path $sb.Temp 'rot-canary-PSAGE.touched'
+  $oldMarker = Join-Path $sb.Temp 'rot-canary-PSAGEOTHER.touched'
   Set-Content -Path $oldMarker -Value 'x' -Encoding UTF8
   [System.IO.File]::SetLastWriteTimeUtc($oldMarker, (Get-Date).ToUniversalTime().AddDays(-2))
   $stdin = (@{ session_id = 'PSAGE'; stop_hook_active = $false } | ConvertTo-Json -Compress)
@@ -196,7 +194,8 @@ $sb = New-Sandbox
 try {
   New-Item -ItemType Directory -Path (Join-Path $sb.Root '.claude') -Force | Out-Null
   '{"tempSweepStaleDays":1}' | Set-Content -Path (Join-Path (Join-Path $sb.Root '.claude') '.coalmine.json') -Encoding UTF8
-  $oldMarker = Join-Path $sb.Temp 'rot-canary-PSAGEG.touched'
+  # Another session's marker: the running session's own markers are never swept by its own stop.
+  $oldMarker = Join-Path $sb.Temp 'rot-canary-PSOTHER.touched'
   Set-Content -Path $oldMarker -Value 'x' -Encoding UTF8
   [System.IO.File]::SetLastWriteTimeUtc($oldMarker, (Get-Date).ToUniversalTime().AddDays(-2))
   $stdin = (@{ session_id = 'PSAGEG'; stop_hook_active = $false } | ConvertTo-Json -Compress)
@@ -216,6 +215,60 @@ try {
   $rs = Invoke-Hook $stop (@{ session_id = 'PSGE'; stop_hook_active = $false } | ConvertTo-Json -Compress) $sb
   Check 'stop: a GLOBAL rotCanaryMode typo "offf" emits no nudge' ([string]::IsNullOrEmpty($rs.StdOut.Trim()))
 } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+
+
+# Every edited batch is asked about: the same file edited again after a stop asks again, and a stop with no edit is silent.
+$sb = New-Sandbox
+try {
+  $codeFile = Join-Path $sb.Root 'again.js'
+  'const a = 1;' | Set-Content -Path $codeFile -Encoding UTF8
+  $edit = (@{ session_id = 'PSTWICE'; tool_input = @{ file_path = $codeFile } } | ConvertTo-Json -Compress)
+  $end = (@{ session_id = 'PSTWICE'; stop_hook_active = $false } | ConvertTo-Json -Compress)
+  $null = Invoke-Hook $touch $edit $sb
+  Check 'stop: the first batch asks' ((Invoke-Hook $stop $end $sb).StdOut -match '"decision"')
+  $null = Invoke-Hook $touch $edit $sb
+  Check 'stop: the same file edited again is a new batch and asks' ((Invoke-Hook $stop $end $sb).StdOut -match '"decision"')
+  Check 'stop: with no edit since the last ask the stop is silent' ((Invoke-Hook $stop $end $sb).StdOut.Trim() -eq '')
+  $null = Invoke-Hook $touch $edit $sb
+  $null = Invoke-Hook $stop $end $sb
+  Remove-Item (Join-Path $sb.Temp 'rot-canary-PSTWICE.touched')
+  $null = Invoke-Hook $touch $edit $sb
+  Check 'stop: an acknowledgement left without its list does not answer for a new list of the same length' ((Invoke-Hook $stop $end $sb).StdOut -match '"decision"')
+} catch { Check ("stop: every edited batch is asked about threw: " + $_.Exception.Message) $false } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+
+# A sweep stamp dated a year ahead is no stamp: the stop still sweeps another session's 8-day-old list.
+$sb = New-Sandbox
+try {
+  $stamp = Join-Path $sb.Temp 'rot-canary-sweep.marker'
+  Set-Content -Path $stamp -Value '' -Encoding UTF8
+  [System.IO.File]::SetLastWriteTimeUtc($stamp, (Get-Date).ToUniversalTime().AddYears(1))
+  $oldList = Join-Path $sb.Temp 'rot-canary-PSFUTURE.touched'
+  Set-Content -Path $oldList -Value 'x' -Encoding UTF8
+  [System.IO.File]::SetLastWriteTimeUtc($oldList, (Get-Date).ToUniversalTime().AddDays(-8))
+  $stdin = (@{ session_id = 'PSFUT'; stop_hook_active = $false } | ConvertTo-Json -Compress)
+  $r = Invoke-Hook $stop $stdin $sb
+  Check 'stop: a sweep stamp dated a year ahead is no stamp: an 8-day-old list of another session is swept' (-not (Test-Path $oldList))
+} catch { Check ("stop: a sweep stamp dated a year ahead is no stamp threw: " + $_.Exception.Message) $false } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
+
+# Two files in one batch: after the stop asks, an edit to the second only is asked again, and it is the only file named.
+$sb = New-Sandbox
+try {
+  $fa = Join-Path $sb.Root 'a.js'
+  $fb = Join-Path $sb.Root 'b.js'
+  'x' | Set-Content -Path $fa -Encoding UTF8
+  'y' | Set-Content -Path $fb -Encoding UTF8
+  foreach ($f in @($fa, $fb)) {
+    $null = Invoke-Hook $touch (@{ session_id = 'PSBATCH'; tool_input = @{ file_path = $f } } | ConvertTo-Json -Compress) $sb
+  }
+  $r1 = Invoke-Hook $stop (@{ session_id = 'PSBATCH'; stop_hook_active = $false } | ConvertTo-Json -Compress) $sb
+  Check 'stop: the first batch of two files asks' ((($r1.StdOut | ConvertFrom-Json).decision) -eq 'block')
+  $null = Invoke-Hook $touch (@{ session_id = 'PSBATCH'; tool_input = @{ file_path = $fb } } | ConvertTo-Json -Compress) $sb
+  $r2 = Invoke-Hook $stop (@{ session_id = 'PSBATCH'; stop_hook_active = $false } | ConvertTo-Json -Compress) $sb
+  $reason = ''
+  try { $reason = [string](($r2.StdOut | ConvertFrom-Json).reason) } catch {}
+  Check 'stop: after a scan, the file edited again asks and is named' ($reason -like '*b.js*')
+  Check 'stop: after a scan, the file the scan already covered is not named again' ($reason -notlike '*a.js*')
+} catch { Check ("stop: two files in one batch are named once each threw: " + $_.Exception.Message) $false } finally { Remove-Item $sb.Root -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Host "PS hook results: $pass passed, $fail failed"
 if ($fail -gt 0) { exit 1 } else { exit 0 }
