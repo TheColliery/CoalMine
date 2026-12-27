@@ -11,7 +11,7 @@
 // the GitHub Release as an asset. The workflow zips each staged FOLDER from its
 // parent, so an archive holds <name>/SKILL.md (a SKILL.md at the archive root is
 // not recognized as a skill) and checks every archive's layout before upload.
-// Canonical exemplar: CoalMine (board #40).
+// Canonical exemplar: CoalMine.
 //
 // THE ENTRY GUARD: the build runs only as the entry point, never on import, which would run it against the importer's
 // cwd and set the importer's own exit code. The compare is on REAL paths: import.meta.url is the loader's realpath of the entry while process.argv[1] is only path.resolve'd,
@@ -30,10 +30,15 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(scriptDir, '..');
 const pluginSkills = path.join(repo, 'plugin', 'skills');
 const outDir = path.join(repo, 'dist-claude-ai');
+// The root's licence and its notice go into every staged folder: whoever passes a skill ZIP on owes both (Apache-2.0, section 4), and can give only what the ZIP held. The workflow's ZIP check looks for
+// this line in a tag's own copy of this script to know whether that tag's ZIPs hold them.
+const LICENCE_FILES = ['LICENSE', 'NOTICE'];
 
 const hasControlChar = (name) => [...name].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 const byCodeUnit = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -61,6 +66,21 @@ function copyDirRecursive(src, dest) {
 const NOT_FILE_OR_FOLDER = 'is neither a regular file nor a folder (a symlink or special file is refused, not followed)';
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
 const LINK_OPEN_ERRORS = new Set(['ELOOP', 'EMLINK', 'EFTYPE']);
+// A file in a skill folder is read whole by the copy below, so it is read under a byte bound: ours, far above any file a skill ships, and not the platform's own limit. A file past it is refused before it is read, and a
+// file that grows past it between the size check and the read is refused too (the read stops one byte over the bound). The release-notes.mjs readChangelog shape.
+const MAX_SKILL_FILE_BYTES = 33554432;
+function readBounded(fd, from, size) {
+  if (size > BigInt(MAX_SKILL_FILE_BYTES)) throw new Error(`${from} is ${size} bytes, past the byte bound of ${MAX_SKILL_FILE_BYTES}: refused before it is read`);
+  const chunk = Buffer.allocUnsafe(65536);
+  const parts = [];
+  let total = 0;
+  for (let got; (got = fs.readSync(fd, chunk, 0, Math.min(chunk.length, MAX_SKILL_FILE_BYTES + 1 - total), null)) > 0;) {
+    total += got;
+    if (total > MAX_SKILL_FILE_BYTES) throw new Error(`${from} is more than ${MAX_SKILL_FILE_BYTES} bytes by the read (it grew after the size check), past the byte bound: refused`);
+    parts.push(Buffer.from(chunk.subarray(0, got)));
+  }
+  return Buffer.concat(parts, total);
+}
 function copyFileOnce(from, to) {
   let fd;
   try { fd = fs.openSync(from, OPEN_FLAGS); } catch (e) {
@@ -72,7 +92,7 @@ function copyFileOnce(from, to) {
     if (!open.isFile()) throw new Error(`${from} ${NOT_FILE_OR_FOLDER}`);
     const named = fs.lstatSync(from, { bigint: true });
     if (named.isSymbolicLink() || named.dev !== open.dev || named.ino !== open.ino) throw new Error(`${from} changed while it was staged: refused, not followed`);
-    fs.writeFileSync(to, fs.readFileSync(fd), { mode: Number(open.mode & 0o777n) });
+    fs.writeFileSync(to, readBounded(fd, from, open.size), { mode: Number(open.mode & 0o777n) });
   } finally {
     fs.closeSync(fd);
   }
@@ -99,11 +119,12 @@ function sourceDateEpoch(env) {
 // Replace the frontmatter `description:` field (bare/quoted single-line, or
 // a block scalar with indented continuation lines) with a single-line
 // quoted value — the trimmed description is always <= the platform cap and
-// never needs the block-scalar form.
+// never needs the block-scalar form. The rewritten lines end as the file's own first line does.
 function replaceDescriptionField(text, newValue) {
-  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const m = text.match(/^---(\r?\n)([\s\S]*?)\r?\n---/);
   if (!m) throw new Error('no frontmatter block found');
-  const lines = m[1].split(/\r?\n/);
+  const eol = m[1];
+  const lines = m[2].split(/\r?\n/);
   const i = lines.findIndex((l) => l.startsWith('description:'));
   if (i === -1) throw new Error('no description key in frontmatter');
   let end = i + 1;
@@ -115,7 +136,7 @@ function replaceDescriptionField(text, newValue) {
   }
   const escaped = newValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const newLines = [...lines.slice(0, i), `description: "${escaped}"`, ...lines.slice(end)];
-  return text.slice(0, m.index) + '---\n' + newLines.join('\n') + '\n---' + text.slice(m.index + m[0].length);
+  return text.slice(0, m.index) + ['---', ...newLines, '---'].join(eol) + text.slice(m.index + m[0].length);
 }
 
 async function main() {
@@ -127,8 +148,8 @@ async function main() {
   let listed;
   try { listed = fs.readdirSync(pluginSkills, { withFileTypes: true }); } catch (e) {
     console.error(e.code === 'ENOENT'
-      ? `FAIL: ${pluginSkills} does not exist — run node scripts/build-plugin.mjs first.`
-      : `FAIL: ${pluginSkills} could not be listed (${e.code || e.message}) — run node scripts/build-plugin.mjs first.`);
+      ? `FAIL: ${pluginSkills} does not exist — run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`
+      : `FAIL: ${pluginSkills} could not be listed (${e.code || e.message}) — run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`);
     process.exitCode = 1;
     return;
   }
@@ -136,6 +157,13 @@ async function main() {
   let epoch;
   try { epoch = sourceDateEpoch(process.env); } catch (e) {
     console.error(`FAIL: ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  for (const f of LICENCE_FILES) {
+    const st = fs.lstatSync(path.join(repo, f), { throwIfNoEntry: false });
+    if (st?.isFile() && st.size > 0) continue;
+    console.error(`FAIL: the repository root has no ${f} (missing, empty or not a plain file); every skill ZIP carries the root's LICENSE and NOTICE, so nothing was staged.`);
     process.exitCode = 1;
     return;
   }
@@ -152,7 +180,7 @@ async function main() {
   }
   // An EMPTY plugin/skills is a failure too: the loop below would never run and the workflow would attach no asset, reported as a success.
   if (skills.length === 0) {
-    console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run node scripts/build-plugin.mjs first.`);
+    console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`);
     process.exitCode = 1;
     return;
   }
@@ -168,6 +196,15 @@ async function main() {
       const srcDir = path.join(pluginSkills, skill.name);
       const destDir = path.join(outDir, skill.name);
       copyDirRecursive(srcDir, destDir);
+      for (const f of LICENCE_FILES) {
+        const from = path.join(repo, f), to = path.join(destDir, f);
+        // the listing says how a name is written: `license` is another file than LICENSE on one volume and the same on the next, so it is refused on both
+        for (const e of fs.readdirSync(destDir, { withFileTypes: true })) {
+          if (e.name.toUpperCase() !== f || (e.name === f && e.isFile() && fs.readFileSync(to).equals(fs.readFileSync(from)))) continue;
+          throw new Error(`holds a ${e.isDirectory() ? 'folder' : 'file'} named ${e.name}, which is not the repository root's ${f}: rename it (the root's goes into every ZIP under that name)`);
+        }
+        if (!fs.existsSync(to)) copyFileOnce(from, to); // one that is there is the root's own text, looked at above; a read-only one could not be written again
+      }
       const skillMdPath = path.join(destDir, 'SKILL.md');
       const text = fs.readFileSync(skillMdPath, 'utf8');
       const description = frontmatterField(text, 'description');

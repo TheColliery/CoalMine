@@ -1,6 +1,6 @@
 // "WRITE ONCE, DERIVE EVERYTHING".
 // Parses a CHANGELOG.md's version entry (the top one; with a package, that package's first; with `exact`, the heading of one named version) into the pieces a GitHub Release's title and body
-// are DERIVED from, per RELEASE-PATTERN.md "The title" / "The body": the entry's own ONE-LINE
+// are DERIVED from, per RELEASE-PATTERN.md (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md) "The title" / "The body": the entry's own ONE-LINE
 // SUMMARY -- the line immediately below the version heading, before any Keep-a-Changelog
 // `### ` subsection -- becomes both the title's `<summary>` segment and the body's Part 1
 // Lead; the Keep-a-Changelog subsections become the body's Part 2, verbatim. This is the ONE
@@ -76,16 +76,17 @@ export function makeLatestFlag(tagVersion, latestTag, pkg = '') {
 // With `pkg` (the multi-package form) the entry is the FIRST heading of THAT package (`## [<pkg> ...]`), other packages' entries above it are
 // skipped, the label compared is `<pkg> X.Y.Z`, and the continuity check reads the next stable heading of the same package only.
 // With `exact` the entry is found by its own label wherever it sits (the back-fill of a tag cut before its entry reads the default
-// branch's CHANGELOG, which has newer entries above that version); without it the top (or the package's first) entry must be the one.
+// branch's CHANGELOG, which has newer entries above that version); without it the top (or the package's first) entry must be the one, and its date
+// is judged too: a day of the calendar, not before the entry (of the same package) it follows. No clock is read, so a day in the future is not caught.
 const headingLabel = (line) => line.match(/^##\s*\[([^\]]+)\]/)?.[1];
 // The lines with every fenced code block blanked, the fence lines too (CommonMark: a fence of 3 or more backticks or tildes, indented up to 3 spaces, closed
-// by a fence of the same character at least as long with nothing after it). Every heading search reads these; the entry's text is still cut from the lines as written.
+// by a fence of the same character at least as long with nothing after it; three backticks with another one behind them on the line are a code span). Every heading search reads these; the entry's text is still cut from the lines as written.
 function maskFences(lines) {
   let open = null;
   return lines.map((l) => {
     const m = l.match(/^ {0,3}(`{3,}|~{3,})/);
     if (open) { if (m && m[1][0] === open[0] && m[1].length >= open.length && /^ {0,3}(`+|~+)\s*$/.test(l)) open = null; return ''; }
-    if (m) { open = m[1]; return ''; }
+    if (m && !(m[1][0] === '`' && l.slice(m[0].length).includes('`'))) { open = m[1]; return ''; }
     return l;
   });
 }
@@ -109,7 +110,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
 
   // the unfinished entry is named before the date is read: the standard `## [Unreleased]` carries no date, so reaching the date check first reported it as a malformed heading
   if ((pkg ? new RegExp(`^##\\s*\\[${pkg}\\s+unreleased\\s*\\]`, 'i') : /^##\s*\[\s*unreleased\s*\]/i).test(lines[headingIdx])) {
-    throw new ChangelogShapeError('top entry is still [Unreleased] -- the CHANGELOG entry is written and finalized BEFORE the tag (RELEASE-PATTERN.md "The chain around the press", step 1)');
+    throw new ChangelogShapeError('top entry is still [Unreleased] -- the CHANGELOG entry is written and finalized BEFORE the tag (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, "The chain around the press", step 1)');
   }
   const m = lines[headingIdx].match(/^##\s*\[([^\]]+)\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$/);
   if (!m) throw new ChangelogShapeError(`top heading "${lines[headingIdx].trim()}" is not "## [X.Y.Z] - YYYY-MM-DD"`);
@@ -121,6 +122,12 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
 
   const rest = lines.slice(headingIdx + 1);
   const restBare = bare.slice(headingIdx + 1);
+  if (!exact) {
+    const day = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) throw new ChangelogShapeError(`[${label}] is dated ${date}, which is not a day of the calendar`);
+    const follows = restBare.find((l) => headingRe.test(l))?.match(/\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$/)?.[1];
+    if (follows && date < follows) throw new ChangelogShapeError(`[${label}] is dated ${date}, before the entry it follows (${follows}) -- write the day of this release`);
+  }
   if (previousStable) {
     const stableRe = pkg ? new RegExp(`^##\\s*\\[${pkg} (\\d+\\.\\d+\\.\\d+)\\]`) : /^##\s*\[(\d+\.\d+\.\d+)\]/;
     const nextStable = restBare.map((l) => l.match(stableRe)).find(Boolean)?.[1];
@@ -158,20 +165,23 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
 // passes clean, outside the band a named warning that passes. The numbers are the house's own; no formal standard sets one.
 export const SUMMARY_AIM = 60;
 export const SUMMARY_BAND = [45, 75];
+// Characters as a reader counts them: a letter with its accents or Thai marks is one, and so is a joined emoji.
+const reads = (s) => [...new Intl.Segmenter('en').segment(s)].length;
 
 // null when the summary part of a "vX.Y.Z - <summary>" title is inside the band (or there is no summary to measure); else the warning text.
 export function titleBandWarning(title) {
   const at = String(title).indexOf(' - ');
   if (at === -1) return null;
-  const n = Array.from(String(title).slice(at + 3).trim()).length;
+  const n = reads(String(title).slice(at + 3).trim());
   if (n >= SUMMARY_BAND[0] && n <= SUMMARY_BAND[1]) return null;
-  return `release-title-band: the summary in the title is ${n} characters, outside the band ${SUMMARY_BAND[0]} to ${SUMMARY_BAND[1]} (aim ${SUMMARY_AIM}). Shorten the CHANGELOG summary line and put the longer explanation in a lead paragraph under it (it rides into the body), or keep it and state the reason in the checker's return.`;
+  return `release-title-band: the summary in the title is ${n} characters, outside the band ${SUMMARY_BAND[0]} to ${SUMMARY_BAND[1]} (aim ${SUMMARY_AIM}); the title drops a closing period, so it is not counted. Shorten the CHANGELOG summary line and put the longer explanation in a lead paragraph under it (it rides into the body), or keep it and state the reason in the checker's return.`;
 }
 
 // The organisation's Announcements discussion mirrors a Release as "<Repo> <Release title>", and GitHub's discussion-title
 // ceiling is a hard 200 (it stored a 211-character title as 199, n = 1). A title that fits is mirrored whole; one that does not is never cut
 // by a machine and never posted bare: the DRAFTER re-composes the summary BEFORE the tag (release-notes.mjs --check fails it by name), and
-// the announcer holds a post that still overflows. One definition here, used by both. Counted in UTF-16 units, the conservative count.
+// the announcer holds a post that still overflows. One definition here, used by both. Counted in UTF-16 units, the conservative count (GitHub's own unit
+// is not known); where a reader counts fewer characters, the message gives both numbers.
 export const MIRROR_TITLE_CAP = 200;
 
 export function mirroredTitle(repo, tag, releaseName) {
@@ -187,7 +197,8 @@ export function mirroredTitle(repo, tag, releaseName) {
 export function mirroredTitleOverflow(repo, tag, releaseName) {
   const title = mirroredTitle(repo, tag, releaseName);
   if (title.length <= MIRROR_TITLE_CAP) return null;
-  return `release-title-cap: the announcement title "${title}" is ${title.length} characters, over GitHub's ${MIRROR_TITLE_CAP}-character title ceiling. Re-compose the CHANGELOG summary line shorter (aim ${SUMMARY_AIM}) and move the longer explanation to a lead paragraph under it, before the tag.`;
+  const seen = reads(title);
+  return `release-title-cap: the announcement title "${title}" is ${title.length} ${seen === title.length ? 'characters' : `UTF-16 units (${seen} characters to a reader)`}, over GitHub's ${MIRROR_TITLE_CAP}-character title ceiling. Re-compose the CHANGELOG summary line shorter (aim ${SUMMARY_AIM}) and move the longer explanation to a lead paragraph under it, before the tag.`;
 }
 
 // "vX.Y.Z - <summary>" per RELEASE-PATTERN.md "The title": bare version, spaced hyphen,

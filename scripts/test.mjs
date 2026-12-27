@@ -104,16 +104,12 @@ const TESTS = [
   'scripts/lib/install-record-proto.test.mjs',
   // 29am (T-29al-1): the two count scans in consistency.mjs are single passes with a step counter.
   'scripts/lib/consistency-linear.test.mjs',
-  // 29am (T-29al-2): the heading scan in link-check.mjs is one counted pass per line.
-  'scripts/lib/link-check-heading-linear.test.mjs',
   // 29am (T-29al-9): the escaped-string scan in config-keys.mjs is one counted pass per literal.
   'scripts/lib/config-keys-linear.test.mjs',
   // 29am (T-29al-5): a wrapper that recorded no backup does not adopt a backup planted beside it later.
   'scripts/lib/hook-adopt.test.mjs',
   // 29am (T-29al-6): two names for one document are read once; trailing slashes are stripped by a counted loop.
   'scripts/lib/pointer-check-dedupe.test.mjs',
-  // 29am bounce F2: the HTML tag strip in link-check.mjs is one counted pass.
-  'scripts/lib/link-check-tag-linear.test.mjs',
   // 29ao (T-29al-10): a skill source tree that holds a link is refused before anything is written.
   'scripts/lib/render-link.test.mjs',
   // 29ao (T-29al-4): a link at a region sync target is refused; the bytes it points at keep theirs.
@@ -153,7 +149,7 @@ const TESTS = [
   'scripts/lib/stop-reason-modes.test.mjs',
   // study q21: the Stop hook and the conductor decide the fix line from CLAUDE_CODE_SESSION_ATTENDED ("1" attended, anything else report only).
   'scripts/lib/stop-attended.test.mjs',
-  // 28c round 2 (fix 2): link extraction stays linear on a run of unclosed brackets.
+  // The canon's link checker does not hang on the shapes this room met: open brackets, a heading of blanks, open tags.
   'scripts/lib/link-check-linear.test.mjs',
   // 28c round 2 (fix 3): the runner's notices quote each file name.
   'scripts/lib/test-notice.test.mjs',
@@ -163,9 +159,18 @@ const TESTS = [
   'scripts/lib/test-spawn.test.mjs',
   // 09a (BB-87): the wave runner that runs this very list, adopted by blob id with its preload and CoalFace's machine reading; its own tests, including the TAP-names witnesses.
   'scripts/lib/wave-run.test.mjs',
+  // The canon's teardown helper of the copied tests, adopted by blob id with its own tests.
+  'scripts/lib/test-teardown.test.mjs',
   // CWK-174 (THE HOUSE SECRET SCAN, SERIES-CANON 'Secret scan'): byte-equal copies of the published-code template's scanner and caller tests.
   'scripts/secret-scan.test.mjs',
+  // The canon's own split of the two files above: each part imports its first file under ?part=N, so no file nears Node 22's per-file clock.
+  'scripts/secret-scan-2.test.mjs',
+  'scripts/secret-scan-3.test.mjs',
   'scripts/secret-gate.test.mjs',
+  'scripts/secret-gate-2.test.mjs',
+  'scripts/secret-gate-3.test.mjs',
+  'scripts/secret-gate-4.test.mjs',
+  'scripts/secret-gate-5.test.mjs',
   // CWK-124: the sole-creator release workflow's scripts, pulled byte-identical from the
   // .github overlay (templates/overlay-coal-skill), never edited here.
   'scripts/lib/release-shape.test.mjs',
@@ -231,7 +236,7 @@ async function main() {
   // machine reading, the heap cap, a clock per test and per file, a whole-run deadline; a file that exits before its tests report is VACUOUS and the run is red).
   // Dynamic and inside the step that needs it, per node/runtime.md section 1 (a gate entry imports node builtins only at the top).
   const { testSpawnPlan } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'test-spawn.mjs')).href);
-  const plan = testSpawnPlan(TESTS, process.env);
+  const plan = testSpawnPlan(TESTS, process.env, { writeFloors: process.argv.includes('--write-floors') });
   const r = spawnSync(process.execPath, plan.args, { cwd: repo, stdio: 'inherit', env: plan.env, timeout: plan.timeout, killSignal: plan.killSignal });
   // 08b INSPECT M-1: a whole-run deadline is a LOUD failure (a named FAIL line, non-zero), never a silent pass or an unbounded wait.
   if (r.error) {
@@ -242,4 +247,14 @@ async function main() {
   process.exitCode = r.status ?? 1;
 }
 
-await main();
+// THE OUTER CLOCK (the canon's SKILL-REPO-PATTERN.md, Layer 4): this script starts itself once more as a child and only waits, and at its own deadline it ends that child with everything
+// under it. The clocks inside the runner stop with it when its process never yields; this one does not. With either file missing there is no clock to take, and main() reports what is missing.
+async function outerClock() {
+  const files = ['wave-run.mjs', 'test-spawn.mjs'].map((f) => path.join(repo, 'scripts', 'lib', f));
+  if (!files.every((f) => fs.existsSync(f))) return null;
+  const [{ underOuterClock, OUTER_MARGIN_MS }, { RUN_TIMEOUT_MS }] = await Promise.all(files.map((f) => import(pathToFileURL(f).href)));
+  return underOuterClock(import.meta.url, RUN_TIMEOUT_MS + OUTER_MARGIN_MS);
+}
+
+const outer = await outerClock();
+if (outer === null) await main(); else process.exitCode = outer;

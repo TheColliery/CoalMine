@@ -11,14 +11,15 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseRunArgs, fileTimeLine } from './test-run.mjs';
-import { testSpawnPlan, HEAP_MB, TEST_TIMEOUT_MS, FILE_CLOCK_MS, RUN_TIMEOUT_MS, OUTER_TIMEOUT_MS, RUN_KILL_SIGNAL, TEST_RUN, WAVE_RUN } from './test-spawn.mjs';
+import { testSpawnPlan, HEAP_MB, TEST_TIMEOUT_MS, FILE_CLOCK_MS, RUN_TIMEOUT_MS, OUTER_TIMEOUT_MS, RUN_KILL_SIGNAL, TEST_RUN, WAVE_RUN, FLOORS } from './test-spawn.mjs';
 
 const ROOM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 test('test-spawn: the argv is the wave runner with the room numbers, then the file list after --', () => {
   // Pinned to Node 24, where --test-timeout clocks each test: the default node of this box may be 22 (whole-file clock), see the next test.
-  const { args } = testSpawnPlan(['a.test.mjs', 'b.test.mjs'], {}, 24);
-  assert.deepEqual(args, [TEST_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(TEST_TIMEOUT_MS), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--', 'a.test.mjs', 'b.test.mjs']);
+  const { args } = testSpawnPlan(['a.test.mjs', 'b.test.mjs'], {}, { nodeMajor: 24 });
+  assert.deepEqual(args, [TEST_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(TEST_TIMEOUT_MS), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--floors', FLOORS, '--', 'a.test.mjs', 'b.test.mjs']);
+  assert.ok(testSpawnPlan(['a.test.mjs'], {}, { writeFloors: true }).args.includes('--write-floors'), 'the flag that writes the floors reaches the runner');
   assert.equal(TEST_RUN, 'scripts/lib/test-run.mjs');
   assert.equal(WAVE_RUN, 'scripts/lib/wave-run.mjs');
   assert.ok(!args.includes('--serial'), 'files are admitted by the live reading, not run one at a time');
@@ -27,9 +28,9 @@ test('test-spawn: the argv is the wave runner with the room numbers, then the fi
 
 test('test-spawn: on Node 22 the --test-timeout value is the FILE clock (it clocks the whole file there); on Node 24 and later it is the per-test clock', () => {
   const flagOf = (args) => args[args.indexOf('--file-timeout-ms') + 1];
-  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, 22).args), String(FILE_CLOCK_MS), 'Node 22 (whole-file clock)');
-  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, 24).args), String(TEST_TIMEOUT_MS), 'Node 24 (per test)');
-  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, 26).args), String(TEST_TIMEOUT_MS), 'Node 26 (per test)');
+  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, { nodeMajor: 22 }).args), String(FILE_CLOCK_MS), 'Node 22 (whole-file clock)');
+  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, { nodeMajor: 24 }).args), String(TEST_TIMEOUT_MS), 'Node 24 (per test)');
+  assert.equal(flagOf(testSpawnPlan(['a.test.mjs'], {}, { nodeMajor: 26 }).args), String(TEST_TIMEOUT_MS), 'Node 26 (per test)');
 });
 
 test('test-spawn: the per-test clock is a named, finite value above the slowest measured file (47.7 s, 2026-10-08) and not past two minutes', () => {
@@ -68,7 +69,8 @@ test('test-spawn: the heap cap is wave-run\'s --heap-mb (it rides NODE_OPTIONS o
 
 test('test-spawn: scripts/test.mjs spawns its child with the plan argv, env, backstop and kill signal, and a backstop hit is a named FAIL (the wiring, not just the builder)', () => {
   const src = fs.readFileSync(path.join(ROOM, 'scripts', 'test.mjs'), 'utf8');
-  assert.match(src, /testSpawnPlan\(TESTS, process\.env\)/);
+  assert.match(src, /testSpawnPlan\(TESTS, process\.env, /);
+  assert.match(src, /underOuterClock\(import\.meta\.url, RUN_TIMEOUT_MS \+ OUTER_MARGIN_MS\)/);
   assert.match(src, /spawnSync\(process\.execPath, plan\.args, \{[^}]*env: plan\.env[^}]*timeout: plan\.timeout[^}]*killSignal: plan\.killSignal/);
   assert.match(src, /if \(r\.error\)[\s\S]*?console\.error\(`FAIL test runner:[\s\S]*?process\.exitCode = 1/);
 });
@@ -83,7 +85,7 @@ function patchOnce(src, from, to) {
   return src.replace(from, to);
 }
 
-function plant(t, probeSource, testClockMs = 3000) {
+function plant(t, probeSource, testClockMs = 3000, floor = 1) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cm-testspawn-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
@@ -93,10 +95,11 @@ function plant(t, probeSource, testClockMs = 3000) {
   fs.writeFileSync(path.join(dir, 'scripts', 'test.mjs'), roster);
   const planSrc = fs.readFileSync(path.join(ROOM, 'scripts', 'lib', 'test-spawn.mjs'), 'utf8');
   // The file clock is patched with the per-test one: on Node 22 the flag carries the file clock (fileTimeoutFlagMs), so the copy's clock stays the one the fixture set on every leg.
-  const plan = patchOnce(patchOnce(patchOnce(planSrc, 'TEST_TIMEOUT_MS = 120000', `TEST_TIMEOUT_MS = ${testClockMs}`), 'FILE_CLOCK_MS = 420000', `FILE_CLOCK_MS = ${testClockMs}`), 'RUN_TIMEOUT_MS = 600000', `RUN_TIMEOUT_MS = ${PLANT_RUN_MS}`);
+  const plan = patchOnce(patchOnce(patchOnce(planSrc, 'TEST_TIMEOUT_MS = 120000', `TEST_TIMEOUT_MS = ${testClockMs}`), 'FILE_CLOCK_MS = 420000', `FILE_CLOCK_MS = ${testClockMs}`), 'RUN_TIMEOUT_MS = 720000', `RUN_TIMEOUT_MS = ${PLANT_RUN_MS}`);
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'test-spawn.mjs'), plan);
   for (const f of COPIED) fs.copyFileSync(path.join(ROOM, 'scripts', 'lib', f), path.join(dir, 'scripts', 'lib', f));
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'probe.test.mjs'), probeSource);
+  fs.writeFileSync(path.join(dir, FLOORS), JSON.stringify({ floors: { 'scripts/lib/probe.test.mjs': floor } }));
   return dir;
 }
 
@@ -179,6 +182,23 @@ test('test-spawn (run) TAP-names MUST, control: a file whose named test passes i
   const r = await runPlanted(dir);
   assert.equal(r.code, 0, r.out.slice(-500));
   assert.doesNotMatch(r.out, /VACUOUS/);
+});
+
+// The floors: a file that ends itself with exit 0 after its first passing test reports a whole TAP of fewer tests, and only its floor turns it red.
+test('test-spawn (run) FLOORS: a file that exits 0 after its first passing test is under its floor and the run is red', async (t) => {
+  const dir = plant(t, "import test from 'node:test';\ntest('one', () => {});\ntest('two', async () => { setImmediate(() => process.exit(0)); await new Promise(() => {}); });\n", 3000, 2);
+  const r = await runPlanted(dir);
+  assert.equal(r.bound, false, r.out.slice(-400));
+  assert.notEqual(r.code, 0, r.out.slice(-500));
+  assert.match(r.out, /under its floor of 2/, r.out.slice(-600));
+});
+
+test('test-spawn (run) FLOORS: a test file with no floor stops the run before it starts', async (t) => {
+  const dir = plant(t, "import test from 'node:test';\ntest('a named test that passes', () => {});\n");
+  fs.writeFileSync(path.join(dir, FLOORS), JSON.stringify({ floors: {} }));
+  const r = await runPlanted(dir);
+  assert.notEqual(r.code, 0, r.out.slice(-500));
+  assert.match(r.out, /no floor for scripts\/lib\/probe\.test\.mjs/, r.out.slice(-600));
 });
 
 // 29ix (c116): the CI gate reads each file's wall time from its job log, so every file prints one `file <path> <ms> ms <STATUS>` line, a PASS included

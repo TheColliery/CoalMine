@@ -3,13 +3,14 @@
 // finite clock.: ./wave-run.mjs did not exist.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { STATUS, parseTap, classifyFile, summarize, nodeOptionsWithHeap, withStdoutSync, runWaves, defaultRead } from './wave-run.mjs';
+import { STATUS, parseTap, classifyFile, summarize, nodeOptionsWithHeap, withStdoutSync, runWaves, defaultRead, underOuterClock, readFloors, writeFloors } from './wave-run.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WAVE_RUN = path.join(HERE, 'wave-run.mjs');
@@ -34,6 +35,8 @@ const FIXTURES = {
   // exit 0 before any test registers, and exit 0 inside a test before its assert: both read "# pass 1" and exit 0 on Node 24.19 (main's measurement, 2026-10-08)
   'exit0-before.fixture.mjs': "import { test } from 'node:test'; import assert from 'node:assert/strict';\nprocess.exit(0);\ntest('never registered', () => assert.equal(1, 2));\n",
   'exit0-inside.fixture.mjs': "import { test } from 'node:test'; import assert from 'node:assert/strict';\ntest('exits before its assert', () => { process.exit(0); assert.equal(1, 2); });\n",
+  // exit 0 inside the SECOND of three tests, from a step the runner does not wait for: the first has passed, and the TAP is whole in form
+  'exit0-early.fixture.mjs': "import { test } from 'node:test';\ntest('one', () => {});\ntest('two', async () => { setImmediate(() => process.exit(0)); await new Promise(() => {}); });\ntest('three', () => {});\n",
   'no-tests.fixture.mjs': '// registers no test at all\nconst x = 1;\n',
   'throws-at-load.fixture.mjs': "throw new Error('load failure');\n",
   // a test that finishes but leaves a handle open: only --test-force-exit lets the file end
@@ -95,6 +98,10 @@ test('classifyFile: exit 0 and "# pass 1" where the only result line names the F
 test('classifyFile: no plan line, no summary or zero tests with exit 0 is VACUOUS; a signal is FAIL; a non-zero exit with no TAP is FAIL; an all-skipped file is SKIP, never vacuous', () => {
   assert.equal(classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: 'TAP version 13\n' }).status, STATUS.VACUOUS);
   assert.equal(classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: '' }).status, STATUS.VACUOUS);
+  const counts = ['# tests 2', '# suites 0', '# pass 2', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0'], two = (lines) => classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: tap([...lines, ...counts]) });
+  assert.equal(two(['ok 1 - x', 'ok 2 - y', '1..2']).status, STATUS.PASS);
+  const lost = two(['ok 1 - x', '1..2']);
+  assert.deepEqual([lost.status, lost.reason], [STATUS.FAIL, 'the plan line names 2 results and the report holds 1: a part of it is lost']);
   const none = classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: tap(['1..0', '# tests 0', '# suites 0', '# pass 0', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0']) });
   assert.equal(none.status, STATUS.VACUOUS);
   assert.match(none.reason, /registered no test/, 'named for what it is, not for the file-name tell');
@@ -225,8 +232,10 @@ test('a module that throws at load is FAIL; a listed file that does not exist is
   assert.equal(onEvent.events.filter((e) => e.type === 'start').length, 1, 'no child for the missing file');
 });
 
-test('the whole-run deadline kills a hung file\'s tree and the run ends; a file never started is NOT-RUN and the roster still reconciles', async () => {
-  const r = await runWaves({ files: fx('hang-sync', 'pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, deadlineMs: 2500, serial: true, read: scripted('BREATHE') });
+test('the whole-run deadline kills a hung file\'s tree and the run ends, with a machine reading that never answered; a file never started is NOT-RUN and the roster still reconciles', async () => {
+  let reading = null;
+  const r = await runWaves({ files: fx('hang-sync', 'pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, deadlineMs: 2500, read: (_, { signal }) => { reading = signal; return new Promise(() => {}); } });
+  assert.equal(reading.aborted, true, 'the reading was asked, and ended with the run');
   assert.deepEqual(r.results.map((x) => x.status), [STATUS.FAIL, STATUS.NOT_RUN]);
   assert.match(r.results[0].reason, /whole-run deadline/);
   assert.match(r.results[1].reason, /before this file started/);
@@ -253,6 +262,12 @@ test('an unreadable machine (exit 2 of the reading) never blocks a file and is c
 test('refuses a run with no finite clock, a duplicate file or an empty roster: the numbers are the room\'s, the clock is not optional', async () => {
   const base = { files: fx('pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, read: scripted('BREATHE') };
   await assert.rejects(runWaves({ ...base, deadlineMs: undefined }), /deadlineMs/);
+  // a timer set past its ceiling fires at once
+  for (const k of ['fileTimeoutMs', 'deadlineMs', 'fileClockMs']) for (const ms of [2147483647, 2147483648]) {
+    const go = runWaves({ ...base, [k]: ms });
+    if (ms === 2147483647) assert.deepEqual((await go).results.map((x) => x.status), [STATUS.PASS], k + ': the ceiling itself is a clock');
+    else await assert.rejects(go, new RegExp(`${k} must be at most 2147483647`));
+  }
   await assert.rejects(runWaves({ ...base, fileTimeoutMs: 0 }), /fileTimeoutMs/);
   await assert.rejects(runWaves({ ...base, heapMb: -1 }), /heapMb/);
   await assert.rejects(runWaves({ ...base, files: [...fx('pass'), ...fx('pass')] }), /twice/);
@@ -284,7 +299,7 @@ test('defaultRead maps the exit codes of the core: 0 BREATHE, 1 WAIT, 2 or a gar
   assert.equal((await defaultRead({ readerPath: stubReader('r2.mjs', 2), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
   assert.equal((await defaultRead({ readerPath: stubReader('rg.mjs', 0, 'process.stdout.write("not json");'), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
   assert.equal((await defaultRead({ readerPath: path.join(SANDBOX, 'no-such-reader.mjs'), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
-  await assert.rejects(defaultRead({ readerPath: stubReader('r64.mjs', 64), timeoutMs: t })({ running: 1 }), /usage/);
+  await assert.rejects(defaultRead({ readerPath: stubReader('r64.mjs', 64), timeoutMs: t })({ running: 1 }), (e) => e.constructor.name === 'UsageError' && /usage/.test(e.message));
 });
 
 test('defaultRead passes the running count and the thresholds the room gives to the core as its own flags, and passes nothing it was not given', async () => {
@@ -360,7 +375,7 @@ const sandboxEnv = (extra = {}) => ({
   HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX,
 });
 const cli = (args, extra) => spawnSync(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, encoding: 'utf8', timeout: 90000, env: sandboxEnv(extra) });
-// Every runWaves child of this file gets the same sandbox: the runner hands `env` to each test child as it is, so a process.env there leaked the operator's own.
+// Every runWaves child of this file gets the same sandbox: the runner hands `env` to each test child as it is but for the temp folder, so a process.env there leaked the operator's own.
 const SANDBOX_ENV = sandboxEnv();
 
 // The cli() helper and the direct spawn of WAVE_RUN passed no `env`, so the runner and every test
@@ -374,11 +389,56 @@ test('a run started through the command line sees the sandbox, never the operato
     assert.equal(r.status, 0, r.stdout + r.stderr);
   } finally { delete process.env.OPERATOR_SECRET; }
   const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
-  assert.deepEqual(seen, { home: SANDBOX, profile: SANDBOX, tmpdir: SANDBOX, secret: null });
+  assert.deepEqual([seen.home, seen.profile, seen.secret, path.dirname(seen.tmpdir)], [SANDBOX, SANDBOX, null, SANDBOX]);
+  assert.match(path.basename(seen.tmpdir), /^wave-run-\w{6}$/, 'the temp folder of the run, inside the one it was given');
+  assert.equal(fs.existsSync(seen.tmpdir), false, 'and gone with the run');
   const env = sandboxEnv({ A: '1' });
   assert.ok(!Object.keys(env).some((k) => /^GIT_/.test(k) && !['GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_NOSYSTEM'].includes(k)), 'no GIT_ name beyond the two the flock allows');
   assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
   assert.equal(env.A, '1');
+});
+
+// A stopped run. Its first file hangs, holds a temp folder and has started two processes: one in its own tree, and one that left it.
+// Windows gives a parent no way to send a child a Ctrl-C, so there a preload of the runner raises the event Node raises for one; elsewhere the signal is a real one.
+test('a run that is told to stop ends its files and their children, removes its temp folder, and says so within seconds', async () => {
+  const out = path.join(SANDBOX, 'stopped.json');
+  fs.writeFileSync(path.join(SANDBOX, 'stopped.fixture.mjs'), [
+    "import { test } from 'node:test'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawn } from 'node:child_process';",
+    "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'left-'));",
+    "const near = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', timeout: 40000, env: { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });",
+    "const far = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 40000)'], { stdio: 'inherit', detached: true, timeout: 40000, env: { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });",
+    "fs.writeFileSync(process.env.WAVE_PROBE_OUT + '.part', JSON.stringify({ dir, near: near.pid, own: process.pid, far: far.pid }));",
+    "fs.renameSync(process.env.WAVE_PROBE_OUT + '.part', process.env.WAVE_PROBE_OUT);",
+    "test('hangs', () => new Promise(() => {}));",
+  ].join('\n'));
+  const go = path.join(SANDBOX, 'stop-now');
+  const preload = path.join(SANDBOX, 'raise-stop.preload.mjs');
+  fs.writeFileSync(preload, `import fs from 'node:fs';\nconst t = setInterval(() => { if (fs.existsSync(${JSON.stringify(go)})) { clearInterval(t); process.emit('SIGINT', 'SIGINT', 2); } }, 50);\nt.unref();\n`);
+  const win = process.platform === 'win32';
+  const child = spawn(process.execPath, [...(win ? ['--import=' + pathToFileURL(preload).href] : []), WAVE_RUN, '--heap-mb', '512', '--file-timeout-ms', '30000', '--deadline-ms', '45000', '--serial', '--', ...fx('stopped', 'pass')],
+    { cwd: SANDBOX, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...sandboxEnv({ WAVE_PROBE_OUT: out }), HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+  let said = '';
+  child.stdout.on('data', (d) => { said += d; });
+  child.stderr.on('data', (d) => { said += d; });
+  const ended = new Promise((resolve) => { child.on('exit', (code, signal) => resolve([code, signal])); });
+  const until = async (is, ms) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) if (is()) return true; return is(); };
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  assert.ok(await until(() => fs.existsSync(out), 20000), 'the hanging file is up: ' + said);
+  const up = JSON.parse(fs.readFileSync(out, 'utf8'));
+  try {
+    assert.ok(alive(up.near) && alive(up.own) && fs.existsSync(up.dir));
+    if (win) fs.writeFileSync(go, ''); else child.kill('SIGINT');
+    const how = await ended;
+    assert.deepEqual(how, [130, null], said);
+    assert.ok(await until(() => !alive(up.near) && !alive(up.own), 5000), 'the file and the child in its tree are gone');
+    assert.equal(fs.existsSync(path.dirname(up.dir)), false, 'the temp folder of the run is gone');
+    await until(() => /reconciled/.test(said), 5000);
+    assert.match(said, /^FAIL stopped\.fixture\.mjs: (stopped by SIGINT|did not stop after the kill)$/m);
+    assert.match(said, /^NOT-RUN pass\.fixture\.mjs: the run was stopped by SIGINT before this file started$/m);
+    assert.match(said, /^wave-run: 2 files · pass 0 · fail 1 .* · not-run 1 .* · reconciled 2 of 2 — RED$/m);
+  } finally {
+    for (const pid of [up.far, up.near, up.own, child.pid]) if (alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* it ended meanwhile */ } }
+  }
 });
 
 test('the command line: --help prints usage and exits 0, a missing clock or an unknown flag exits 64 with the usage line on stderr', () => {
@@ -391,6 +451,21 @@ test('the command line: --help prints usage and exits 0, a missing clock or an u
   const unknown = cli(['--nope']);
   assert.equal(unknown.status, 64);
   assert.match(unknown.stderr, /unknown argument/);
+});
+
+test('the command line: with its output closed before the first write, --help still exits 0, a green run 0 and a red run 1', async () => {
+  const closed = (which, args) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, env: sandboxEnv(), stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
+    let err = '';
+    c.stderr.on('data', (d) => { err += d; });
+    for (const s of which) c[s].destroy();
+    c.on('close', (code) => resolve([code, err.includes('EPIPE')]));
+  });
+  const clocks = ['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--'];
+  assert.deepEqual(await closed(['stdout'], ['--help']), [0, false]);
+  assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('pass')]), [0, false]);
+  assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('exit0-before')]), [1, false]);
+  assert.deepEqual(await closed(['stderr'], ['--nope']), [64, false]);
 });
 
 // This test's line count includes a line added by design: a green run with a skipped test now prints that test's SKIPPED line before the one summary line.
@@ -585,6 +660,40 @@ test('the command line: a file clock that never fires does not hold the process 
   assert.match(r.stdout, /GREEN$/m);
 });
 
+test('the example in the usage text names files that are there, in the folder it names', () => {
+  const names = /^ *Example: (.*)$/m.exec(cli(['--help']).stdout)[1].match(/[^\s"\/]+\.mjs/g);
+  assert.deepEqual(names, ['wave-run.mjs', 'wave-run.test.mjs']);
+  for (const n of names) assert.ok(fs.existsSync(path.join(path.dirname(WAVE_RUN), n)), n);
+});
+
+test('the command line: a clock a timer cannot hold is a usage error that names the flag and the range, before any file starts', () => {
+  for (const flag of ['--file-timeout-ms', '--deadline-ms', '--file-clock-ms']) {
+    for (const value of ['0', '2147483648', '99999999999999999999']) {
+      const clocks = { '--file-timeout-ms': '20000', '--deadline-ms': '60000', [flag]: value };
+      const r = cli(['--heap-mb', '512', ...Object.entries(clocks).flat(), '--serial', '--', ...fx('pass')]);
+      assert.equal(r.status, 64, `${flag} ${value}: ${r.stdout}${r.stderr}`);
+      assert.ok(r.stderr.includes(`${flag} must be a whole number of milliseconds from 1 to 2147483647 (got ${value})`), r.stderr);
+    }
+  }
+  assert.equal(cli(['--heap-mb', '512', '--file-timeout-ms', '2147483647', '--deadline-ms', '2147483647', '--file-clock-ms', '2147483647', '--serial', '--', ...fx('pass')]).status, 0, 'the largest a timer holds');
+});
+
+test('the command line: a threshold the reader would refuse is a usage error before any file starts, and each end of its range runs', () => {
+  const clocks = ['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial'];
+  for (const [flag, value, says] of [['--cpu-max', '0', /cpuMax must be a whole percentage from 1 to 100 \(got 0\)/], ['--cpu-max', '101', /got 101/], ['--mem-min', '100', /memMin must be a whole percentage from 0 to 99 \(got 100\)/]]) {
+    const r = cli([...clocks, flag, value, '--', ...fx('pass')]);
+    assert.deepEqual([r.status, r.stdout], [64, ''], flag + ' ' + value + ': ' + r.stderr);
+    assert.match(r.stderr, says);
+  }
+  for (const [cpu, mem] of [['1', '0'], ['100', '99']]) assert.equal(cli([...clocks, '--cpu-max', cpu, '--mem-min', mem, '--', ...fx('pass')]).status, 0, cpu + ' ' + mem);
+  // the ranges are the reader's own: it takes each end and refuses the number past it
+  const reader = (...args) => spawnSync(process.execPath, [path.join(path.dirname(WAVE_RUN), 'machine-reading.mjs'), ...args], { encoding: 'utf8', timeout: 30000, env: sandboxEnv() }).status;
+  for (const [flag, ok, out] of [['--cpu-max', ['1', '100'], ['0', '101']], ['--mem-min', ['0', '99'], ['100']]]) {
+    for (const v of ok) assert.notEqual(reader(flag, v), 64, flag + ' ' + v);
+    for (const v of out) assert.equal(reader(flag, v), 64, flag + ' ' + v);
+  }
+});
+
 test('the command line: --file-clock-ms is accepted, shown in the usage, and kills a hang before the first test without stopping the run', () => {
   assert.match(cli(['--help']).stdout, /--file-clock-ms N {4}wall clock of ONE file/);
   const bad = cli(['--file-clock-ms', 'soon']);
@@ -742,14 +851,21 @@ test('every file that ran carries its wall time, and a green run prints one TIME
 
 // Under a file's TIME line, its slow tests. The reader is fed TAP text, so no test here waits ten seconds.
 const tapTest = (ok, n, name, ms, pad = '') => [`${pad}${ok ? 'ok' : 'not ok'} ${n} - ${name}`, `${pad}  ---`, `${pad}  duration_ms: ${ms}`, `${pad}  ...`];
-test('slowTests: the top-level tests at or past SLOW_TEST_MS, slowest first, at most five; a nested test and a duration with no test line are not read -- RED before the slow-test lines', async () => {
+test('slowTests: the top-level tests at or past SLOW_TEST_MS, slowest first; a nested test and a duration with no test line are not read -- RED before the slow-test lines', async () => {
   const { slowTests, SLOW_TEST_MS } = await import(pathToFileURL(WAVE_RUN).href);
   assert.equal(typeof slowTests, 'function', 'wave-run.mjs exports slowTests');
   const text = ['TAP version 13', `  duration_ms: ${SLOW_TEST_MS * 9}`, ...tapTest(true, 1, 'nested', SLOW_TEST_MS * 8, '    '), ...tapTest(true, 1, 'quick', SLOW_TEST_MS - 0.5), ...tapTest(true, 2, 'at the line', SLOW_TEST_MS), ...tapTest(false, 3, 'red and slow', SLOW_TEST_MS + 400.25)];
   for (const eol of ['\n', '\r\n']) assert.deepEqual(slowTests(text.join(eol)), [{ name: 'red and slow', ms: SLOW_TEST_MS + 400.25 }, { name: 'at the line', ms: SLOW_TEST_MS }]);
   const seven = Array.from({ length: 7 }, (_, i) => tapTest(true, i + 1, 't' + i, SLOW_TEST_MS + i)).flat().join('\n');
-  assert.deepEqual(slowTests(seven).map((s) => s.name), ['t6', 't5', 't4', 't3', 't2']);
+  assert.deepEqual(slowTests(seven).map((s) => s.name), ['t6', 't5', 't4', 't3', 't2', 't1', 't0']);
   assert.deepEqual(slowTests(''), []);
+});
+test('timeLines names a file\'s five slowest tests and counts the rest on one line more; with five there is none', async () => {
+  const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);
+  const of = (n) => timeLines([{ name: 'a.test.mjs', ms: 90000, slow: Array.from({ length: n }, (_, i) => ({ name: 't' + i, ms: 20000 - i * 1000 })) }]);
+  assert.equal(of(5).length, 6);
+  assert.deepEqual(of(5), of(6).slice(0, 6));
+  for (const n of [6, 9]) assert.deepEqual(of(n).slice(5), ['TIME a.test.mjs > "t4": 16.0 s', `TIME a.test.mjs > ${n - 5} more of 10 s or longer`]);
 });
 test('a run carries each file\'s slow tests from its TAP to timeLines, under that file\'s own line, the name as a JSON string -- RED before the slow-test lines', async () => {
   const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);
@@ -764,13 +880,119 @@ test('a run carries each file\'s slow tests from its TAP to timeLines, under tha
 });
 
 // The default file clock was Date.now, the time of day, so a clock stepped back during a file printed a negative TIME.
+// one file at a time, with no reading of the machine
+const serialRun = (files, floors, onEvent) => runWaves({ files, cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, serial: true, floors, onEvent });
 // Here the time of day runs BACKWARDS a second at each reading; the default clock measures the interval, so every time is a finite number at or above zero.
 test('with no clock handed in, a file\'s time is measured as an interval: a time of day stepping backwards never makes it negative', async () => {
   const realNow = Date.now;
   let back = 0;
   Date.now = () => realNow() - (back += 1000);
   try {
-    const r = await runWaves({ files: fx('pass', 'fail'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, serial: true, read: scripted('BREATHE') });
+    const r = await serialRun(fx('pass', 'fail'));
     for (const x of r.results) assert.ok(Number.isFinite(x.ms) && x.ms >= 0, `${x.name}: ${x.ms} ms`);
   } finally { Date.now = realNow; }
+});
+
+test('parseTap reads a result line in one pass: a name with a run of 200,000 spaces, and the directive only where it stands', () => {
+  // the limit is a guard against a hang and no measure: the square of the run takes minutes, and node:vm ends it so that this test fails by its name
+  assert.equal(vm.runInNewContext('go()', { go: () => parseTap('ok 1 - a' + ' '.repeat(200000) + 'b\n').results.length }, { timeout: 60000 }), 1);
+  const read = (l) => { const [r] = parseTap(l).results; return r && [r.ok, r.name, r.directive]; };
+  for (const [line, want] of [['ok 1', [true, '', null]], ['not ok 2 - a # b', [false, 'a # b', null]], ['ok 3 - a   # SKIP why', [true, 'a', 'SKIP']], ['not ok 4 # TODO', [false, '', 'TODO']], ['ok 5 - a # SKIPPED', [true, 'a # SKIPPED', null]],
+    ['ok 6 - a # TODO b # SKIP c', [true, 'a', 'TODO']], ['ok 7 - a \\# SKIP', [true, 'a # SKIP', null]], ['ok 8 b', undefined]]) assert.deepEqual(read(line), want, line);
+});
+
+// THE FLOORS: the early file reads PASS by its TAP alone, which is the hole; the sound file beside it stays green.
+test('a file that ends itself after its first passing test is FAIL by its floor and the run is RED, with a sound file green beside it', async () => {
+  const run = (floors) => serialRun(fx('pass', 'exit0-early'), floors);
+  const blind = await run(undefined);
+  assert.deepEqual(blind.results.map((r) => [r.status, r.counts.tests]), [['PASS', 2], ['PASS', 1]], 'no floors: the hole');
+  const r = await run({ 'pass.fixture.mjs': 2, 'exit0-early.fixture.mjs': 3 });
+  assert.deepEqual(r.results.map((x) => x.status), ['PASS', 'FAIL']);
+  assert.match(r.results[1].reason, /^reported 1 test\(s\), under its floor of 3: /);
+  assert.ok(r.results[1].stdout, 'the output of a file under its floor is kept');
+  assert.deepEqual([r.exitCode, r.summary.red], [1, true]);
+});
+test('the floors and the list of files must be one: a file with no floor, a floor with no file and a floor that is no count stop the run before it starts', async () => {
+  const run = (floors) => serialRun(fx('pass'), floors, () => assert.fail('nothing may start'));
+  const temps = () => fs.readdirSync(SANDBOX).filter((n) => /^wave-run-/.test(n)), before = temps();
+  await assert.rejects(run({}), /no floor for pass\.fixture\.mjs: write them anew/);
+  assert.deepEqual(temps(), before, 'a run that never starts leaves no temporary folder');
+  await assert.rejects(run({ 'pass.fixture.mjs': 2, 'gone.fixture.mjs': 1 }), /no test file for gone\.fixture\.mjs/);
+  const file = path.join(SANDBOX, 'floors-bad.json');
+  for (const [text, want] of [['{', /cannot be read/], ['[]', /must hold a "floors" object/], ['{"floors":[]}', /must hold a "floors" object/], ['{"floors":{"a":0}}', /floor of a in .* at least 1/], ['{"floors":{"a":"2"}}', /floor of a in/]]) {
+    fs.writeFileSync(file, text); assert.throws(() => readFloors(file), want, text);
+  }
+  assert.throws(() => readFloors(path.join(SANDBOX, 'no-such.json')), /cannot be read \(ENOENT\)/);
+});
+test('the command line writes the floors anew, holds the next run to them, never lowers one and writes nothing from a red run', () => {
+  const file = path.join(SANDBOX, 'floors.json'), read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const run = (names, ...more) => { const r = cli(['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--floors', file, ...more, '--', ...fx(...names)]); return [r.status, r.stdout, r.stderr]; };
+  assert.equal(run(['pass', 'mixed'], '--write-floors')[0], 0);
+  assert.deepEqual(read(), { floors: { 'pass.fixture.mjs': 2, 'mixed.fixture.mjs': 2 } });
+  assert.equal(run(['pass', 'mixed'])[0], 0);
+  assert.equal(run(['pass'])[0], 64, 'a floor with no file');
+  fs.writeFileSync(file, JSON.stringify({ about: 'kept', floors: { 'pass.fixture.mjs': 1, 'exit0-early.fixture.mjs': 3, 'old.fixture.mjs': 9 } }));
+  const [status, out] = run(['pass', 'exit0-early'], '--write-floors');
+  assert.equal(status, 1);
+  for (const line of [/^FLOOR pass\.fixture\.mjs: 1 to 2$/m, /^FAIL exit0-early\.fixture\.mjs: its floor of 3 stays, the file reported 1: /m, /^FLOOR old\.fixture\.mjs: gone/m, /^wave-run: 2 files · pass 1 · fail 1 \(exit0-early\.fixture\.mjs\).* RED$/m]) assert.match(out, line);
+  assert.deepEqual(read(), { about: 'kept', floors: { 'pass.fixture.mjs': 2, 'exit0-early.fixture.mjs': 3 } });
+  const before = fs.readFileSync(file, 'utf8');
+  assert.match(run(['pass', 'fail'], '--write-floors')[1], /nothing written, the run is not green/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(writeFloors(file, { exitCode: 1, results: [] }).ok, false);
+});
+
+// THE OUTER CLOCK: every other clock of the runner lives in its own process, so a loop there that never yields stops them all; the entry point waits outside it.
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const gone = async (pid) => { for (const end = Date.now() + 10000; alive(pid) && Date.now() < end;) await new Promise((r) => setTimeout(r, 50)); return !alive(pid); };
+test('the command line: a file with a loop that never yields is ended at the deadline and the run is RED', () => {
+  const r = cli(['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '3000', '--serial', '--', ...fx('hang-sync', 'pass')]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^FAIL hang-sync\.fixture\.mjs: killed at the whole-run deadline$/m);
+  assert.match(r.stdout, /reconciled 2 of 2 — RED\s*$/);
+});
+test('an entry point that opens with the outer clock is ended from outside when its own process loops, with the test files under it, and the run is RED', async () => {
+  const own = path.join(SANDBOX, 'outer.json'), entry = path.join(SANDBOX, 'room-test.mjs');
+  fs.writeFileSync(path.join(SANDBOX, 'outer.fixture.mjs'), "import { test } from 'node:test'; import fs from 'node:fs';\ntest('spins', () => { fs.writeFileSync(process.env.WAVE_PROBE_OUT, String(process.pid)); for (;;) { /* never returns */ } });\n");
+  fs.writeFileSync(entry, [`import { runWaves, underOuterClock } from ${JSON.stringify(pathToFileURL(WAVE_RUN).href)};`, "import fs from 'node:fs';", 'const outer = underOuterClock(import.meta.url, Number(process.argv[2]));',
+    'if (outer) process.exitCode = await outer;', 'else {', `  runWaves({ files: ['outer.fixture.mjs'], cwd: ${JSON.stringify(SANDBOX)}, heapMb: 512, fileTimeoutMs: 40000, deadlineMs: 50000, serial: true });`,
+    '  setTimeout(() => { while (!fs.existsSync(process.env.WAVE_PROBE_OUT)) { /* the file is not up yet */ } for (;;) { /* the runner itself never yields */ } }, 200);', '}'].join('\n'));
+  const r = spawnSync(process.execPath, [entry, '8000'], { cwd: SANDBOX, encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv({ WAVE_PROBE_OUT: own }), HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+  const pid = Number(fs.readFileSync(own, 'utf8'));
+  try {
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /the outer clock \(8000 ms\) ended the run: the runner did not end by itself -- RED/);
+    assert.doesNotMatch(r.stderr, /process list could not be read/);
+    assert.ok(await gone(pid), 'the test file under the runner is gone too');
+  } finally { if (alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* it ended meanwhile */ } } }
+});
+test('an outer clock that cannot read the process list ends the runner and says that a test file under it may still run', (t) => {
+  if (process.platform === 'win32') { t.skip('Windows ends the tree without a process list'); return; }
+  const entry = path.join(SANDBOX, 'room-no-ps.mjs'), empty = path.join(SANDBOX, 'no-programs');
+  fs.mkdirSync(empty);
+  fs.writeFileSync(entry, [`import { underOuterClock } from ${JSON.stringify(pathToFileURL(WAVE_RUN).href)};`, 'const outer = underOuterClock(import.meta.url, 1500);', 'if (outer) process.exitCode = await outer;', 'else for (;;) { /* the runner never yields */ }'].join('\n'));
+  const r = spawnSync(process.execPath, [entry], { cwd: SANDBOX, encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv({ PATH: empty }), HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /^wave-run: the process list could not be read \(ENOENT\): only the runner was ended, a test file under it may still run$/m);
+});
+test('the outer clock hands on the arguments and the exit code of the run, refuses a clock that is none, and a grandchild that inherits its mark starts a clock of its own', () => {
+  const entry = path.join(SANDBOX, 'room-code.mjs');
+  fs.writeFileSync(entry, [`import { underOuterClock } from ${JSON.stringify(pathToFileURL(WAVE_RUN).href)};`, 'const outer = underOuterClock(import.meta.url, 30000);', "if (outer) { console.log('outer'); process.exitCode = await outer; }",
+    "else { console.log('inner', process.argv[2]); process.exitCode = 7; }"].join('\n'));
+  const r = spawnSync(process.execPath, [entry, 'an argument'], { cwd: SANDBOX, encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv({ WAVE_RUN_OUTER: '1' }), HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+  assert.deepEqual([r.status, r.stdout.trim().split(/\r?\n/)], [7, ['outer', 'inner an argument']], r.stderr);
+  for (const ms of [undefined, 0, 1.5, Infinity]) assert.throws(() => underOuterClock(import.meta.url, ms, { env: {} }), /positive whole number/);
+});
+// The reader does not end at a polite signal; it says that it is up and then never ends by itself, and its own clock is a day away: only the abort can end it. The limit of the test is a guard against a hang.
+test('defaultRead ends its reader when the run says so', { timeout: 60000 }, async (t) => {
+  const slow = path.join(SANDBOX, 'slow-reader.mjs'), up = path.join(SANDBOX, 'slow-reader.pid');
+  fs.writeFileSync(slow, "import fs from 'node:fs'; process.on('SIGTERM', () => {}); const out = process.env.WAVE_PROBE_OUT; fs.writeFileSync(out + '.new', String(process.pid)); fs.renameSync(out + '.new', out); setInterval(() => {}, 1000);");
+  let ended = false; // once the reader is seen gone, its number may be another program's
+  t.after(() => { if (ended) return; try { process.kill(Number(fs.readFileSync(up, 'utf8')), 'SIGKILL'); } catch { /* it never came up, or it ended meanwhile */ } });
+  const stop = new AbortController(), reading = defaultRead({ readerPath: slow, timeoutMs: 86400000, env: { ...SANDBOX_ENV, WAVE_PROBE_OUT: up } })({ running: 1 }, { signal: stop.signal });
+  while (!fs.existsSync(up)) await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  assert.equal((await reading).verdict, 'UNMEASURED');
+  ended = await gone(Number(fs.readFileSync(up, 'utf8')));
+  assert.ok(ended, 'the reader is gone');
 });

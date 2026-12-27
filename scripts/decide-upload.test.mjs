@@ -13,7 +13,9 @@ const SCRIPT = path.join(here, 'decide-upload.mjs');
 // not the process cwd -- so a plain scratch dir for input files is enough, no need to copy
 // the lib alongside a spawned-from-elsewhere script.
 function scratchWithLib() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'decide-upload-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decide-upload-test-'));
+  made.push(dir);
+  return dir;
 }
 
 // A spawned child gets an EXPLICIT environment, never the parent's, and its HOME, USERPROFILE, TEMP, TMP and
@@ -43,7 +45,14 @@ const childEnv = (dir, extra = {}, allow = []) => {
 // The one place every spawn of these tests goes through, so the sandbox is applied by construction.
 const spawnIn = (cwd, script, args = [], { env, allow, input } = {}) => spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', timeout: 30000, input, env: childEnv(cwd, env, allow) });
 const made = [];
-test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
+// Every removal is attempted and a failed one is thrown at the end, so one folder that cannot be removed does not leave the others behind.
+test.after(() => {
+  const errors = [];
+  for (const d of made) {
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 
 function scratch() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-release-shape-test-'));
@@ -75,6 +84,17 @@ test('decide-upload.mjs: existing path given but the file does not exist (the be
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('decide-upload.mjs: sums of this run that are empty -- fail, exit 1, with an earlier file, an empty one or none', () => {
+  const dir = scratchWithLib();
+  const put = (name, text) => { fs.writeFileSync(path.join(dir, name), text); return path.join(dir, name); };
+  const fresh = put('fresh.txt', '');
+  for (const before of [[], [put('empty.txt', '')], [put('earlier.txt', 'abc  X.zip\n')]]) {
+    const res = run([fresh, ...before]);
+    assert.deepEqual([res.status, res.stdout.trim()], [1, 'fail'], res.stderr);
+    assert.match(res.stderr, /this run built is empty/);
+  }
+});
+
 test('decide-upload.mjs: identical existing + fresh sums -- skip, exit 0', () => {
   const dir = scratchWithLib();
   const fresh = path.join(dir, 'fresh.txt');
@@ -98,6 +118,33 @@ test('decide-upload.mjs: existing + fresh DIFFER -- fail, exit 1, still prints t
   assert.equal(res.stdout.trim(), 'fail');
   assert.match(res.stderr, /must never change/);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// The Release's state reaches the decision through --state-file ("draft|published <assets> <zips>", written by the workflow's check step in the same listing). Three witness rows, each as the workflow meets it.
+const withState = (state, extra = []) => {
+  const dir = scratchWithLib();
+  const fresh = path.join(dir, 'fresh.txt'); fs.writeFileSync(fresh, 'abc  X.zip\n');
+  const stateFile = path.join(dir, 'release-state.txt'); if (state !== null) fs.writeFileSync(stateFile, state);
+  const res = run([fresh, ...extra, '--state-file', stateFile]);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return res;
+};
+test('decide-upload.mjs --state-file: a draft with no sums uploads; a published one with ZIPs and no sums fails; a published one with no asset fails with its own reason', () => {
+  const draft = withState('draft 2 2\n');
+  assert.equal(draft.status, 0, draft.stderr); assert.equal(draft.stdout.trim(), 'upload-clobber');
+  const zips = withState('published 3 2\n');
+  assert.equal(zips.status, 1, zips.stderr); assert.equal(zips.stdout.trim(), 'fail');
+  assert.match(zips.stderr, /published and holds ZIPs but no SHA256SUMS\.txt/);
+  const none = withState('published 0 0\n');
+  assert.equal(none.status, 1, none.stderr); assert.equal(none.stdout.trim(), 'fail');
+  assert.match(none.stderr, /published without assets: this version ships without ZIPs/);
+});
+test('decide-upload.mjs --state-file: a state file that is missing or unreadable text is a usage failure (exit 2), never read as a draft', () => {
+  const missing = withState(null);
+  assert.equal(missing.status, 2, missing.stdout + missing.stderr);
+  const odd = withState('maybe 1 1\n');
+  assert.equal(odd.status, 2, odd.stdout + odd.stderr);
+  assert.match(odd.stderr, /state/i);
 });
 
 test('decide-upload.mjs: no arguments at all -- usage error, exit 2 (distinct from a "fail" verdict)', () => {

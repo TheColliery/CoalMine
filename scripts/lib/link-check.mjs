@@ -1,331 +1,333 @@
-// CW-017 — a small zero-dep walker for CoalMine's own tracked markdown: internal relative
-// links and in-doc anchors, per .github/SKILL-REPO-PATTERN.md:91's canon DEFAULT ("a small
-// scripts/lib/link-check.mjs walking the repo's own tracked .md files"). Deliberately NOT an
-// AST engine -- CoalLedger's scripts/lib/md-checks.mjs already is one (CoalLedger's own
-// CWK-092 unit measured it already satisfies the canon -- CoalLedger holds that measurement,
-// not this room), and vendoring a copy here would be the duplicate-ownership defect ONE
-// FLOCK ONE COLOR bans (AGENTS.md).
+#!/usr/bin/env node
+// link-check.mjs -- every link inside the repository leads to something a reader of a clone has: a tracked file or folder, and the heading an anchor names.
 //
-// SCOPE: INTERNAL links only -- a relative path to another tracked file, optionally followed
-// by a #anchor, or a bare #anchor into the CITING file itself. An external http(s)/mailto/ftp
-// target or a site-root `/absolute` path is OUT OF SCOPE by design (Phoenix #7,
-// no-external-assumption -- reachability of an external URL needs a network call this room
-// does not make; a site-root path needs a hosting root this walker cannot know).
+// WHY: a markdown linter reads the format, not where a link goes. scripts/front-door-links.mjs asks the links that leave the repository; this one reads those that stay in it.
 //
-// NAMED RESIDUE -- stated rather than implied complete, this room's own habit. The slugifier
-// below approximates GitHub's own heading-anchor algorithm (lowercase, punctuation dropped,
-// spaces to hyphens, duplicate headings suffixed -1/-2/...) and does NOT special-case:
-// non-ASCII (CJK/Thai) headings, inline HTML surviving inside a heading beyond a plain tag
-// strip, or reference-style links (`[text][ref]` + a separate `[ref]: target` definition) --
-// only INLINE links `[text](target)` are extracted. A doc that exercises just one of these is
-// invisible to this walker; the residue is named here so it is never mistaken for coverage.
-
+// WHAT IS A LINK HERE: a destination in `[text](x)` or `![alt](x)` (angle brackets, a title, balanced parentheses and backslashes read as CommonMark reads them), a reference
+// definition (`[name]: x`), and an HTML `href` or `src`. A title that does not end on its line may end on the next, so its link is read. Code is an example, not a link: fenced and indented blocks and inline spans are not read, but an indented one where a list item, a footnote or raw HTML may still hold the line is: its links are asked, its ids and headings are no anchors. An address with a scheme, or one that starts with //,
+// leaves the repository and is not judged here. A path that starts with / starts at the repository's top.
+// A FINDING: a target that is not there, that lies outside the repository, or that git does not track (a clone does not have it; a name that differs in case only is one of these) · an anchor
+// that is no heading and no `id` or `name` of its markdown target · a file that cannot be read, or is not UTF-8 text. It is a finding by name, never a file with no links.
+// ANCHORS are compared as GitHub makes them: the heading's rendered text in lower case, every character but letters, marks, digits, connectors, spaces and hyphens dropped, each space a
+// hyphen, and a repeated one numbered. A picture's words are no part of it.
+// NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
+// than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1, or on from a line with a backtick that nothing there closes (one inside a tag, an address or a title counts as such a one); the outer of two links where plain brackets stand behind the inner one, `[a [b](x) and [c] d](y)`; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
+// underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone);
+// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading, or an underscore of an emphasis that touches a link, a picture, an address or a code span there, or a link in a link there. A heading longer than HEADING_MAX characters gets no anchor and is not counted for the number of a repeated one, and a finding on an
+// anchor of its file names it.
+// Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
+//
+// Usage:   node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...]      no file named: every tracked markdown file (*.md in any case), but those under a skipped folder
+// Example: node scripts/lib/link-check.mjs --skip=plugin --skip=scripts/fixtures
+// Exit:    0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error
+// Needs scripts/front-door-links.mjs, scripts/lib/front-door-links.mjs, scripts/lib/link-hosts.mjs and scripts/lib/read-text.cjs beside it. Zero dependencies.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isMainModule, printable, readBounded } from '../front-door-links.mjs';
+import { proseLines } from './front-door-links.mjs';
+import { decodeText } from './read-text.cjs';
 import { fileURLToPath } from 'node:url';
-import { MAX_DOC_BYTES, readRepoFileBounded } from './repo-fs.mjs';
 
-// Strip FENCED code blocks only -- a line matching `^#{1,6} ...` INSIDE a fenced
-// example is not a real heading. Replaced with the same number of newlines so
-// line-based heading matching downstream is unaffected by the removal.
-function stripFencedBlocks(text) {
-  return text.replace(/```[\s\S]*?```/g, (m) => '\n'.repeat((m.match(/\n/g) || []).length));
-}
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
-// Strip fenced blocks AND inline code spans -- for LINK extraction, where a
-// documentation EXAMPLE showing markdown link syntax inside a code span is not a real
-// link to check. NEVER used for heading slugging (see headingSlugs below) -- GitHub
-// renders an inline code span's CONTENT as plain text in a heading, only the backtick
-// MARKUP is dropped, and slugify's own disallowed-char filter already does that.
-export function stripCode(text) {
-  return stripFencedBlocks(text).replace(/`[^`\n]*`/g, '');
-}
+const USAGE = 'usage: ' + SELF + ' [--skip=<folder>]... [<file.md> ...] | -h\n  checks that every link inside the repository leads to a tracked file or folder, and to the heading it names\n'
+  + '  no file named: every tracked markdown file\n  example: ' + SELF + ' --skip=plugin\n  exit 0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error';
+const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
+// what binds before a link or an emphasis in a heading, the first in the line first, as CommonMark reads it: an escaped character, a code span (a run of backticks that closes none is text), an address in angle brackets, and raw HTML (a comment, a closing tag, or an
+// opening one whose attributes are well formed: `<main / lens>` is none, and GitHub keeps its letters)
+const TAG = /<https?:[^<>\s]+>|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/iy;
+const BINDS = new RegExp(/\\([^])|(`+)(?!`)([^]*?[^`])\2(?!`)|`+|<(https?:[^<>\s]+)>|<!--[^]*?-->/.source + '|' + TAG.source, 'gi');
+const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
+const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
+const SPACE = /[\0-\x20]/; // what ends a destination: a no-break space is a character of it
+const TITLE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)/y;
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u{a0}' };
 
-// 29am (T-29al-2): the heading pattern ^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$ (multiline) was quadratic, because its
-// lazy body overlapped its tail. One pass per line gives the same body: the shortest run after the blanks such that only blanks and hashes
-// follow it, at least one character long. A line break is LF, CR, U+2028 or U+2029, as the multiline anchor and the dot both read it.
-const HEADING_LINE_BREAKS = new RegExp('[' + String.fromCharCode(10, 13, 0x2028, 0x2029) + ']');
-const isBlankChar = (c) => c === ' ' || c === '\t';
+const isBlank = (c) => c === ' ' || c === '\t';
+const unescape = (s) => s.replace(/\\(.)/gsu, (all, c) => (PUNCT.includes(c) ? c : all));
+const entities = (s) => s.replace(/&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|([a-z]+));/gi, (all, hex, dec, name) => {
+  if (name) return Object.hasOwn(NAMED, name.toLowerCase()) ? NAMED[name.toLowerCase()] : all;
+  const cp = hex ? parseInt(hex, 16) : Number(dec);
+  return cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+});
+const percent = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 
-function headingBody(line, counter) {
-  let h = 0;
-  while (h < line.length && line[h] === '#') { h++; counter.steps++; }
-  if (h < 1 || h > 6 || h >= line.length || !isBlankChar(line[h])) return null;
-  let p = h;
-  while (p < line.length && isBlankChar(line[p])) { p++; counter.steps++; }
-  if (p === line.length) return p - h >= 2 ? line[p - 1] : null; // the blank run gives back one blank, which is the body
-  const rest = line.slice(p);
-  let q = rest.length;
-  while (q > 0 && (isBlankChar(rest[q - 1]) || rest[q - 1] === '#')) { q--; counter.steps++; }
-  const hashRunEnds = [];
-  for (let x = q; x < rest.length; x++) {
-    counter.steps++;
-    if (rest[x] === '#' && (x + 1 === rest.length || rest[x + 1] !== '#')) hashRunEnds.push(x + 1);
+// the destination that starts at i, or null: { to, end } with `end` past it
+function destination(line, i) {
+  if (line[i] === '<') {
+    for (let e = i + 1; e < line.length && line[e] !== '<'; e++) {
+      if (line[e] === '\\') e++;
+      else if (line[e] === '>') return { to: line.slice(i + 1, e), end: e + 1 };
+    }
+    return null;
   }
-  let b = Math.max(1, q);
-  if (hashRunEnds.length >= 2) b = Math.max(b, hashRunEnds[hashRunEnds.length - 2]);
-  return rest.slice(0, b);
-}
-
-// The bodies of the ATX headings in text, one per heading line, in order. The optional counter receives one step per character visit.
-export function headingTexts(text, counter = { steps: 0 }) {
-  const bodies = [];
-  for (const line of text.split(HEADING_LINE_BREAKS)) {
-    counter.steps++;
-    const body = headingBody(line, counter);
-    if (body !== null) bodies.push(body);
+  let depth = 0, e = i;
+  for (; e < line.length && !SPACE.test(line[e]); e++) {
+    if (line[e] === '\\' && e + 1 < line.length && !SPACE.test(line[e + 1])) e++;
+    else if (line[e] === '(') { if (++depth > PARENS_MAX) return null; } else if (line[e] === ')' && depth-- === 0) break;
   }
-  return bodies;
+  return { to: line.slice(i, e), end: e };
 }
-const EXTERNAL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i; // a scheme: or a protocol-relative //
-// CodeQL #68 (js/incomplete-multi-character-sanitization, HIGH) fires here: a single
-// PASS of a paired-delimiter tag-strip could in general leave a re-formed tag behind
-// (`<<a>b>` stripped once -> `<b>`). DISMISSED, not fixed -- the slug rule is held
-// (main's ruling, CWK-098) and this line is not a sanitiser in the sense the query
-// assumes. Two properties make the alert's threat (a re-formed `<script>` surviving
-// into a renderer) unreachable by construction, both true of every call site: (1) the
-// very next filter in this same function, `.replace(/[^\w -]/g, '')`, strips EVERY `<`
-// and `>` unconditionally, regardless of what this line's single pass left behind --
-// so even a re-formed tag never survives slugify() at all, proven by
-// link-check.test.mjs's adversarial pin (`<<a>b>`, `<scr<script>ipt>`, `<<<x>>>`); (2)
-// slugify()'s return value is NEVER used as markup, a shell argument, or a filesystem
-// path -- headingSlugs() only ever inserts it into a Set, and checkFile() only ever
-// calls Set.has() on it. There is no reachable interpreter downstream for a tag to
-// re-form INTO. Both are re-verifiable at source: grep this file for `slugify(` (one
-// caller) and for `headingSlugs(` (two callers, both `.has(...)`, neither an HTML
-// context). Sibling walkers (CoalFace, CoalTipple) use an allowlist keep-filter
-// instead of a paired-delimiter strip and never hit this query at all -- a different
-// mechanism, not a scan gap this room's shape happens to dodge.
-// 29am (T-29al-2, F2): one pass. A tag is an opening bracket, an optional slash, an ASCII letter, then everything up to the first closing
-// bracket. If no closing bracket follows an opening one, no later bracket can close either, so the scan stops there. Each character is read
-// once, and counter.steps counts the reads.
-export function stripHtmlTags(text, counter = { steps: 0 }) {
-  let out = '';
-  let i = 0;
-  const isLetter = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-  while (i < text.length) {
-    counter.steps++;
-    const open = text.indexOf('<', i);
-    if (open < 0) break;
-    let j = open + 1;
-    if (text[j] === '/') j++;
-    if (j >= text.length || !isLetter(text[j])) { out += text.slice(i, open + 1); i = open + 1; continue; }
-    const close = text.indexOf('>', j);
-    if (close < 0) { out += text.slice(i); return out; }
-    counter.steps += close - open;
-    out += text.slice(i, open);
-    i = close + 1;
+// the rest of a link whose ( is at i, or null: { to, title, end, whole } with `title` past the destination and `end` past its ), or past the destination when the title may end on another line; `whole` is true where its ) is on this line
+function linkAt(line, i) {
+  let e = i + 1;
+  while (isBlank(line[e])) e++;
+  const d = destination(line, e);
+  if (!d) return null;
+  e = d.end;
+  while (isBlank(line[e])) e++;
+  if (e > d.end && e < line.length && `"'(`.includes(line[e])) {
+    TITLE.lastIndex = e;
+    if (!TITLE.test(line)) return { to: d.to, title: d.end, end: d.end };
+    e = TITLE.lastIndex;
+    while (isBlank(line[e])) e++;
   }
-  return out + text.slice(i);
+  return e >= line.length ? { to: d.to, title: d.end, end: e } : line[e] === ')' ? { to: d.to, title: d.end, end: e + 1, whole: true } : null;
 }
-
-// GitHub's own algorithm (documented behaviour of github-slugger, its reference
-// implementation): strip a surviving HTML tag, lowercase, drop anything that is not a
-// word char / SPACE / hyphen (github-slugger's disallowed class includes the C0
-// control range \0-\x1F, which a TAB falls in -- so a tab is DROPPED here, not kept and
-// later hyphenated; r33 RE-INSPECT LOW-A, `## a<TAB>b` -> ours previously `a-b`,
-// GitHub's real `ab` -- this class no longer keeps `\t` at all), each SPACE to a hyphen
-// INDIVIDUALLY -- DELIBERATELY NO trim step and DELIBERATELY NO run-collapsing. Two
-// live, measured consequences: (1) a heading starting with an emoji (common in this
-// repo's own headings, e.g. "## 🔌 Universal Agent Support") strips to a LEADING space
-// that GitHub turns into a LEADING hyphen (`-universal-agent-support`), never trimmed
-// away -- confirmed against this repo's own shipped README/CONTRIBUTING anchors, which
-// is what caught this walker's first-draft false-positive (it trimmed, GitHub does
-// not); (2) an em dash flanked by two spaces (`text — text`) strips the dash but keeps
-// BOTH flanking spaces, which a COLLAPSING replace would fold into one hyphen and a
-// non-collapsing one (this) turns into TWO -- confirmed against evals/README.md's own
-// live heading, "# CoalMine evals — `rot-canary` pilot" -> GitHub's real anchor is
-// `coalmine-evals--rot-canary-pilot` (double hyphen), reproduced only by NOT
-// collapsing runs.
-function slugify(heading) {
-  return stripHtmlTags(heading)
-    .toLowerCase()
-    .replace(/[^\w -]/g, '')
-    .replace(/ /g, '-');
+// the lines whose headings and ids count: proseLines without its indented blocks (a sample in a list item makes no anchor), which begin after an empty line or another such block (inside a paragraph the same line is text)
+function textLines(text) {
+  let last = 0, code = true; // could an indented block begin on the next line?
+  return proseLines(text).filter((l) => {
+    const block = l.deep && (code || l.n !== last + 1);
+    last = l.n;
+    code = block || !l.raw.trim();
+    return !block;
+  });
 }
-
-// Every heading's slug, duplicates suffixed -1, -2, ... in document order (GitHub's
-// rule). Only FENCED blocks are stripped before extraction -- an inline code span
-// WITHIN a real heading (`` `rot-canary` `` above) is markup GitHub renders as plain
-// text, so its CONTENT belongs in the slug; slugify's own disallowed-char filter
-// strips just the backtick markers, matching GitHub's real anchor rather than
-// erasing the whole span (the LOW-5 defect this comment replaces: the walker's
-// first-draft `headingSlugs` ran the LINK-extraction `stripCode` -- which removes an
-// inline span's content, not just its markers -- over headings too, so a doc linking
-// its own real, working GitHub anchor for a code-spanned heading was reported DEAD).
-export function headingSlugs(text) {
-  const seen = new Map();
-  const slugs = new Set();
-  const stripped = stripFencedBlocks(text);
-  for (const body of headingTexts(stripped)) {
-    const base = slugify(body);
-    const n = seen.get(base) || 0;
-    seen.set(base, n + 1);
-    slugs.add(n === 0 ? base : `${base}-${n}`);
+// the values of the named attributes of one line of HTML, never from within another value of that line. Inside a tag that opens on this line, quoted or not; on the other lines of a tag, quoted ones only
+function attributes(line, names) {
+  const out = [];
+  const inTag = new RegExp(`(?<=[\\s"'])(?:${names})\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))|"[^"]*"|'[^']*'`, 'gi');
+  const rest = line.replace(/<[a-z](?:[^"'>]|"[^"]*"|'[^']*')*/gi, (tag) => {
+    for (const m of tag.matchAll(inTag)) { const v = m[1] ?? m[2] ?? m[3]; if (v !== undefined) out.push(v); }
+    return ' ';
+  });
+  const at = new RegExp(`((?<![\\w-])(?:${names})\\s*)?=\\s*(["'])`, 'gi'); // any other quoted value is stepped over
+  for (let m; (m = at.exec(rest));) {
+    const end = rest.indexOf(m[2], at.lastIndex);
+    if (end < 0) break; // an open quote: nothing after it is an attribute either
+    if (m[1]) out.push(rest.slice(at.lastIndex, end));
+    at.lastIndex = end + 1;
   }
-  return slugs;
+  return out;
 }
 
-// One left-to-right pass that reads what `[label](target "title")` reads: the label has no bracket and runs to a `]`
-// that is followed by `(`; the target is one or more characters that are not `)`, a white space or a bracket; then either
-// `)`, or a space or tab run, a double-quoted title and `)`. A start that fails moves on to the next opening bracket.
-// Every character belongs to at most one label, one target and one title, so the work is linear in the text. The
-// optional counter, { steps }, receives one step per character visit.
-const isSpace = (c) => /\s/.test(c);
-export function extractLinks(text, counter) {
-  const s = stripCode(text);
-  const n = s.length;
-  const links = [];
-  let steps = 0;
-  let p = 0;
-  while (p < n) {
-    steps++;
-    if (s[p] !== '[') { p++; continue; }
-    let j = p + 1;
-    while (j < n && s[j] !== '[' && s[j] !== ']') { steps++; j++; }
-    if (j >= n || s[j] !== ']' || j + 1 >= n || s[j + 1] !== '(') { p = j; continue; }
-    const d = j + 2;
-    let e = d;
-    while (e < n && s[e] !== ')' && s[e] !== '[' && s[e] !== ']' && !isSpace(s[e])) { steps++; e++; }
-    if (e === d) { p = j; continue; }
-    let end = -1;
-    if (e < n && s[e] === ')') {
-      end = e + 1;
-    } else if (e < n && (s[e] === ' ' || s[e] === '\t')) {
-      let k = e;
-      while (k < n && (s[k] === ' ' || s[k] === '\t')) { steps++; k++; }
-      if (k < n && s[k] === '"') {
-        let q = k + 1;
-        while (q < n && s[q] !== '"') { steps++; q++; }
-        if (q + 1 < n && s[q + 1] === ')') end = q + 2;
+// a heading's line, and a line that begins another block or underlines the text above: neither goes on with the paragraph before it
+const ATX = /^(?: {0,4}>)* *#{1,6}(?:[ \t]|$)/;
+const BLOCK = /^(?: {0,4}>)* *(?:#{1,6}(?:[ \t]|$)|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:=+|-+)[ \t]*$)/;
+
+/** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
+export function links(text) {
+  const out = [];
+  let quotes = 0, ends = false; // how deep the line above is quoted, and whether it ends its paragraph
+  let open = [], off = 0, last = 0; // brackets still open, true for a picture's: a link's text may begin on a line above, in one paragraph. It holds no other link, so the first `off` of them begin none
+  for (const { line, open: unclosed, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
+    const add = (to) => out.push({ to: entities(unescape(to)), line: n });
+    const quote = /^(?: {0,4}>)*/.exec(line)[0], deep = quote.split('>').length;
+    if (n !== last + 1 || !line.slice(quote.length).trim() || deep > quotes || ends || BLOCK.test(line)) { open = []; off = 0; }
+    last = n; quotes = deep;
+    ends = ATX.test(line) || unclosed; // a backtick that nothing closes may begin a code span that ends on a later line
+    const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
+    if (def && def[0].length < line.length) {
+      const d = destination(line, def[0].length);
+      if (d) add(d.to);
+      const rest = d ? line.slice(d.end).trim() : '';
+      TITLE.lastIndex = 0;
+      if (TITLE.test(rest) && TITLE.lastIndex === rest.length) continue; // a whole definition: its title is no link
+    }
+    let html = '', from = 0; // html: the line without the links' titles
+    for (let p = 0; p < line.length; p++) {
+      TAG.lastIndex = p;
+      if (line[p] === '\\') p++;
+      else if (line[p] === '<' && TAG.test(line)) p = TAG.lastIndex - 1; // a bracket in a tag or an address is none of a link's
+      else if (line[p] === '!' && line[p + 1] === '[') { open.push(true); p++; }
+      else if (line[p] === '[') open.push(false);
+      else if (line[p] === ']' && open.length) {
+        const picture = open.pop(), dead = !picture && open.length < off;
+        off = Math.min(off, open.length);
+        if (line[p + 1] !== '(' || dead) continue;
+        const l = linkAt(line, p + 1);
+        if (!l) continue;
+        add(l.to);
+        if (!picture && l.whole) off = open.length; // one that may end on another line switches nothing off: better one address too many than one unread
+        html += line.slice(from, l.title);
+        from = l.end;
+        p = l.end - 1;
       }
     }
-    if (end < 0) { p = j; continue; }
-    links.push({ text: s.slice(p + 1, j), target: s.slice(d, e) });
-    p = end;
+    for (const to of attributes(html + line.slice(from), 'href|src')) add(to);
   }
-  if (counter) counter.steps += steps;
-  return links;
+  return out;
 }
 
-// CWK-120 row 18: `decodeURIComponent` throws URIError on a malformed percent sequence
-// -- an ordinary anchor like `#100%-done` or `#50%` reaches it unfiltered from a link
-// target this checker itself never wrote. Undecodable text is not the same claim as
-// "decoded", so it degrades to itself rather than the empty string a swallowed error
-// would silently return.
-const decodeAnchor = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
-
-// c37 item 3.5: the work bounds of one run (a pass over many files). Each target's heading set is read and indexed once per run, keyed by
-// its absolute path, so N links to one target cost one read. Two bounds refuse with a named finding line: a per-document link cap and a
-// per-run target budget, counted in characters of the targets actually read.
-export const MAX_LINKS_PER_DOC = 5000;
-export const MAX_RUN_TARGET_CHARS = 64 * 1024 * 1024;
-const BUDGET_SPENT = Symbol('link-check: the run target budget is spent');
-
-export function newLinkRun({ maxLinks = MAX_LINKS_PER_DOC, maxTargetChars = MAX_RUN_TARGET_CHARS } = {}) {
-  return { maxLinks, maxTargetChars, headings: new Map(), reads: new Map(), stats: { headingBuilds: 0, targetChars: 0 } };
+// each link as its text, the inner one first; a picture gives none, GitHub's anchor leaves its words out
+function unlinked(s) {
+  for (let was; was !== s;) {
+    was = s;
+    let out = '', last = 0;
+    for (const m of was.matchAll(/(?:(?<!\\)!)?(?<!\\)\[((?:[^[\]\\]|\\[^])*)\]/g)) {
+      const i = m.index + m[0].length;
+      if (m.index < last) continue;
+      const l = was[i] === '(' ? linkAt(was, i) : null;
+      const end = l?.whole ? l.end : was[i] === '[' ? was.indexOf(']', i) + 1 : 0;
+      if (end) { out += was.slice(last, m.index) + (m[0][0] === '!' ? '' : m[1]); last = end; }
+    }
+    s = out + was.slice(last);
+  }
+  return s;
 }
 
-// A target's heading set for this run: its text read once, its headings indexed once. null = not readable (refused); BUDGET_SPENT = the budget is spent.
-function targetHeadings(run, targetAbs, readDoc) {
-  if (run.headings.has(targetAbs)) return run.headings.get(targetAbs);
-  if (run.stats.targetChars >= run.maxTargetChars) return BUDGET_SPENT;
-  run.reads.set(targetAbs, (run.reads.get(targetAbs) ?? 0) + 1);
-  const text = readDoc(targetAbs);
-  if (text == null) { run.headings.set(targetAbs, null); return null; }
-  run.stats.targetChars += text.length;
-  run.stats.headingBuilds++;
-  const slugs = headingSlugs(text);
-  run.headings.set(targetAbs, slugs);
-  return slugs;
+// a heading's source as the text GitHub shows for it. A code span keeps its text as it is, so one private character stands for it, in a link's text too; an escaped _ or * is a character, not the mark of an
+// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and an escaped backslash escapes nothing. Each is a private character until the links are taken out, and so is a tag: the text on its two sides does not touch
+const HELD = 0xf0000;
+function rendered(source) {
+  const spans = [];
+  source = source.replace(/[\u{f0000}-\u{f0404}]/gu, '\u{f0405}'); // the private characters used below (an icon of some fonts is one) give way to one that is not: it still parts the text on its two sides, and no anchor has it
+  const shown = ([all, escaped, , code, address]) => {
+    if (escaped) return { _: '\u{f0400}', '*': '\u{f0401}', '<': '\u{f0402}', '\\': '\u{f0403}' }[escaped] ?? all;
+    return code ? String.fromCodePoint(HELD + spans.push(/^ .*[^ ].* $/.test(code) ? code.slice(1, -1) : code) - 1) : address ?? (all[0] === '`' ? all : '\u{f0404}');
+  };
+  let s = '', last = 0;
+  for (const m of source.matchAll(BINDS)) { s += source.slice(last, m.index) + shown(m); last = m.index + m[0].length; }
+  s += source.slice(last);
+  const t = unescape(unlinked(s)).replace(/(^|[^\p{L}\p{M}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
+  return entities(t.replace(/[\u{f0400}-\u{f0404}]/gu, (c) => ['_', '*', '<', '\\', ''][c.codePointAt(0) - 0xf0400])).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
+}
+const slug = (s) => [...rendered(s)].map((c) => c.toLowerCase()).join('').replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control} -]/gu, '').replaceAll(' ', '-');
+
+/** The anchors of a markdown text: its headings', as GitHub numbers them, and the `id` and `name` attributes in it. `tooLong` is the line of its first heading past HEADING_MAX. */
+export function anchors(text) {
+  const out = new Set(), count = new Map();
+  let before = null; // the line above, when it can be the text of an underlined heading
+  for (const { raw, line, n } of textLines(text)) {
+    const body = raw.replace(/^(?: {0,4}>)+ ?/, '').replace(/^ {1,3}(?! )/, '').trimEnd();
+    const atx = /^#{1,6}(?=[ \t]|$)/.exec(body);
+    const under = before && before.n === n - 1 && !before.follows && /^(?:=+|-+)$/.test(body);
+    const source = atx ? body.slice(atx[0].length).replace(/(?<=^|[ \t])#+$/, '').trim() : under ? before.body.trim() : '';
+    if (source.length > HEADING_MAX) out.tooLong ??= atx ? n : before.n;
+    else if (atx || under) {
+      const base = slug(source);
+      let name = base;
+      while (count.has(name)) { count.set(base, count.get(base) + 1); name = `${base}-${count.get(base)}`; }
+      count.set(name, 0);
+      out.add(name);
+    }
+    for (const id of attributes(line, 'id|name')) out.add(entities(id));
+    before = body && !atx && !under ? { body, n, follows: before?.n === n - 1 } : null;
+  }
+  return out;
 }
 
-// One file's findings. `readDoc` is injected so a unit test can drive this against an
-// in-memory fixture set without touching a real filesystem. `run` is shared by a whole pass (checkFiles makes one).
-export function checkFile(filePath, repoRoot, readDoc = (p) => readRepoFileBounded(p, repoRoot, MAX_DOC_BYTES), run = newLinkRun()) {
-  const findings = [];
-  const raw = readDoc(filePath);
-  if (raw == null) return [`${filePath}: not checked — missing, not a plain file inside the repo, or over ${MAX_DOC_BYTES} bytes`];
-  const ownSlugs = headingSlugs(raw);
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // as in secret-gate.mjs: git is looked for on PATH, never beside the files
 
-  let links = 0;
-  for (const { target } of extractLinks(raw)) {
-    if (++links > run.maxLinks) {
-      findings.push(`${filePath}: not fully checked — more than ${run.maxLinks} links; the links past that are not checked`);
-      break;
+// what git tracks from the repository's top: { root, files, folders }, { why } where only the disk can be asked, or a throw
+function trackedFiles() {
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))), LC_ALL: 'C', LANGUAGE: 'C' };
+  const git = (...a) => {
+    const r = spawnSync('git', a, { encoding: 'utf8', env, timeout: 60000, maxBuffer: 256 << 20 });
+    if (r.status === 0) return r.stdout;
+    if (r.error?.code === 'ENOENT') return { why: 'git is not here' };
+    if (/not a git repository \(or any /.test(r.stderr)) return { why: 'this folder is not in a git repository' };
+    throw new Error(`git ${a[0]} failed: ${r.error?.code ?? (r.stderr.split('\n')[0] || `exit ${r.status}`)}`);
+  };
+  const up = git('rev-parse', '--show-cdup');
+  if (up.why) return up;
+  const root = path.resolve(up.trim() || '.');
+  const files = new Map(git('ls-files', '-s', '-z', '--full-name', '--', ':/').split('\0').filter(Boolean).map((l) => [l.slice(l.indexOf('\t') + 1), l.slice(0, 6)]));
+  const folders = new Set(['']);
+  for (const f of files.keys()) for (let i = f.indexOf('/'); i > 0; i = f.indexOf('/', i + 1)) folders.add(f.slice(0, i));
+  return { root, files, folders };
+}
+
+const relative = (root, at) => path.relative(root, at).split(path.sep).join('/');
+const isMarkdown = (f) => /\.md$/i.test(f);
+
+/** Reads the files (paths from the working folder) and judges their links: { findings: [{ file, line, to, message }], links, read }. `git` is what trackedFiles answers. */
+export function checkFiles(files, git) {
+  const findings = [], texts = new Map(), known = new Map();
+  const root = git.root ?? path.resolve('.');
+  let total = 0, read = 0;
+  const textOf = (at) => {
+    if (!texts.has(at)) {
+      let r;
+      try { r = decodeText(readBounded(at)); } catch (e) { r = { why: e.code || e.message }; }
+      texts.set(at, r.why ? { why: r.why } : { text: r.text });
     }
-    if (!target || target.startsWith('mailto:') || EXTERNAL_RE.test(target)) continue;
-
-    const hashIdx = target.indexOf('#');
-    const filePart = hashIdx === -1 ? target : target.slice(0, hashIdx);
-    const anchorPart = hashIdx === -1 ? '' : decodeAnchor(target.slice(hashIdx + 1));
-
-    if (!filePart) {
-      // A bare `#anchor` targets a heading in THIS file.
-      if (anchorPart && !ownSlugs.has(anchorPart)) {
-        findings.push(`${filePath}: dead anchor #${anchorPart} — no matching heading in this file`);
+    return texts.get(at);
+  };
+  const anchorsOf = (at) => { if (!known.has(at)) known.set(at, anchors(textOf(at).text)); return known.get(at); };
+  const judge = (from, to) => {
+    const hash = to.indexOf('#');
+    const anchor = hash < 0 ? '' : percent(to.slice(hash + 1));
+    let name = percent(hash < 0 ? to : to.slice(0, hash));
+    let at = from;
+    if (name) {
+      const place = (s) => (s.startsWith('/') ? path.join(root, s) : path.resolve(path.dirname(from), s));
+      if (!fs.existsSync(place(name)) && name.includes('?')) name = name.slice(0, name.indexOf('?')); // `x.png?raw=true`: the page's own question, not the name
+      at = name ? place(name) : from;
+      const rel = relative(root, at);
+      const outside = (r) => r === '..' || r.startsWith('../') || path.isAbsolute(r);
+      if (outside(rel)) return 'leads outside the repository';
+      let real;
+      try { real = relative(fs.realpathSync.native(root), fs.realpathSync.native(at)); } catch (e) {
+        return ['ENOENT', 'ENOTDIR'].includes(e.code) ? `there is no ${rel || '.'}` : `${rel} cannot be followed (${e.code})`;
       }
-      continue;
+      if (git.files && !git.files.has(rel) && !git.folders.has(rel)) return `${rel} is here, but git does not track it under that name, so a clone does not have it`;
+      // the disk may write the same name in another case, and then no part of the path is a symlink
+      const same = (s) => s.normalize().toLowerCase(), linked = (_, i, parts) => fs.lstatSync(path.join(root, ...parts.slice(0, i + 1))).isSymbolicLink();
+      if (real !== rel && (same(real) !== same(rel) || rel.split('/').some(linked))) {
+        if (outside(real)) return `${rel} is a symlink that leads outside the repository`;
+        if (git.files && !git.files.has(real) && !git.folders.has(real)) return `${rel} is a symlink to ${real}, which git does not track, so a clone does not have it`;
+      }
     }
-    if (filePart.startsWith('/')) continue; // site-root-relative — out of scope, named above.
-
-    const targetAbs = path.resolve(path.dirname(filePath), filePart);
-    if (!fs.existsSync(targetAbs)) {
-      findings.push(`${filePath}: dead link -> ${target} (not found: ${path.relative(repoRoot, targetAbs)})`);
-      continue;
-    }
-    if (anchorPart && targetAbs.toLowerCase().endsWith('.md')) {
-      const targetSlugs = targetHeadings(run, targetAbs, readDoc);
-      if (targetSlugs === BUDGET_SPENT) {
-        findings.push(`${filePath}: not checked -> ${target} (the run's read budget of ${run.maxTargetChars} characters is spent)`);
-        continue;
-      }
-      if (targetSlugs === null) {
-        findings.push(`${filePath}: not checked -> ${target} (${path.relative(repoRoot, targetAbs)} is missing, not a plain file inside the repo, or over ${MAX_DOC_BYTES} bytes)`);
-        continue;
-      }
-      if (!targetSlugs.has(anchorPart)) {
-        findings.push(`${filePath}: dead anchor -> ${target} (no matching heading in ${path.relative(repoRoot, targetAbs)})`);
-      }
+    if (!anchor || anchor.toLowerCase() === 'top' || !isMarkdown(at) || !fs.statSync(at).isFile()) return null;
+    const { why } = textOf(at);
+    if (why) return `${relative(root, at)} cannot be read (${why})`;
+    const has = anchorsOf(at);
+    return has.has(anchor) ? null : `no heading of ${relative(root, at)} has the anchor #${anchor}${has.tooLong ? ` (its heading on line ${has.tooLong} is longer than ${HEADING_MAX} characters and was not read)` : ''}`;
+  };
+  for (const file of files) {
+    const at = path.resolve(file);
+    const { text, why } = textOf(at);
+    if (why) { findings.push({ file, line: 0, to: '', message: `cannot be read (${why}), so its links are not checked` }); continue; }
+    read++;
+    for (const { to, line } of links(text)) {
+      if (LEAVES.test(to)) continue;
+      total++;
+      const message = judge(at, to);
+      if (message) findings.push({ file, line, to, message });
     }
   }
-  return findings;
+  return { findings, links: total, read };
 }
 
-export function checkFiles(filePaths, repoRoot) {
-  const findings = [];
-  const run = newLinkRun(); // one run for the whole pass: a target is read once across every document
-  for (const f of filePaths) findings.push(...checkFile(f, repoRoot, undefined, run));
-  return findings;
+function main(argv) {
+  if (argv.includes('-h') || argv.includes('--help')) { console.log(USAGE); return 0; }
+  const skip = [], named = [];
+  for (const a of argv) {
+    if (/^--skip=./.test(a)) skip.push(a.slice('--skip='.length).replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+    else if (a.startsWith('-')) { console.error(`link-check: unknown flag ${JSON.stringify(a)}\n${USAGE}`); return 64; }
+    else named.push(a);
+  }
+  if (skip.length && named.length) { console.error(`link-check: --skip goes with no named file\n${USAGE}`); return 64; }
+  const git = trackedFiles();
+  if (git.why) console.log(`link-check: ${git.why}, so a target is asked for on the disk only`);
+  let files = named, left = 0;
+  if (!named.length) {
+    if (!git.files) { console.error('link-check: with no git to list them, name the files to read'); return 1; }
+    const all = [...git.files].filter(([f, mode]) => isMarkdown(f) && mode !== '120000').map(([f]) => f); // a link's target is read under its own name
+    const kept = all.filter((f) => !skip.some((s) => f.startsWith(`${s}/`)));
+    left = all.length - kept.length;
+    files = kept.map((f) => path.relative('.', path.join(git.root, f)));
+    if (!files.length) { console.error(`link-check: no markdown file to read (${left} under a skipped folder)`); return 1; }
+  }
+  const r = checkFiles(files, git);
+  for (const f of r.findings) console.log(`FAIL ${printable(f.file)}${f.line ? `:${f.line}` : ''}: ${f.to ? `${printable(f.to)}: ` : ''}${printable(f.message)}`);
+  console.log(`${r.findings.length} finding(s); ${r.links} link(s) in ${r.read} of ${files.length} file(s)${left ? `, ${left} more under a skipped folder` : ''}`);
+  return r.findings.length ? 1 : 0;
 }
 
-// ─── CLI ────────────────────────────────────────────────────────────────────
-// `node scripts/lib/link-check.mjs <file> [<file> ...]` — every argument is a path,
-// resolved relative to CWD. Prints each finding, then a summary line
-// (`N finding(s) across M file(s)`), and sets process.exitCode = 1 on any finding — this
-// walker has exactly one consumer (its own workflow step) and no reason to stay exit-0
-// on a findings run the way a skill-shared engine would.
-function main() {
-  const files = process.argv.slice(2).map((f) => path.resolve(f));
-  // repoRoot is ONLY used to render a finding's "not found:" path -- cwd, not this
-  // script's own location, since the real workflow invokes `node scripts/lib/
-  // link-check.mjs $files` FROM the checked-out repo root (matching where its
-  // `git ls-files` scope was computed). Head finding HF-2: the prior "two dirs up
-  // from this file" derivation was correct only for a caller whose files live inside
-  // THIS repo -- a throwaway fixture elsewhere rendered a long unreadable `..` ladder.
-  const repoRoot = process.cwd();
-  const findings = checkFiles(files, repoRoot);
-  for (const f of findings) console.log(f);
-  console.log(`${findings.length} finding(s) across ${files.length} file(s)`);
-  if (findings.length > 0) process.exitCode = 1;
-}
-
-// Windows-safe entry-point check: compare RESOLVED PATHS, not raw URL strings --
-// `file://C:/...` vs a bare `C:\...` argv never string-match, per node/runtime.md
-// section 6's own drive-letter warning.
-// R14 / B-u2-16: both sides through realpath, so a junction/symlink spelling of argv[1] still runs the CLI.
-let isEntry = false;
-try { isEntry = fs.realpathSync.native(fileURLToPath(import.meta.url)) === fs.realpathSync.native(path.resolve(process.argv[1] ?? '')); } catch { isEntry = false; }
-if (isEntry) {
-  main();
-}
+if (isMainModule(import.meta.url)) { try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`link-check: ${printable(e && e.message ? e.message : e)}`); process.exitCode = 1; } }

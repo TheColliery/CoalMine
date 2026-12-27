@@ -10,11 +10,15 @@
 // Usage: node .github/scripts/lcov-to-cobertura.mjs <lcov-in> <cobertura-out> [--root <dir>]
 //   --root  the repo root that file paths are made relative to (default: the cwd).
 // Exit 1, with a one-line message and no stack, on a missing/unreadable input or an lcov
-// holding no source-file records (nothing to report is a loud fact, never an empty green).
+// holding no source-file records (nothing to report is a loud fact, never an empty green), or an
+// lcov with a record that has no end_of_record: a file left out would raise the rate.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 // Node's lcov reporter writes paths in the platform's own spelling (backslashes on Windows,
 // and absolute or relative depending on the version) -- normalize both, then relativize.
@@ -25,13 +29,15 @@ function relPath(file, root) {
   return f.replace(/^\.\//, '');
 }
 
-/** lcov text -> [{ file, lines: Map<lineNo, hits>, branches: Map<lineNo, {covered, total}> }] */
+/** Throws on a record that is cut off. lcov text -> [{ file, lines: Map<lineNo, hits>, branches: Map<lineNo, {covered, total}> }] */
 export function parseLcov(text, root = '') {
   const records = [];
   let cur = null;
+  const whole = () => { if (cur) throw new Error(`the record of ${JSON.stringify(cur.file)} is cut off: it has no end_of_record, so the file is not whole`); };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith('SF:')) {
+      whole();
       cur = { file: relPath(line.slice(3), root), lines: new Map(), branches: new Map() };
     } else if (!cur) {
       continue;
@@ -51,6 +57,7 @@ export function parseLcov(text, root = '') {
       cur = null;
     }
   }
+  whole();
   return records;
 }
 
@@ -119,7 +126,7 @@ function main(argv) {
   }
   const [inFile, outFile] = pos;
   if (!inFile || !outFile) {
-    console.error('usage: lcov-to-cobertura.mjs <lcov-in> <cobertura-out> [--root <dir>]');
+    console.error('usage: ' + SELF + ' <lcov-in> <cobertura-out> [--root <dir>]');
     process.exitCode = 1;
     return;
   }
@@ -131,7 +138,12 @@ function main(argv) {
     process.exitCode = 1;
     return;
   }
-  const records = parseLcov(text, root);
+  let records;
+  try { records = parseLcov(text, root); } catch (e) {
+    console.error(`lcov-to-cobertura: ${inFile}: ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
   if (records.length === 0) {
     console.error(`lcov-to-cobertura: ${inFile} holds no source-file records -- nothing to report.`);
     process.exitCode = 1;

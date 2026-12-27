@@ -4,8 +4,8 @@
 // (a per-repo GitHub Actions variable, off by default, an owner/head UI click), and this file
 // checks the SAME flag again itself -- defense in depth, never trust one gate alone for a
 // destructive action. Deletes ONLY the assets `release-prune.mjs`'s pure selection names
-// (a .zip or SHA256SUMS.txt on a stable Release older than the newest + one previous, N=2,
-// signed 2026-09-21) -- the Release record and the tag are NEVER touched by this file; it
+// (a .zip or SHA256SUMS.txt on a stable Release older than the newest and one previous, N=2, signed
+// 2026-09-21; in a multi-package repository two for each package) -- the Release record and the tag are NEVER touched by this file; it
 // calls no endpoint that could touch either.
 //
 // Needs GITHUB_TOKEN (contents: write -- the same permission the calling job already holds
@@ -38,10 +38,11 @@ export async function listReleases(repo, token, fetchFn = fetch, maxPages = MAX_
   throw new Error(`the Releases list is still full at page ${maxPages} (${releases.length} read): refusing to prune from a list that may be missing Releases`);
 }
 
-async function deleteAsset(repo, token, id) {
-  const r = await fetch(`${API}/repos/${repo}/releases/assets/${id}`, {
+export async function deleteAsset(repo, token, id, fetchFn = fetch, ms = 30000) {
+  const r = await fetchFn(`${API}/repos/${repo}/releases/assets/${id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(ms),
   });
   return r.status === 204;
 }
@@ -69,8 +70,9 @@ async function main() {
 
   let failed = 0;
   for (const a of assetsToDelete) {
-    const ok = await deleteAsset(repo, token, a.id);
-    console.log(`prune-release-zips: ${ok ? 'deleted' : 'FAILED to delete'} ${a.name} on ${a.tag_name}`);
+    let ok = false, why = '';
+    try { ok = await deleteAsset(repo, token, a.id); } catch (e) { why = ` (no answer, ${e.name}: it may or may not be gone)`; }
+    console.log(`prune-release-zips: ${ok ? 'deleted' : 'FAILED to delete'} ${a.name} on ${a.tag_name}${why}`);
     if (!ok) failed++;
   }
   if (failed > 0) {

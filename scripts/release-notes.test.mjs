@@ -215,6 +215,26 @@ test('release-notes.mjs: the parent\'s RELEASE_TAG, PREVIOUS_STABLE_TAG, LATEST_
 const checkEntry = (summaryLen) => '## [1.2.0] - 2026-10-04\n\n' + 'Word '.repeat(Math.ceil(summaryLen / 5)).slice(0, summaryLen).trimEnd() + '.\n\n### Added\n- x\n';
 
 // A line break inside the top `## [...]` label made the label regex return null, and destructuring it threw a raw stack.
+test('release-notes.mjs: a CHANGELOG.md that opens with a byte-order mark and a version heading is read from that entry, by --check, by the derive step and from the default branch', () => {
+  const text = '\ufeff## [1.3.0] - 2026-09-23\n\nThe newest entry.\n\n### Added\n- new\n\n## [1.2.0] - 2026-09-22\n\nThe older entry.\n\n### Added\n- old\n';
+  const dir = scratchWithLib();
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), text);
+  const checked = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.match(checked.stdout, /release-notes --check: v1\.3\.0, announcement title "CoalBoard v1\.3\.0 - the newest entry"/);
+  const older = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
+  assert.equal(older.status, 1, 'the older entry is not the top one: ' + older.stdout);
+  const derived = run(dir, { GITHUB_REF_NAME: 'v1.3.0', PREVIOUS_STABLE_TAG: 'v1.2.0' });
+  assert.equal(derived.status, 0, derived.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, 'release-title.txt'), 'utf8'), 'v1.3.0 - the newest entry');
+  assert.equal(fs.readFileSync(path.join(dir, 'release-body.md'), 'utf8'), 'The newest entry.\n\n### Added\n- new\n');
+  const back = backfillDir(null);
+  fs.writeFileSync(path.join(back, 'canon', 'CHANGELOG.md'), text);
+  const filled = run(back, { GITHUB_REF_NAME: 'v1.3.0', ...FALLBACK });
+  assert.equal(filled.status, 0, filled.stderr);
+  assert.equal(fs.readFileSync(path.join(back, 'release-title.txt'), 'utf8'), 'v1.3.0 - the newest entry');
+});
+
 test('release-notes.mjs --check: a line break inside the top heading label fails by name, exit 1, with no stack trace', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2\n.0] - 2026-10-04\n\nWord.\n\n### Added\n- x\n');
@@ -222,6 +242,51 @@ test('release-notes.mjs --check: a line break inside the top heading label fails
   assert.equal(res.status, 1, res.stdout + res.stderr);
   assert.match(res.stderr, /^release-notes --check: /m, 'a named failure line: ' + res.stderr);
   assert.doesNotMatch(res.stderr, /^\s+at /m, 'no stack frame: ' + res.stderr);
+});
+
+// The pre-tag check judges the tag the top label would post by the same reader the derive step uses (parseReleaseTag): a label that is no version ("[banana]") posts the tag "vbanana",
+// which the derive step refuses, so the check says so before the tag is pushed (a CodeRabbit finding on the room copies, read at the canon and found true).
+test('release-notes.mjs --check: a top heading label that is no version fails by name, exit 1, before any tag exists', () => {
+  const dir = scratchWithLib();
+  for (const label of ['banana', 'pkg banana', '1.2', 'v1.2.0']) {
+    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `## [${label}] - 2026-10-04\n\nWord.\n\n### Added\n- x\n`);
+    const res = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+    assert.equal(res.status, 1, `${label}: ` + res.stdout + res.stderr);
+    assert.match(res.stderr, /^release-notes --check: .*is not a version/m, `${label}: a named failure line: ` + res.stderr);
+    assert.doesNotMatch(res.stderr, /^\s+at /m, `${label}: no stack frame`);
+  }
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
+  assert.equal(run(dir, {}, ['--check', '--repo', 'CoalBoard']).status, 0, 'a real version still passes');
+});
+
+// A drafter who runs --check too early (the top entry is still [Unreleased]) is told what to do, as before the non-version guard: finalize the entry before the tag. The guard must not answer first (the auditor's finding on the
+// first version of it: five houses keep [Unreleased] on top), and the exit code stays 1.
+test('release-notes.mjs --check: an [Unreleased] top entry keeps its own answer, whatever the case of the word', () => {
+  const dir = scratchWithLib();
+  for (const label of ['Unreleased', 'unreleased', 'UNRELEASED']) {
+    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `## [${label}]\n\nWord.\n\n### Added\n- x\n`);
+    const res = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+    assert.equal(res.status, 1, `${label}: ` + res.stdout + res.stderr);
+    assert.match(res.stderr, /top entry is still \[Unreleased\]/i, `${label}: the old sentence: ` + res.stderr);
+    assert.doesNotMatch(res.stderr, /is not a version/, `${label}: the guard did not answer first`);
+  }
+});
+
+// CodeRabbit on #288: the guard compared the label's version untrimmed, so a padded [Unreleased] lost its own answer to "is not a version", although the extractor reads the padding.
+test('release-notes.mjs --check: a padded [Unreleased] top entry keeps its own answer, with and without a package prefix', () => {
+  const dir = scratchWithLib();
+  for (const label of [' Unreleased ', 'Unreleased ', ' Unreleased', 'api Unreleased ', 'api  Unreleased']) {
+    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `## [${label}]\n\nWord.\n\n### Added\n- x\n`);
+    const res = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+    assert.equal(res.status, 1, `"${label}": ` + res.stdout + res.stderr);
+    assert.match(res.stderr, /top entry is still \[Unreleased\]/i, `"${label}": the old sentence: ` + res.stderr);
+    assert.doesNotMatch(res.stderr, /is not a version/, `"${label}": the guard did not answer first`);
+  }
+  // padding before a package name is no form the extractor reads as [Unreleased]: it stays refused by name
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [ api Unreleased ]\n\nWord.\n\n### Added\n- x\n');
+  const res = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stderr, /^release-notes --check: .*is not a version/m, res.stderr);
 });
 
 test('release-notes.mjs --check: a summary whose announcement title fits passes (exit 0) and prints what it checked', () => {
@@ -328,6 +393,51 @@ test('release-notes.mjs --check: a plain folder inside a repository honours GIT_
   assert.match(open.stdout, /announcement title "Enclosing v1\.2\.0 - /);
 });
 
+// The settings file in each home is one git cannot read, so an answer says whether git was handed that home.
+const homes = (name, value) => ({ HOME: undefined, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', XDG_CONFIG_HOME: undefined, APPDATA: undefined, // no home but the one named
+  ...(name === 'HOMEPATH' && path.isAbsolute(value ?? '') ? { HOMEDRIVE: value.slice(0, 2), HOMEPATH: value.slice(2) } : { [name]: value }) });
+function withSettings(dir) {
+  for (const f of ['.gitconfig', 'git/config', 'Git/config']) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), '[no end of this line\n'); }
+  return dir;
+}
+const inRepo = (dir, ...calls) => { for (const a of calls) spawnSync('git', a, { cwd: dir, encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir) }); };
+function realrepo() {
+  const dir = scratchWithLib();
+  inRepo(dir, ['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/TheColliery/Realrepo.git']);
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
+  return dir;
+}
+for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH']) {
+  test(`release-notes.mjs --check: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, () => {
+    const dir = realrepo();
+    const answers = (value, more = {}) => /announcement title "Realrepo /.test(run(dir, { ...homes(name, value), ...more }, ['--check'], Object.keys(homes())).stdout);
+    const own = withSettings(scratchWithLib());
+    assert.equal(answers(own), !(['HOME', 'XDG_CONFIG_HOME'].includes(name) || process.platform === 'win32'), 'an absolute home counts as before: the other names on Windows alone');
+    if (name === 'HOMEPATH') assert.equal(answers(own, { HOMEDRIVE: own, HOMEPATH: '' }), true, 'a home drive with no home path is no home');
+    if (name === 'HOMEPATH') assert.equal(answers(path.join(own, 'no such folder'), { USERPROFILE: own }), process.platform !== 'win32', 'a home that is not there leaves it to the profile, as git does');
+    withSettings(path.join(dir, 'relhome'));
+    for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
+  });
+}
+
+test('release-notes.mjs --check: the folder of a home drive and a home path is not looked for when HOME counts', () => {
+  const dir = realrepo();
+  const probe = path.join(dir, 'probe.cjs'), seen = path.join(dir, 'seen'), loaded = path.join(dir, 'loaded'), far = path.join(dir, 'far');
+  fs.writeFileSync(probe, "const fs = require('node:fs'), path = require('node:path'), s = fs.statSync; fs.writeFileSync(path.join(__dirname, 'loaded'), ''); fs.statSync = (p, ...a) => { if (path.basename(String(p)) === 'far') fs.writeFileSync(path.join(__dirname, 'seen'), ''); return s(p, ...a); };");
+  const looked = (home) => { for (const f of [seen, loaded]) fs.rmSync(f, { force: true }); run(dir, { ...homes('HOMEPATH', far), HOME: home, NODE_OPTIONS: `--require "${probe.replaceAll('\\', '/')}"` }, ['--check'], [...Object.keys(homes()), 'NODE_OPTIONS']); assert.ok(fs.existsSync(loaded), 'the probe was in the run, so what it did not see was not looked for'); return fs.existsSync(seen); };
+  assert.deepEqual([looked(dir), looked('relhome')], [false, process.platform === 'win32']);
+});
+test('release-notes.mjs --check: where git still answers with no home left, a path from the home names nothing', (t) => {
+  const dir = realrepo(), answers = (env) => /announcement title "Realrepo /.test(run(dir, env, ['--check'], Object.keys(homes())).stdout);
+  const root = path.parse(dir).root, file = path.join(withSettings(scratchWithLib()), '.gitconfig').slice(root.length).replaceAll('\\', '/');
+  inRepo(dir, ['config', 'include.path', '~/no such file']); // one that is not there is passed over, unless git refuses the path itself
+  const asked = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: dir, encoding: 'utf8', timeout: 30000, env: { ...sandboxEnv(dir), HOME: undefined, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', XDG_CONFIG_HOME: undefined, APPDATA: undefined } });
+  if (asked.status !== 0) { t.skip(`git reads no such path here when it has no home: ${asked.stderr.trim().split('\n')[0]}`); return; }
+  inRepo(dir, ['config', 'include.path', `~/${file}`]);
+  assert.equal(answers(homes('HOME', root)), false, 'the file is there: a home at the drive names it');
+  for (const none of [homes('HOME', undefined), homes('HOME', 'relhome'), homes('USERPROFILE', 'relhome'), homes('HOMEPATH', path.join(dir, 'no such folder'))]) assert.equal(answers(none), true, JSON.stringify(none));
+});
+
 // --repo names the repository for --check only. In the derive step it was silently accepted and ignored.
 test('release-notes.mjs: --repo outside --check is an unknown argument (exit 64), and --check --repo still works', () => {
   const dir = scratchWithLib();
@@ -365,13 +475,14 @@ test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal
 
 // The CHANGELOG is read only as a regular file under a byte bound, and the four release files are written by replacing their directory entry, never
 // through whatever an existing entry points at (a link left in the tag's tree, or a second name of another file).
-test('release-notes.mjs: a CHANGELOG.md past the byte bound is refused by name before it is read, exit 1, no files written', () => {
-  // read from the script's text: importing it would run it
-  const MAX_CHANGELOG_BYTES = Number((/^const MAX_CHANGELOG_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
-  assert.ok(Number.isInteger(MAX_CHANGELOG_BYTES) && MAX_CHANGELOG_BYTES > 0, 'the bound is a named number');
+test('release-notes.mjs: a CHANGELOG.md of exactly the byte bound is read; one byte past it is refused by name before it is read, exit 1, no files written', () => {
+  const bound = 8 * 1024 * 1024; // the test's own number: one taken from the script would follow a wrong one
   const dir = scratchWithLib();
   const head = '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n';
-  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), head + ' '.repeat(MAX_CHANGELOG_BYTES + 1 - head.length));
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), head + ' '.repeat(bound - head.length));
+  const at = run(dir, { GITHUB_REPOSITORY: 'o/Demo' }, ['--check']);
+  assert.equal(at.status, 0, at.stdout + at.stderr);
+  fs.appendFileSync(path.join(dir, 'CHANGELOG.md'), ' ');
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
   assert.equal(res.status, 1, res.stdout + res.stderr);
   assert.match(res.stderr, /CHANGELOG\.md .*byte bound/);
@@ -697,7 +808,7 @@ test('release-notes.mjs back-fill: a heading absent from BOTH trees is refused n
   assert.equal(big.status, 1, big.stdout + big.stderr); assert.match(big.stderr, /past the byte bound/);
   fs.rmSync(path.join(dir, 'canon', 'CHANGELOG.md')); fs.mkdirSync(path.join(dir, 'canon', 'CHANGELOG.md'));
   const dirLike = run(dir, { GITHUB_REF_NAME: 'py-v0.0.1', ...FALLBACK });
-  assert.equal(dirLike.status, 1, dirLike.stdout + dirLike.stderr); assert.match(dirLike.stderr, /not a regular file|EISDIR|EPERM|EACCES/);
+  assert.equal(dirLike.status, 1, dirLike.stdout + dirLike.stderr); assert.match(dirLike.stderr, /is not a regular file/); // the open of a folder succeeds on Linux, macOS and Windows (measured on Windows, Node 26), so the refusal is the script's own
 });
 
 // The harness rail -- a spawned child carries a heap cap. The probe prints the flags the child was started with.
@@ -715,8 +826,8 @@ test('release-notes.mjs: importing it runs nothing -- no output, no files, exit 
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY_FOR_IMPORT);
   const probe = path.join(dir, 'import-probe.mjs');
-  fs.writeFileSync(probe, `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)});\nconsole.log('imported');\n`);
-  const res = spawnIn(dir, probe, [], { env: { GITHUB_REF_NAME: 'v1.2.0' } });
+  fs.writeFileSync(probe, "await import(process.argv[2]);\nconsole.log('imported');\n");
+  const res = spawnIn(dir, probe, [pathToFileURL(SCRIPT).href], { env: { GITHUB_REF_NAME: 'v1.2.0' } });
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.equal(res.stdout, 'imported\n'); assert.equal(res.stderr, '');
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt')), false, 'the import wrote nothing');

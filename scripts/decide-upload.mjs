@@ -6,17 +6,27 @@
 // -- never on the exit code alone, since "fail" and "a script crashed" must read differently
 // in the log even though both are non-zero.
 //
-// Usage: node decide-upload.mjs <fresh-sums-path> [existing-sums-path]
+// Usage: node decide-upload.mjs <fresh-sums-path> [existing-sums-path] [--state-file <path>]
+// --state-file is the Release's own state, written by the workflow's check step in the same listing: one line, `draft|published <assets> <zips>`. A published Release with no existing sums is `fail`, a draft is a first run.
+// A state file that is named and missing, or reads as anything else, is exit 2: never read as a draft.
 // The existing path is OPTIONAL and, when given, may legitimately not exist: the workflow's check lists the
 // Release's assets first and downloads SHA256SUMS.txt only when it is there, so a missing file means "no prior
 // SHA256SUMS.txt", never "the lookup failed" (a failed lookup fails that step before this script runs).
 import fs from 'node:fs';
 import { decideUpload } from './lib/asset-upload-mode.mjs';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 function main() {
-  const [freshPath, existingPath] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  let statePath = null;
+  const at = argv.indexOf('--state-file');
+  if (at >= 0) { statePath = argv[at + 1] ?? ''; argv.splice(at, 2); }
+  const [freshPath, existingPath] = argv;
   if (!freshPath) {
-    console.error('decide-upload: usage: node decide-upload.mjs <fresh-sums-path> [existing-sums-path]');
+    console.error('decide-upload: usage: ' + SELF + ' <fresh-sums-path> [existing-sums-path]');
     process.exitCode = 2;
     return;
   }
@@ -43,7 +53,19 @@ function main() {
     }
   }
 
-  const { action, reason } = decideUpload(existing, fresh);
+  let release = null;
+  if (statePath !== null) {
+    let line;
+    try { line = fs.readFileSync(statePath, 'utf8'); } catch (e) {
+      console.error(`decide-upload: could not read the Release state file ${statePath}: ${e.code || e.message}`);
+      process.exitCode = 2;
+      return;
+    }
+    const m = /^(draft|published) ([0-9]+) ([0-9]+)\s*$/.exec(line);
+    if (!m) { console.error('decide-upload: the Release state file is not "draft|published <assets> <zips>": ' + JSON.stringify(line.slice(0, 60))); process.exitCode = 2; return; }
+    release = { draft: m[1] === 'draft', assets: Number(m[2]), zips: Number(m[3]) };
+  }
+  const { action, reason } = decideUpload(existing, fresh, release);
   console.error(`decide-upload: ${action} -- ${reason}`);
   console.log(action);
   if (action === 'fail') process.exitCode = 1;
