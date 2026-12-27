@@ -4,7 +4,6 @@
 // (scripts/lib/config-schema.mjs, shared with verify.mjs): a key added there
 // is automatically settable, validated, and documented here.
 import fs from 'fs';
-import os from 'os';
 import { homeDir } from './lib/home-dir.mjs';
 import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';

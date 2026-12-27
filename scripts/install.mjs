@@ -16,7 +16,6 @@
 //   node scripts/install.mjs <PATH>        → <PATH>/                  (any dir)
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
