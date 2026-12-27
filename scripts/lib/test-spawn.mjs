@@ -6,7 +6,7 @@
 // WHAT 08b SHIPPED AND WHAT BECAME OF EACH PIECE (the order of 09a asked for the disposition of every one):
 //  - --test-force-exit: FOLDED. wave-run passes it to every child itself, and puts stdout-sync.mjs in front of the child so a force-exit on a POSIX pipe no longer
 //    loses the tail of the report (CoalHearth's CI, measured 2026-10-08). A test that hangs past its clock, or a file that leaks a handle, still ends and still reads as it did.
-//  - the 600 s whole-run deadline: FOLDED into wave-run's --deadline-ms (RUN_TIMEOUT_MS here). A file the deadline kills is FAIL with the reason, a file it never reached is NOT-RUN,
+//  - the 720 s whole-run deadline: FOLDED into wave-run's --deadline-ms (RUN_TIMEOUT_MS here). A file the deadline kills is FAIL with the reason, a file it never reached is NOT-RUN,
 //    and the run is red; both are named in wave-run's summary. The spawnSync `timeout` test.mjs puts on the wave-run process stays, as the outer backstop for wave-run ITSELF
 //    hanging (OUTER_TIMEOUT_MS: the deadline, plus the wait wave-run allows its killed children, plus a grace).
 //  - --test-concurrency=1: RETIRED. It was one file at a time because the box could not be read; the live reading (machine-reading.mjs, CoalFace's file) now decides how many
@@ -25,17 +25,20 @@
 // attempt 2, the same commit): Windows secret-gate.test.mjs 232,811 ms (job 134968603135) and 129,501 ms (job 134974365263); macOS 176,370 ms (job 134968603003)
 // and 139,744 ms (job 134974365136); Ubuntu 217,782 ms (job 134968603263) and 181,522 ms (job 134974365053). Other repos, same runner class, from their CI runs:
 // CoalBoard macOS 224.9 s, CoalLedger Windows 187.8 s. 420 s holds 1.8 times the largest reading held here (232.8 s) and 1.87 times CoalBoard's macOS reading; the
-// gate job's 15-minute timeout and this whole-run deadline (600 s) stay above it.
-// RUN_TIMEOUT_MS is the whole run: the serial suite took 249 s (test.mjs) and 271 s (sum of the files' walls) on the same busy box, waves finish sooner, and 600 s stays under the gate job's
-// 15-minute timeout-minutes in ci.yml.
+// gate job's 15-minute timeout and this whole-run deadline (720 s) stay above it.
+// RUN_TIMEOUT_MS is the whole run: the serial suite took 249 s (test.mjs) and 271 s (sum of the files' walls) on the same busy box, waves finish sooner. 720 s (was 600 s)
+// is for the test files brought into the roster by the copies of the canon's scanner and link checker, which run longer than the files they join; with the outer
+// backstop (OUTER_TIMEOUT_MS, 870 s) it stays under the gate job's 15-minute timeout-minutes in ci.yml.
 export const HEAP_MB = 2048;
 export const TEST_TIMEOUT_MS = 120000;
 export const FILE_CLOCK_MS = 420000;
-export const RUN_TIMEOUT_MS = 600000;
+export const RUN_TIMEOUT_MS = 720000;
 export const OUTER_GRACE_MS = 30000;
 export const OUTER_TIMEOUT_MS = RUN_TIMEOUT_MS + TEST_TIMEOUT_MS + OUTER_GRACE_MS;
 export const RUN_KILL_SIGNAL = 'SIGKILL';
 export const TEST_RUN = 'scripts/lib/test-run.mjs';
+// The fewest tests each file may report (wave-run.mjs, THE FLOORS). Written anew with each new test: `node scripts/test.mjs --write-floors`.
+export const FLOORS = 'scripts/test-expect.json';
 // The canon wave runner the room's runner calls (test-run.mjs); the plan no longer starts it directly.
 export const WAVE_RUN = 'scripts/lib/wave-run.mjs';
 
@@ -49,9 +52,9 @@ export function fileTimeoutFlagMs(nodeMajor) {
   return nodeMajor < 24 ? FILE_CLOCK_MS : TEST_TIMEOUT_MS;
 }
 
-export function testSpawnPlan(tests, baseEnv, nodeMajor = Number(process.versions.node.split('.')[0])) {
+export function testSpawnPlan(tests, baseEnv, { nodeMajor = Number(process.versions.node.split('.')[0]), writeFloors = false } = {}) {
   return {
-    args: [TEST_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(fileTimeoutFlagMs(nodeMajor)), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--', ...tests],
+    args: [TEST_RUN, '--heap-mb', String(HEAP_MB), '--file-timeout-ms', String(fileTimeoutFlagMs(nodeMajor)), '--deadline-ms', String(RUN_TIMEOUT_MS), '--file-clock-ms', String(FILE_CLOCK_MS), '--floors', FLOORS, ...(writeFloors ? ['--write-floors'] : []), '--', ...tests],
     env: { ...baseEnv },
     timeout: OUTER_TIMEOUT_MS,
     killSignal: RUN_KILL_SIGNAL,

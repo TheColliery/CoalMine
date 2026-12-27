@@ -8,7 +8,7 @@ name: claude-ai-zips
 # (scripts/build-claude-ai-zips.mjs — a DERIVED artifact, source skills/*/SKILL.md is
 # never edited), zip each staged directory, and attach the ZIPs to the GitHub Release
 # as assets. The user downloads a ZIP from the Release and uploads it to claude.ai
-# directly. Canonical exemplar: CoalMine (board #40 / C2-v2 design).
+# directly. Canonical exemplar: CoalMine.
 #
 # TWO WAYS IN, ONE WRITER (RELEASE-PATTERN.md, "The posting path for a tag that already exists"):
 #   1. A stable tag push. The run is the tag's own: its CHANGELOG, its commit, its packaging scripts.
@@ -160,6 +160,7 @@ jobs:
           # safe in the URL; a pushed tag outside the form is left to the derive step, which refuses it by name. A kind that cannot be read stops the run.
           # The switch (RELEASE_REQUIRE_SIGNED_TAG, a repository variable a room sets in its settings, default off; only the value `true` turns it on) also asks GitHub
           # whether the tag object's signature is verified. Off, no signature is read.
+          objsha=''
           if [[ "${ver}" =~ ${ver_re} ]]; then
             if ! kinds=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}" --jq '.[] | "\(.ref) \(.object.type) \(.object.sha)"' 2>/dev/null); then
               echo "::error::could not read whether ${tag} is an annotated or a lightweight tag from the GitHub API; nothing was posted -- run it again"; exit 1
@@ -179,11 +180,11 @@ jobs:
                 echo "::error::could not read the signature verification of ${tag} from the GitHub API; nothing was posted -- run it again"; exit 1
               fi
               if [[ "${verdict%% *}" != "true" ]]; then
-                echo "::error::${tag} is not signed: GitHub reports its signature as '${verdict#* }'; the repository variable RELEASE_REQUIRE_SIGNED_TAG is true, so a Release is posted only for a tag whose signature GitHub verifies"; exit 1
+                echo "::error::GitHub reports no verified signature for ${tag} (its reason: '${verdict#* }'); the repository variable RELEASE_REQUIRE_SIGNED_TAG is true, so a Release is posted only for a tag whose signature GitHub verifies; where the reason names a fault of GitHub's own check (gpgverify_error, gpgverify_unavailable), run it again"; exit 1
               fi
             fi
           fi
-          out "post=true"; out "tag=${tag}"; out "launch=${launch}"; out "repoint=${repoint}"; out "pkg=${pkg}"
+          out "post=true"; out "tag=${tag}"; out "launch=${launch}"; out "repoint=${repoint}"; out "pkg=${pkg}"; out "tagobj=${objsha}"
           echo "posting the Release for ${tag} (launch form: ${launch}${repoint:+, taking over the Release of ${repoint}})"
 
       # `canon` = the workflow's own commit: the default branch on a dispatch, the tag on a push. Its scripts
@@ -205,6 +206,21 @@ jobs:
           ref: refs/tags/${{ steps.gate.outputs.tag }}
           path: tag-src
           fetch-depth: 0 # the heading-continuity check needs the previous stable tag (a walk over the reachable tags)
+
+      # The gate verified the tag as an OBJECT (annotated, and signed where the room requires it) and the checkout above fetched it by its NAME, which a holder of tag-write permission can move in between.
+      # The object the checkout fetched must be the object that was verified. A name outside the vX.Y.Z form carries no verified object (the gate asks nothing of it) and the derive step refuses it by name.
+      - name: Check the tag still names the object that was verified
+        if: steps.gate.outputs.post == 'true'
+        env:
+          POST_TAG: ${{ steps.gate.outputs.tag }}
+          VERIFIED_OBJ: ${{ steps.gate.outputs.tagobj }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${VERIFIED_OBJ}" ]]; then echo "no verified tag object for ${POST_TAG} (a name outside the vX.Y.Z form): the derive step refuses it by name"; exit 0; fi
+          now=$(git -C tag-src rev-parse "refs/tags/${POST_TAG}")
+          if [[ "${now}" != "${VERIFIED_OBJ}" ]]; then
+            echo "::error::${POST_TAG} named the object ${VERIFIED_OBJ} when it was verified and names ${now} now: the tag moved between the check and the checkout, so nothing was posted"; exit 1
+          fi
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.gate.outputs.post == 'true'
@@ -334,10 +350,18 @@ jobs:
       - name: Check each ZIP holds its skill folder as the top level (the vendor's own unzip -l check)
         if: steps.pkg.outputs.package == 'true'
         working-directory: tag-src
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           cd -- dist-claude-ai
           shopt -s nullglob
+          # Every ZIP holds LICENSE and NOTICE beside its SKILL.md. A tag cut before its own staging script put them there keeps the bytes it has: posted by hand it is told so, and a PUSHED tag is refused.
+          files=(SKILL.md LICENSE NOTICE)
+          if ! grep -Fq "['LICENSE', 'NOTICE']" ../scripts/build-claude-ai-zips.mjs; then
+            [[ "${EVENT}" != "push" ]] || { echo "::error::scripts/build-claude-ai-zips.mjs of this tag puts no LICENSE and no NOTICE into a ZIP: the room's copy is older than this workflow, so take the overlay's"; exit 1; }
+            files=(SKILL.md); echo "::notice::this tag's own staging script puts no LICENSE and no NOTICE into its ZIPs; they are posted as that tag builds them"
+          fi
           zips=(*.zip)
           [[ ${#zips[@]} -gt 0 ]] || { echo "::error::no ZIP was built"; exit 1; }
           for z in "${zips[@]}"; do
@@ -347,9 +371,9 @@ jobs:
             if [[ -n "$outside" ]]; then
               echo "::error::$z has an entry outside ${name}/ ('$outside'): the ZIP must hold the skill folder itself as its top level (zip the folder, not its contents)"; exit 1
             fi
-            printf '%s\n' "$entries" | grep -Fxq -- "${name}/SKILL.md" || { echo "::error::$z has no ${name}/SKILL.md"; exit 1; }
+            for f in "${files[@]}"; do grep -Fxq -- "${name}/${f}" <<< "$entries" || { echo "::error::$z has no ${name}/${f}"; exit 1; }; done
           done
-          echo "every ZIP holds <name>/SKILL.md as its top level"
+          echo "every ZIP holds under <name>/: ${files[*]}"
 
       - name: Generate SHA256SUMS.txt for the ZIPs
         if: steps.pkg.outputs.package == 'true'
@@ -404,14 +428,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOINTED: ${{ steps.gate.outputs.repoint }}
         run: |
-          if [[ -z "${REPOINTED}" ]]; then
+          # Look first, and create only on gh's own "release not found": a create that is expected to fail says nothing of what is there, and a repeated run must find the Release of the run before it.
+          if [[ -z "${REPOINTED}" ]] && ! seen=$(gh release view "${RELEASE_TAG}" --json tagName --jq .tagName 2>&1); then
+            [[ "${seen}" == 'release not found' ]] || { echo "::error::could not read whether ${RELEASE_TAG} has a Release: ${seen}" >&2; exit 1; }
             gh release create "${RELEASE_TAG}" --verify-tag --draft --title "$(cat release-title.txt)" --notes-file release-body.md --prerelease="$(cat release-prerelease.txt)" || \
-              gh release edit "${RELEASE_TAG}" --title "$(cat release-title.txt)" --notes-file release-body.md --latest="$(cat release-latest.txt)" --prerelease="$(cat release-prerelease.txt)" || \
-              { echo "::error::release create failed AND release edit failed -- this is not the expected already-exists race" >&2; exit 1; }
+              { echo "::error::could not create the draft Release of ${RELEASE_TAG}" >&2; exit 1; }
           else
-            # the re-point step left the launch-form Release carrying this tag as a draft: edit it, never create a second one
+            # A Release carries this tag already (an earlier run's, or the one the re-point step left as a draft): edit it, never create a second one. No --latest: it may be a draft.
             gh release edit "${RELEASE_TAG}" --title "$(cat release-title.txt)" --notes-file release-body.md --prerelease="$(cat release-prerelease.txt)" || \
-              { echo "::error::could not write the derived title and body onto the re-pointed launch-form Release" >&2; exit 1; }
+              { echo "::error::could not write the derived title and body onto the Release of ${RELEASE_TAG}" >&2; exit 1; }
           fi
 
       # RELEASE-PATTERN.md "A Release body is re-read after every write", MUST -- a 200 on the
@@ -439,12 +464,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          rm -f existing-SHA256SUMS.txt
+          rm -f existing-SHA256SUMS.txt release-state.txt
           assets=$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name') || { echo "::error::could not list the assets of the Release of ${RELEASE_TAG} (an API or network failure is not 'no prior SHA256SUMS.txt'); nothing was uploaded"; exit 1; }
+          # The Release's state, read in the same listing step (a failed read fails the step, like the listing): a published Release with no sums is not a first run (decide-upload.mjs reads this file)
+          state=$(gh release view "${RELEASE_TAG}" --json isDraft,assets --jq '[(if .isDraft then "draft" else "published" end), (.assets | length), ([.assets[].name | select(endswith(".zip"))] | length)] | map(tostring) | join(" ")') || { echo "::error::could not read the state of the Release of ${RELEASE_TAG} (a draft or a published one decides whether a missing SHA256SUMS.txt is a first run); nothing was uploaded"; exit 1; }
+          printf '%s\n' "${state}" > release-state.txt
           if printf '%s\n' "${assets}" | grep -qx 'SHA256SUMS.txt'; then
             gh release download "${RELEASE_TAG}" -p 'SHA256SUMS.txt' -O existing-SHA256SUMS.txt --clobber || { echo "::error::SHA256SUMS.txt is on the Release of ${RELEASE_TAG} but could not be downloaded; nothing was uploaded"; exit 1; }
           else
-            echo "no SHA256SUMS.txt on the Release of ${RELEASE_TAG}: a first run for this tag"
+            echo "no SHA256SUMS.txt on the Release of ${RELEASE_TAG}"
           fi
 
       # Measured: zip stores mtimes, so a re-run of a tag whose assets are already
@@ -452,13 +480,13 @@ jobs:
       # sorted, so the same zip program rebuilds the same bytes and the decision is `skip`; a different
       # zip program can still differ, and that red stays the safe outcome (nothing is overwritten; a fully
       # published tag has nothing left to do). A run that died before SHA256SUMS.txt was uploaded
-      # finds no prior file and uploads normally. scripts/lib/asset-upload-mode.mjs has the detail.
+      # finds no prior file and uploads normally while the Release is still a DRAFT; a PUBLISHED Release with no sums is a fail (release-state.txt). scripts/lib/asset-upload-mode.mjs has the detail.
       - name: Decide whether to upload, skip, or fail (a published version must never silently change)
         id: decide
         if: steps.pkg.outputs.package == 'true'
         working-directory: tag-src
         run: |
-          ACTION=$(node ../canon/scripts/decide-upload.mjs dist-claude-ai/SHA256SUMS.txt existing-SHA256SUMS.txt)
+          ACTION=$(node ../canon/scripts/decide-upload.mjs dist-claude-ai/SHA256SUMS.txt existing-SHA256SUMS.txt --state-file release-state.txt)
           echo "action=${ACTION}" >> "$GITHUB_OUTPUT"
 
       - name: Attach ZIPs + SHA256SUMS.txt to the GitHub Release for this tag
@@ -476,19 +504,28 @@ jobs:
         working-directory: tag-src
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANGELOG_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && '../canon/CHANGELOG.md' || '' }}
         run: |
+          # release-latest.txt was derived from the Latest of some steps ago, and the run of another tag may have published since. Read Latest once more and derive the flag again, by the same script
+          # from the same CHANGELOG. A window of one call stays, between this read and the edit below it.
+          if LATEST_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>latest-err.txt); then :
+          elif grep -q 'HTTP 404' latest-err.txt; then LATEST_TAG=''
+          else cat latest-err.txt >&2; echo "::error::could not read the current Latest release; the publish step of ${RELEASE_TAG} did not run, so run it again" >&2; exit 1; fi
+          export LATEST_TAG
+          node ../canon/scripts/release-notes.mjs
           gh release edit "${RELEASE_TAG}" --draft=false --latest="$(cat release-latest.txt)" --prerelease="$(cat release-prerelease.txt)"
           state=$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)
           [[ "${state}" == "false" ]] || { echo "::error::${RELEASE_TAG} is still a draft after the publish step" >&2; exit 1; }
 
       # Keeps
-      # the ZIP assets of the newest stable Release plus ONE previous, prunes the ZIPs (never
+      # the ZIP assets of the newest stable Release plus ONE previous (in a repository of several
+      # packages, two for each package), prunes the ZIPs (never
       # the Release record, never the tag) off everything older. OFF by default -- a room's
       # head opts in per repo via the `PRUNE_OLD_RELEASE_ZIPS` Actions variable (Settings ->
       # Secrets and variables -> Actions -> Variables); nothing here prunes anything until
       # that variable reads exactly "true", checked twice (the `if:` below, and again inside
       # the script itself -- never trust one gate alone for a destructive action).
-      - name: Prune older stable release ZIP assets (kept latest + 1 previous; flag-gated, default OFF)
+      - name: Prune older stable release ZIP assets (kept latest + 1 previous of each package; flag-gated, default OFF)
         if: steps.gate.outputs.post == 'true' && vars.PRUNE_OLD_RELEASE_ZIPS == 'true'
         working-directory: tag-src
         env:

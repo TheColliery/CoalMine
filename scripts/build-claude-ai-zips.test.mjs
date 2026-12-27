@@ -14,7 +14,9 @@ const SCRIPT = path.join(HERE, 'build-claude-ai-zips.mjs');
 const WORKFLOW = path.join(HERE, '..', '.github', 'workflows', 'claude-ai-zips.yml');
 const EPOCH = 1700000000; // 2023-11-14T22:13:20Z
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'zips-test-'));
-test.after(() => fs.rmSync(SANDBOX, { recursive: true, force: true }));
+// The sandbox is removed by an 'exit' handler, registered on the line after it is made, before a write below can throw. test.after is skipped when the run ends early (an uncaught error, a call to
+// process.exit) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too, and there is no test.after here. A process killed from outside (a runner's timeout) runs neither.
+process.once('exit', () => { try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch (e) { process.exitCode = 1; console.error('could not remove ' + SANDBOX + ': ' + e.message); } });
 // Every child runs under named keys and a sandboxed HOME and temp: never the operator's own (a bare spawn inherits them whole) and never Node's
 // fallbacks to them when the keys are absent (os.homedir() reads the account's home, os.tmpdir() the system temp) (the
 // front-door-links test's shape).
@@ -22,7 +24,8 @@ const CHILD_HOME = path.join(SANDBOX, 'home');
 fs.mkdirSync(CHILD_HOME);
 const childEnv = (extra = {}) => ({
   ...Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
-  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME, ...extra,
+  ...extra,
+  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME,
 });
 
 // The two libs the staging script imports are the room's own; these stubs keep this test self-contained.
@@ -30,13 +33,14 @@ const STUB_CAP = "export const frontmatterField = (text, k) => { const m = new R
 const STUB_TRIM = "export const CLAUDE_AI_DESC_CAP = 200;\nexport const trimDescription = (d, cap) => d.slice(0, cap);\n";
 let n = 0;
 
-// a scratch repository: scripts/ with the script under test, plugin/skills/<name>/ with a SKILL.md and whatever `extra(dir)` adds
+// a scratch repository: scripts/ with the script under test, LICENSE and NOTICE at the root, plugin/skills/<name>/ with a SKILL.md and whatever `extra(dir)` adds
 function repo(skills, extra = () => {}) {
   const root = path.join(SANDBOX, 'r' + n++);
   fs.mkdirSync(path.join(root, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(SCRIPT, path.join(root, 'scripts', 'build-claude-ai-zips.mjs'));
   fs.writeFileSync(path.join(root, 'scripts', 'lib', 'desc-cap.mjs'), STUB_CAP);
   fs.writeFileSync(path.join(root, 'scripts', 'lib', 'claude-ai-trim.mjs'), STUB_TRIM);
+  for (const f of ['LICENSE', 'NOTICE']) fs.writeFileSync(path.join(root, f), `the root's ${f}\n`);
   for (const name of skills) {
     const dir = path.join(root, 'plugin', 'skills', name);
     fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
@@ -46,8 +50,8 @@ function repo(skills, extra = () => {}) {
   }
   return root;
 }
-function stage(root, env = {}) {
-  const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(root, 'scripts', 'build-claude-ai-zips.mjs')], {
+function stage(root, env = {}, nodeArgs = []) {
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', ...nodeArgs, path.join(root, 'scripts', 'build-claude-ai-zips.mjs')], {
     cwd: root, encoding: 'utf8', timeout: 60000, env: childEnv(env),
   });
   return r;
@@ -55,12 +59,74 @@ function stage(root, env = {}) {
 const listAll = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [path.join(dir, e.name), ...listAll(path.join(dir, e.name))] : [path.join(dir, e.name)]));
 const rel = (root, p) => path.relative(path.join(root, 'dist-claude-ai'), p).split(path.sep).join('/');
 
-test('control: a plain skill stages SKILL.md and its references, exit 0', () => {
+test('control: a plain skill stages SKILL.md, its references and the two licence files, exit 0', () => {
   const root = repo(['alpha']);
   const r = stage(root);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const files = listAll(path.join(root, 'dist-claude-ai')).filter((p) => fs.statSync(p).isFile()).map((p) => rel(root, p)).sort();
-  assert.deepEqual(files, ['alpha/SKILL.md', 'alpha/references/a.md']);
+  assert.deepEqual(files, ['alpha/LICENSE', 'alpha/NOTICE', 'alpha/SKILL.md', 'alpha/references/a.md']);
+});
+
+test('every staged skill holds the root\'s own LICENSE and NOTICE; where the root lacks one, or holds it empty or as no file, nothing is staged and the old stage stays, exit 1', () => {
+  const root = repo(['alpha', 'beta']);
+  assert.equal(stage(root).status, 0);
+  for (const s of ['alpha', 'beta']) for (const f of ['LICENSE', 'NOTICE']) assert.equal(fs.readFileSync(path.join(root, 'dist-claude-ai', s, f), 'utf8'), `the root's ${f}\n`, s + ' ' + f);
+  for (const f of ['LICENSE', 'NOTICE']) for (const [how, spoil] of Object.entries({ gone: () => {}, empty: (p) => fs.writeFileSync(p, ''), 'a folder': (p) => fs.mkdirSync(p) })) {
+    const bad = repo(['alpha']); fs.mkdirSync(path.join(bad, 'dist-claude-ai')); fs.writeFileSync(path.join(bad, 'dist-claude-ai', 'old'), 'old'); fs.rmSync(path.join(bad, f)); spoil(path.join(bad, f));
+    const r = stage(bad);
+    assert.deepEqual([r.status, r.stderr.trim(), fs.readdirSync(path.join(bad, 'dist-claude-ai'))], [1, `FAIL: the repository root has no ${f} (missing, empty or not a plain file); every skill ZIP carries the root's LICENSE and NOTICE, so nothing was staged.`, ['old']], f + ' ' + how);
+  }
+});
+
+test('a skill with a LICENSE or a NOTICE of its own is staged when it is the root\'s, and refused by name when it says something else: neither text is dropped in silence', () => {
+  const root = repo(['alpha', 'beta'], (dir) => fs.writeFileSync(path.join(dir, 'NOTICE'), dir.endsWith('alpha') ? "the root's NOTICE\n" : 'another notice\n', { mode: 0o444 })); // read-only: the copy keeps the mode, so it cannot be written twice
+  const r = stage(root);
+  assert.deepEqual([r.status, r.stderr.trim()], [1, "FAIL beta: holds a file named NOTICE, which is not the repository root's NOTICE: rename it (the root's goes into every ZIP under that name)"]);
+  assert.match(r.stdout, /^staged alpha /m);
+});
+
+test('a skill that holds a folder named like a licence file, or a licence name in another letter case, is refused in the same words, on every volume', () => {
+  const own = { alpha: (dir) => fs.mkdirSync(path.join(dir, 'LICENSE')), beta: (dir) => fs.writeFileSync(path.join(dir, 'license'), "the root's LICENSE\n"), gamma: (dir) => fs.writeFileSync(path.join(dir, 'LICENSE.md'), 'another name\n') };
+  const r = stage(repo(Object.keys(own), (dir) => own[path.basename(dir)](dir)));
+  const words = (what, f) => `holds ${what}, which is not the repository root's ${f}: rename it (the root's goes into every ZIP under that name)`;
+  assert.deepEqual([r.status, r.stderr.trim().split(/\r?\n/)], [1, ['FAIL alpha: ' + words('a folder named LICENSE', 'LICENSE'), 'FAIL beta: ' + words('a file named license', 'LICENSE')]]);
+  assert.match(r.stdout, /^staged gamma /m);
+});
+
+// The staging copy read each file whole with no bound: a file of any size in a skill folder was read into memory by the build. The bound is a named number of ours (far above any file a skill ships),
+// and a file past it is refused before it is read, the skill fails like a symlink does and the others still stage.
+test('a file past the byte bound is refused before it is read: that skill fails, the others still stage, exit 1; a file of exactly the bound stages', () => {
+  const MAX = Number((/^const MAX_SKILL_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
+  assert.ok(Number.isInteger(MAX) && MAX > 0, 'the bound is a named number');
+  assert.equal(MAX, 33554432, 'the bound is 32 MiB: a change of the number is a decision, so it moves this line in the same commit');
+  const sized = (bytes) => (dir) => { if (!dir.endsWith('alpha')) return; const fd = fs.openSync(path.join(dir, 'references', 'big.bin'), 'w'); try { fs.ftruncateSync(fd, bytes); } finally { fs.closeSync(fd); } };
+  let root = repo(['alpha', 'beta'], sized(MAX + 1));
+  let r = stage(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /FAIL alpha: .*big\.bin is \d+ bytes, past the byte bound of \d+/);
+  assert.ok(fs.existsSync(path.join(root, 'dist-claude-ai', 'beta', 'SKILL.md')), 'the other skill still stages');
+  root = repo(['alpha'], sized(MAX));
+  r = stage(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(fs.statSync(path.join(root, 'dist-claude-ai', 'alpha', 'references', 'big.bin')).size, MAX, 'a file of exactly the bound is copied whole');
+});
+
+// The second refusal: the size the open descriptor reports is under the bound and the read then runs past it (a file that grew after the size check). The child runs with a preload that makes fstatSync report a small size for
+// every regular file, so the size check passes and only the bounded read can refuse; the real file is one byte past the bound.
+test('a file whose reported size is under the bound but whose read runs past it is refused by the read: that skill fails, the others still stage, exit 1', () => {
+  const MAX = Number((/^const MAX_SKILL_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
+  const preload = path.join(SANDBOX, 'fake-size.mjs');
+  fs.writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    'const real = fs.fstatSync;',
+    "fs.fstatSync = (fd, opts) => { const s = real(fd, opts); return new Proxy(s, { get: (t, k) => (k === 'size' ? (typeof t.size === 'bigint' ? 1n : 1) : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) }); };",
+    '',
+  ].join('\n'));
+  const root = repo(['alpha', 'beta'], (dir) => { if (!dir.endsWith('alpha')) return; const fd = fs.openSync(path.join(dir, 'references', 'big.bin'), 'w'); try { fs.ftruncateSync(fd, MAX + 1); } finally { fs.closeSync(fd); } });
+  const r = stage(root, {}, ['--import', pathToFileURL(preload).href]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /FAIL alpha: .*big\.bin is more than \d+ bytes by the read \(it grew after the size check\)/);
+  assert.ok(fs.existsSync(path.join(root, 'dist-claude-ai', 'beta', 'SKILL.md')), 'the other skill still stages');
 });
 
 test('M1: with SOURCE_DATE_EPOCH every staged file and folder carries that mtime, whenever it was built', async () => {
@@ -190,7 +256,7 @@ test('M1 on a runner: two builds of the same tree at different times give byte-i
   const file = path.join(SANDBOX, 'built-alpha.zip');
   fs.writeFileSync(file, first);
   const entries = spawnSync('unzip', ['-Z1', file], { encoding: 'utf8', timeout: 15000, env: childEnv() }).stdout.split('\n').filter(Boolean);
-  assert.deepEqual(entries, ['alpha/SKILL.md', 'alpha/references/a.md'], 'sorted by byte value, no folder entries, no dotfile');
+  assert.deepEqual(entries, ['alpha/LICENSE', 'alpha/NOTICE', 'alpha/SKILL.md', 'alpha/references/a.md'], 'sorted by byte value, no folder entries, no dotfile');
 });
 
 // Two of that room's fixes hold for every room and join the canon (its third, a main-module guard, guards an
@@ -223,6 +289,19 @@ const importProbe = (root) => {
   fs.writeFileSync(probe, `import { pathToFileURL } from 'node:url';\nawait import(pathToFileURL(${JSON.stringify(path.join(root, 'scripts', 'build-claude-ai-zips.mjs'))}).href);\nconsole.log('imported');\nconsole.log('exitCode=' + (process.exitCode ?? 'unset'));\n`);
   return probe;
 };
+
+test('the staged SKILL.md keeps the line ends of its source: Windows ones or Unix ones, never both', () => {
+  for (const eol of ['\r\n', '\n']) {
+    const source = ['---', 'name: alpha', 'description: ' + 'word '.repeat(60), 'license: MIT', '---', '', '# Alpha', ''].join(eol);
+    const root = repo(['alpha'], (dir) => fs.writeFileSync(path.join(dir, 'SKILL.md'), source));
+    const r = stage(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const md = fs.readFileSync(path.join(root, 'dist-claude-ai', 'alpha', 'SKILL.md'), 'utf8');
+    assert.match(md, /^description: "word /m);
+    assert.deepEqual([...new Set(md.match(/\r?\n/g))], [eol]);
+    assert.ok(md.endsWith(['license: MIT', '---', '', '# Alpha', ''].join(eol)), md);
+  }
+});
 
 test('importing the staging script runs nothing: no output of its own, no dist-claude-ai, the importer\'s exit code untouched', () => {
   const root = repo(['alpha']);

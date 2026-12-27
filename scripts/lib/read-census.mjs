@@ -16,11 +16,11 @@ const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 export const ALLOWLIST = {
   'scripts/lib/consistency.mjs': { count: 3, reason: 'conversion owed, T-29q-1: the three reads left are targets.mjs, the README and plugin.json, the same class as the converted ones, not named by pass-3 T-36a-4' },
   'scripts/verify-release-shape.mjs': { count: 3, reason: "canon copy, the .github deputy's" },
-  'scripts/decide-upload.mjs': { count: 2, reason: "canon copy, the .github deputy's" },
-  'scripts/secret-gate.mjs': { count: 1, reason: "canon copy, the .github deputy's" },
+  'scripts/decide-upload.mjs': { count: 3, reason: "canon copy, the .github deputy's; the re-copy at 84b6f393 adds line 59, the Release's state file" },
+  'scripts/lib/wave-run.mjs': { count: 1, reason: "canon copy, the .github deputy's: line 129 reads the floors file, scripts/test-expect.json" },
   'scripts/lib/publish-release.mjs': { count: 1, reason: 'conversion owed, T-29q-1' },
   'scripts/lib/machine-reading.mjs': { count: 1, reason: "canon copy, the .github deputy's" },
-  'scripts/build-claude-ai-zips.mjs': { count: 2, reason: "canon copy, the .github deputy's; 34a re-copy at 3973e88 adds line 75 (readFileSync(fd) of the source file each copy stages, whole with no size cap: courier row for the deputy)" },
+  'scripts/build-claude-ai-zips.mjs': { count: 2, reason: "canon copy, the .github deputy's; lines 203 and 209 at 84b6f393 (the license files compared, each staged SKILL.md read back)" },
 };
 
 // Every .mjs under root/scripts, minus tests and the census itself, as repo-relative posix paths.

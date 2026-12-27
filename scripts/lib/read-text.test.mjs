@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FORMS } from './read-text-forms.mjs';
@@ -48,4 +49,9 @@ test('DECODE_REFUSALS names exactly the four refusals, frozen, the same through 
   assert.deepStrictEqual([...viaRequire.DECODE_REFUSALS], ['too-large', 'utf-16', 'nul-byte', 'not-utf-8']);
   assert.deepStrictEqual([...viaImport.DECODE_REFUSALS], [...viaRequire.DECODE_REFUSALS]);
   assert.ok(Object.isFrozen(viaRequire.DECODE_REFUSALS));
+});
+
+// Two copies of one decoder stand here: hooks/_shared/ ships with the plugin, scripts/lib/ serves the scripts copied from the canon. A fix that reached one alone would leave the other behind.
+test('the decoder beside the canon scripts is the shipped one, byte for byte', () => {
+  assert.ok(fs.readFileSync(LIB).equals(fs.readFileSync(path.join(REPO, 'scripts', 'lib', 'read-text.cjs'))));
 });

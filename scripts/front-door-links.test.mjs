@@ -5,12 +5,35 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { extractLinks, probe, judge, checkFiles, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
+import vm from 'node:vm';
+import * as engine from './lib/front-door-links.mjs';
+import { LINK_HOSTS, VERDICTS } from './lib/link-hosts.mjs';
 
-const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'front-door-links.mjs');
+const { USER_AGENT, probe: probeListed, judge, checkFiles: checkListed, apiRouteOf, viaApi } = engine;
+// The two readers walk a text in loops of their own, and no timer runs inside such a loop: with an ending line gone the file would run until something outside stops it. node:vm ends one, and the test then fails by its name
+const BOX = vm.createContext({ go: null }), RUN = new vm.Script('go()');
+const ending = (read) => (...args) => { BOX.go = () => read(...args); return RUN.runInContext(BOX, { timeout: 20000 }); };
+const extractLinks = ending(engine.extractLinks), proseLines = ending(engine.proseLines);
+
+// Most rows below are about what the engine does with an answer, so they run with every host open (github.com keeps its REST route); the rows on the list itself hand in their own, or the real one.
+const ANY_HOST = { get: (h) => ({ verdict: h === 'github.com' ? 'api' : 'open' }) };
+const probe = (fetchFn, url, o) => probeListed(fetchFn, url, { hosts: ANY_HOST, ...o });
+const checkFiles = (files, o) => checkListed(files, { hosts: ANY_HOST, ...o });
+// The command line file reads the list beside it and takes no other, so it runs from a copy whose list opens this file's own loopback server and nothing more.
+// The real path, because a temp folder can be spelled two ways (a Windows short name, macOS's /private) and some rows below switch the resolving off.
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const COPY_BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-cli-'));
+process.once('exit', () => fs.rmSync(COPY_BOX, { recursive: true, force: true }));
+const COPY = fs.realpathSync.native(COPY_BOX);
+fs.mkdirSync(path.join(COPY, 'lib'));
+for (const f of ['front-door-links.mjs', 'lib/front-door-links.mjs', 'lib/read-text.cjs']) fs.copyFileSync(path.join(HERE, f), path.join(COPY, f));
+const listFor = (hosts) => `export const LINK_HOSTS = new Map(${JSON.stringify(hosts.map(([h, verdict]) => [h, { verdict, read: '2026-01-01' }]))});\n`;
+fs.writeFileSync(path.join(COPY, 'lib', 'link-hosts.mjs'), listFor([]));
+const CLI = path.join(COPY, 'front-door-links.mjs');
 let server; let base; let flakyHits = 0;
 const routes = (req, res) => {
   const u = new URL(req.url, 'http://x');
@@ -37,6 +60,7 @@ before(async () => {
   server = http.createServer(routes);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(path.join(COPY, 'lib', 'link-hosts.mjs'), listFor([[new URL(base).host, 'open'], ['closed.example', 'closed']]));
 });
 after(() => { server.closeAllConnections?.(); server.close(); });
 // No assertion in this file depends on how fast the loopback server answers: a loaded windows runner answered a probe late and the 300 ms clock then in use
@@ -63,6 +87,20 @@ test('extractLinks: markdown links, autolinks and HTML hrefs are read with their
   assert.deepEqual(links.map((l) => [l.url, l.line]), [['https://a.example/tools/x', 2], ['https://b.example/p', 3], ['https://c.example/', 3], ['https://d.example/i.png', 7]]);
   assert.match(links[0].lineText, /publishing soon/);
   assert.deepEqual(extractLinks('```\n[x](https://x.example)\n'), [], 'an unclosed fence hides the rest');
+});
+
+test('extractLinks: an address with no mark around it is a link, cut where GitHub cuts it, and hides no other link', () => {
+  for (const [text, want] of [
+    ['see https://a.example/c. And (https://b.example/d), **http://c.example**', ['https://a.example/c', 'https://b.example/d', 'http://c.example']],
+    ['[r]: https://a.example/x "title"', ['https://a.example/x']],
+    ['> [r]: https://a.example/file.', ['https://a.example/file.']],
+    ['[r]: https://', ['https://']],
+    ['https://a.example/x<br>', ['https://a.example/x']],
+    ['https://a.example/c(d)). https://a.example/?x=1&amp;&quot; <b>https://a.example/e</b>', ['https://a.example/c(d)', 'https://a.example/?x=1']],
+    ['[see https://a.example/1](https://b.example/2) [https://c.example](https://d.example)', ['https://a.example/1', 'https://b.example/2', 'https://d.example']],
+    ['https://a.example/x"href="https://b.example/y"', ['https://a.example/x"href="https://b.example/y', 'https://b.example/y']],
+    ['xhttps://a.example "https://a.example" https://... https://<host>/x https://{host}/x https://*.example/x `https://a.example`', []],
+  ]) assert.deepEqual(extractLinks(text).map((l) => l.url), want, text);
 });
 
 test('probe: follows a chain by hand and reports the final status and URL; a loop, a timeout and an unreadable location are errors, never throws', async () => {
@@ -139,6 +177,13 @@ const run = (args, env = {}) => new Promise((resolve) => {
   child.on('close', (status) => resolve({ status, stdout, stderr }));
 });
 
+test('a link whose address is only http:// or https:// is a finding, in each shape a link has', async () => {
+  const text = '[a](https://)\n![b](http://)\n<https://>\n<a href="http://">x</a>\nthe word https:// alone is no link\n';
+  const r = await checkFiles([{ name: 'x', text }], { ...LONG, fetchFn: () => assert.fail('nothing to fetch') });
+  assert.deepEqual(r.findings.map((f) => [f.line, f.url, f.message]), [[1, 'https://'], [2, 'http://'], [3, 'https://'], [4, 'http://']].map((f) => [...f, 'not a readable URL']));
+  assert.equal(r.links, 4);
+});
+
 test('CLI: FAIL lines name file, line, url and why, the summary line always prints, exit 1 on a finding, 0 on a clean file, 1 on an unreadable file, 64 on a usage error, 0 on -h', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
@@ -149,10 +194,10 @@ test('CLI: FAIL lines name file, line, url and why, the summary line always prin
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.ok(r.stdout.split(/\r?\n/).includes(`FAIL ${bad}:2: ${base}/missing: HTTP 404`), r.stdout);
     assert.match(r.stdout, /:3: .*dropped "x"/);
-    assert.match(r.stdout, /^2 finding\(s\); 5 link\(s\) in 2 file\(s\), 5 fetched$/m);
+    assert.match(r.stdout, /^2 finding\(s\); 5 link\(s\) in 2 of 2 file\(s\), 5 fetched$/m);
     const ok = await run([good]);
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-    assert.match(ok.stdout, /^0 finding\(s\); 3 link\(s\) in 1 file\(s\), 3 fetched$/m);
+    assert.match(ok.stdout, /^0 finding\(s\); 3 link\(s\) in 1 of 1 file\(s\), 3 fetched$/m);
     const skip = await run(['--skip-host=127.0.0.1', good]);
     assert.equal(skip.status, 0); assert.match(skip.stdout, /0 fetched, 3 skipped by host/);
     const missing = await run([path.join(dir, 'nope.md')]);
@@ -178,7 +223,25 @@ const simplify = (links) => links.map((l) => [l.url, l.line]);
 // url only when the old one holds a '(' and is the one-pass url cut at its first ')'. A url with no ')' has no cut.
 const cutAsOld = (url) => { const close = url.indexOf(')'); return close === -1 ? null : url.slice(0, close); };
 const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (old[i][0].includes('(') && old[i][0] === cutAsOld(url))));
-const readersAgree = (text) => sameLinks(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)));
+// The old alternation never read an address with no mark around it, nor one that is only http:// or https://, so such a link more on the one-pass side is left out before the two are compared, and only as often as the line does hold the address that way outside its code spans.
+const bareTimes = (url, line) => { if (/^https?:\/\/$/.test(url)) return Infinity; let times = 0; for (let at = line.indexOf(url); at >= 0; at = line.indexOf(url, at + 1)) if (at === 0 || (/[\s*_~(]/.test(line[at - 1]) && !line.startsWith('](', at - 2))) times++; return times; };
+const marked = (text, old) => {
+  let i = 0;
+  const prose = new Map(proseLines(text).map((l) => [l.n, l.line]));
+  const left = new Map(); // an address of a line -> how often it was left out
+  return simplify(extractLinks(text).filter((l) => {
+    if (i < old.length && sameLinks(simplify([l]), [old[i]])) { i++; return true; }
+    const k = `${l.line} ${l.url}`, n = left.get(k) ?? 0;
+    left.set(k, n + 1);
+    return n >= bareTimes(l.url, prose.get(l.line));
+  }));
+};
+test('the comparison lets no second marked link pass as one with no mark', () => {
+  const text = '[x](https://a.example) [y](https://a.example)', old = simplify(OLD_extractLinks(text)).slice(0, 1);
+  for (const more of ['', ' https://a.example', ' ` https://a.example `']) assert.equal(sameLinks(marked(text + more, old), old), false, more);
+  assert.equal(sameLinks(marked('[x](https://a.example) https://a.example', old), old), true);
+});
+const readersAgree = (text) => { const old = simplify(OLD_extractLinks(text)); return sameLinks(marked(text, old), old); };
 
 // The files the tree-wide comparison reads: what git tracks, so the verdict is the same on every box. A walk of the disk reads every ignored scratch file too (CoalWash: 2,018 markdown files on disk, 19 tracked), and a clone
 // of the same commit then passes on one machine and fails on another. The stated fallback: where the root is no git tree, or git is absent or answers an error, walk the disk (no dot folder, no node_modules). Git's search upward stops at the root's parent (GIT_CEILING_DIRECTORIES), so a root with no .git of its own is not read from the tree around it.
@@ -190,7 +253,7 @@ const markdownToRead = (root) => {
 };
 
 test('the link reader does linear work on the repeated <https:// shapes: steps per character stay bounded, and doubling the text at most doubles the steps', () => {
-  const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n) };
+  const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n), bare: (n) => '(https://x'.repeat(n), bareEnd: (n) => 'https://x' + '&amp;)'.repeat(n) };
   for (const [name, make] of Object.entries(shapes)) {
     const at = (n) => { const c = { steps: 0 }; const text = make(n); extractLinks(text, c); return { chars: text.length, steps: c.steps }; };
     const small = at(1000), big = at(2000);
@@ -230,7 +293,8 @@ test('the one-pass reader returns the same links as the old alternation on every
     let s = '';
     const n = Math.floor(rnd() * 40);
     for (let j = 0; j < n; j++) s += pieces[Math.floor(rnd() * pieces.length)];
-    assert.deepEqual(simplify(extractLinks(s)), simplify(OLD_extractLinks(s)), JSON.stringify(s));
+    const old = simplify(OLD_extractLinks(s));
+    assert.deepEqual(marked(s, old), old, JSON.stringify(s));
   }
 });
 
@@ -329,13 +393,15 @@ test('CLI: a control character in a link is written as its code point on the FAI
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('CLI: a named file past the byte bound, or one that is not a regular file, is a FAIL line, never read', async () => {
-  const bound = Number(/^const MAX_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(CLI, 'utf8'))?.[1]);
-  assert.ok(bound > 0, 'the CLI states its byte bound');
+test('CLI: a named file of exactly the byte bound is read; one past it, or one that is not a regular file, is a FAIL line, never read', async () => {
+  const bound = 4 * 1024 * 1024; // the test's own number: one taken from the CLI would follow a wrong one
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const big = path.join(dir, 'README.md');
-    fs.writeFileSync(big, 'x'.repeat(bound + 1));
+    fs.writeFileSync(big, 'x'.repeat(bound));
+    const at = await run([big]);
+    assert.deepEqual([at.status, at.stdout.trim()], [0, '0 finding(s); 0 link(s) in 1 of 1 file(s), 0 fetched'], at.stderr);
+    fs.appendFileSync(big, 'x');
     const r = await run([big, dir]);
     assert.equal(r.status, 1, r.stdout + r.stderr);
     const lines = r.stdout.split(/\r?\n/);
@@ -414,65 +480,224 @@ test('CLI: a named file whose open lands on another file than its name holds is 
 // GitHub's incident of 2026-11-09 answered anonymous requests 504 for 4.7 minutes while "authenticated requests are unaffected"; the one retry after 2 s did not span it and 17 front-door links went red.
 const apiStub = (web, api) => { const calls = []; return { calls, fetchFn: async (url, init) => { const u = String(url); calls.push({ u, auth: init.headers.authorization }); const s = u.startsWith('https://api.github.com/') ? api(u) : web(u); return { status: s, headers: { get: () => null }, body: null }; } }; };
 const oneLink = (u) => [{ name: 'README.md', text: `[x](${u})\n` }];
-test('checkFiles: a github.com repository or account link that stays 5xx is read through the REST API with the token, sent to the API host only; a 504 that persists stays a finding', async () => {
-  let m = apiStub(() => 504, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, [], 'the REST answer is the page answer');
-  assert.deepEqual(m.calls.map((c) => c.u), ['https://github.com/TheColliery/CoalMine', 'https://github.com/TheColliery/CoalMine', 'https://api.github.com/repos/TheColliery/CoalMine']);
-  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer fake-token'], 'the token reaches the API host only');
-  m = apiStub(() => 504, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, []);
-  assert.equal(m.calls[2].u, 'https://api.github.com/users/TheColliery', 'an account link asks /users/<name>, which answers for an organisation too');
-  m = apiStub(() => 504, () => 404);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/Gone'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.match(r.findings[0].message, /HTTP 404/, 'a repository the API says is not there is a finding');
-  for (const api of [() => 504, () => 403, () => 401]) {
-    m = apiStub(() => 504, api);
-    r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-    assert.match(r.findings[0].message, /HTTP 504/, 'an API that does not answer 2xx or 404 leaves the 504 standing');
+const REPO = 'https://github.com/TheColliery/CoalMine';
+const apiAnswer = (status, { headers = {}, json = {} } = {}) => { const calls = []; return { calls, fetchFn: async (url, init) => { calls.push({ u: String(url), redirect: init.redirect, auth: init.headers.authorization }); return { status, headers: new Headers(headers), body: null, json: async () => json }; } }; };
+const ghCheck = (m, u, o) => checkFiles(oneLink(u), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token', ...o });
+
+test('a github.com link is answered by the REST API and its page is never fetched, with a token and without one', async () => {
+  for (const [u, route] of [[REPO, '/repos/TheColliery/CoalMine'], ['https://github.com/TheColliery', '/users/TheColliery'], [REPO + '/blob/main/README.md#top', '/repos/TheColliery/CoalMine/contents/README.md?ref=main']]) {
+    for (const token of ['fake-token', '']) {
+      const m = apiAnswer(200); const r = await ghCheck(m, u, { token });
+      assert.deepEqual([r.findings, r.notChecked, r.fetched], [[], [], 1]);
+      assert.deepEqual(m.calls.map((c) => [c.u, c.auth]), [['https://api.github.com' + route, token ? 'Bearer fake-token' : undefined]]);
+    }
   }
-  m = apiStub(() => 504, () => 200);
-  // A blob link now has a REST twin (the contents API, tested below), so the deep page without one is an issue
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine/issues/1'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.match(r.findings[0].message, /HTTP 504/, 'a deep page has no REST twin here: its 504 stands');
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'and the API is not asked');
-  m = apiStub(() => 504, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0 });
-  assert.match(r.findings[0].message, /HTTP 504/, 'with no token the behaviour is what it was');
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')));
-  m = apiStub(() => 200, () => 500);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, []);
-  assert.equal(m.calls.length, 1, 'a page that answers is never asked of the API');
 });
 
-// The two guards the review found untested (the host check, redirect:'manual') and the reserved routes -- each is killed by removing it
-test('apiRouteOf and viaApi: only github.com itself is asked, the call never follows a redirect with the token, and a github.com product page is not an account or a repository', async () => {
-  const { apiRouteOf } = await import('./lib/front-door-links.mjs');
-  for (const u of ['https://gist.github.com/a/b', 'https://github.com.evil.example/a/b', 'https://example.com/a/b', 'https://api.github.com/repos/a/b', 'https://raw.githubusercontent.com/a/b']) assert.strictEqual(apiRouteOf(u), null, u);
-  for (const u of ['https://github.com/pricing', 'https://github.com/sponsors/someone', 'https://github.com/orgs/TheColliery', 'https://github.com/topics/ai', 'https://github.com/Settings', 'https://github.com/features/actions']) assert.strictEqual(apiRouteOf(u), null, u);
-  assert.strictEqual(apiRouteOf('https://github.com/TheColliery/CoalMine/'), '/repos/TheColliery/CoalMine', 'a repository link keeps its route, a trailing slash included');
-  assert.strictEqual(apiRouteOf('https://github.com/TheColliery'), '/users/TheColliery');
-  // through checkFiles: a link on a look-alike host or a product page never reaches the API, and the call that does carries redirect:'manual'
-  const seen = [];
-  const fetchFn = async (url, init) => { seen.push({ u: String(url), redirect: init.redirect, auth: init.headers.authorization }); return { status: String(url).startsWith('https://api.github.com/') ? 200 : 504, headers: { get: () => null }, body: null }; };
-  for (const u of ['https://github.com.evil.example/a/b', 'https://github.com/pricing', 'https://github.com/sponsors/someone']) {
-    seen.length = 0;
-    const r = await checkFiles([{ name: 'R.md', text: `[x](${u})\n` }], { fetchFn, retryMs: 0, token: 'fake-token' });
-    assert.match(r.findings[0].message, /HTTP 504/, u);
-    assert.ok(!seen.some((c) => c.u.startsWith('https://api.github.com/')), u + ' is not asked of the API');
+test('the token goes to the one API host only, in a header and never in an address, and no redirect is followed with it', async () => {
+  const m = apiAnswer(301, { headers: { location: 'https://elsewhere.example/' }, json: { has_issues: false } });
+  const r = await checkFiles([{ name: 'R.md', text: [REPO, 'https://github.com.evil.example/a/b', 'https://api.github.com/repos/a/b', 'https://github.com:8443/a/b', 'https://gist.github.com/a'].map((u) => `[x](${u})\n`).join('') }], { fetchFn: async (u, i) => (String(u).startsWith('https://api.github.com/repos/TheColliery') ? m.fetchFn(u, i) : (m.calls.push({ u: String(u), auth: i.headers.authorization }), new Response('x'))), retryMs: 0, token: 'fake-token' });
+  assert.deepEqual([r.findings, r.notChecked.map((x) => [x.what, x.why])], [[], [[REPO, 'the REST API names another address for this page (it has moved), and that one is not asked']]]);
+  const held = m.calls.filter((c) => c.auth);
+  assert.deepEqual(held, [{ u: 'https://api.github.com/repos/TheColliery/CoalMine', redirect: 'manual', auth: 'Bearer fake-token' }]);
+  assert.ok(m.calls.length === 5 && m.calls.every((c) => !c.u.includes('fake-token')), JSON.stringify(m.calls));
+});
+
+test('what the REST API says is what the link gets: a 404, a refused token, a rate limit and a server error are findings, a 403 about the page alone is not checked', async () => {
+  for (const [status, o, message, asked] of [[404, {}, /^HTTP 404$/, 1], [401, {}, /^HTTP 401$/, 1], [429, {}, /^HTTP 429/, 1], [403, { headers: { 'x-ratelimit-remaining': '0' } }, /^HTTP 429/, 1], [403, { headers: { 'retry-after': '60' } }, /^HTTP 429/, 1], [503, {}, /^HTTP 503$/, 2], [408, {}, /^HTTP 408$/, 2]]) {
+    const m = apiAnswer(status, o); const r = await ghCheck(m, REPO);
+    assert.match(r.findings[0]?.message ?? '', message, String(status)); assert.equal(m.calls.length, asked, status + ': only no answer, a 5xx and a 408 are asked twice');
   }
-  seen.length = 0;
-  await checkFiles([{ name: 'R.md', text: '[x](https://github.com/TheColliery/CoalMine)\n' }], { fetchFn, retryMs: 0, token: 'fake-token' });
-  const api = seen.find((c) => c.u.startsWith('https://api.github.com/'));
-  assert.strictEqual(api.redirect, 'manual', 'the token is never sent along a redirect');
-  assert.strictEqual(api.auth, 'Bearer fake-token');
-  assert.ok(seen.filter((c) => c !== api).every((c) => c.auth === undefined), 'the token goes to the API host only');
+  const r = await ghCheck(apiAnswer(403, { headers: { 'x-ratelimit-remaining': '4999' } }), REPO + '/actions/workflows/ci.yml');
+  assert.deepEqual([r.findings, r.notChecked.map((x) => [x.what, x.why])], [[], [[REPO + '/actions/workflows/ci.yml', 'the REST API does not answer for this page (HTTP 403)']]]);
+  const dead = await checkFiles(oneLink(REPO), { retryMs: 0, fetchFn: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); } });
+  assert.equal(dead.findings[0].message, 'no answer (ECONNREFUSED)');
+  const image = await checkFiles([{ name: 'R.md', text: `![ci](${REPO}/actions/workflows/ci.yml/badge.svg)` }], { retryMs: 0, fetchFn: apiAnswer(503).fetchFn });
+  assert.deepEqual([image.findings, image.warnings.length], [[], 1], 'an image keeps its own rule');
+});
+
+test('a page that has moved is not checked, whatever kind of page it is: the API did not answer for it', async () => {
+  for (const status of [301, 302, 307, 308]) for (const page of ['', '/issues', '/wiki', '/blob/main/gone.md', '/pull/5', '/releases/tag/v9']) {
+    const m = apiAnswer(status, { headers: { location: 'https://api.github.com/repositories/1' }, json: { has_issues: false, has_wiki: false } }); const r = await ghCheck(m, REPO + page);
+    if (status === 302) { assert.match(r.findings[0]?.message ?? '', /^HTTP 302$/, page); continue; } // no answer the API documents for a move
+    assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => x.what), m.calls.length], [[], 1, [REPO + page], 1], status + page);
+  }
+});
+
+test('a number is the page the link names only when the API says which kind it is: a pull link to an issue, and an issue link to a pull request, are not checked', async () => {
+  const pr = { number: 5, pull_request: { url: 'x' } }, issue = { number: 5 };
+  for (const [page, json, why] of [['/pull/5', pr, null], ['/issues/5', issue, null], ['/pull/5', issue, 'the REST API says this number is an issue, not a pull request'], ['/issues/5', pr, 'the REST API says this number is a pull request, not an issue'], ['/pull/5', null, 'the REST API says this number is an issue, not a pull request']]) {
+    const m = apiAnswer(200, { json }); const r = await ghCheck(m, REPO + page);
+    assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => [x.what, x.why])], [[], 1, why ? [[REPO + page, why]] : []], page + JSON.stringify(json)); assert.deepEqual(m.calls.map((c) => c.u), ['https://api.github.com/repos/TheColliery/CoalMine/issues/5']);
+  }
+  assert.equal((await ghCheck(apiAnswer(404, { json: {} }), REPO + '/pull/5')).findings[0].message, 'HTTP 404', 'a number that is not there is a finding still');
+  const refused = await ghCheck(apiAnswer(403), REPO + '/pull/5'); assert.deepEqual([refused.fetched, refused.notChecked.length], [1, 1], 'a question that was refused was asked');
+});
+
+test('a page a repository can switch off is a finding when it is switched off, and stands when it is on or the API does not say', async () => {
+  for (const [page, field] of [['issues', 'has_issues'], ['discussions', 'has_discussions'], ['pulls', 'has_pull_requests'], ['wiki', 'has_wiki']]) {
+    const off = await ghCheck(apiAnswer(200, { json: { [field]: false } }), `${REPO}/${page}`);
+    assert.match(off.findings[0]?.message ?? '', new RegExp(`the repository has its ${page} switched off`));
+    for (const json of [{ [field]: true }, {}, null]) assert.deepEqual((await ghCheck(apiAnswer(200, { json }), `${REPO}/${page}`)).findings, []);
+    assert.deepEqual((await ghCheck(apiAnswer(200, { json: { [field]: false } }), REPO)).findings, [], 'the repository itself is not that page');
+  }
+});
+
+test('the address of the private reporting form is answered by the setting that opens it, never by the repository alone', async () => {
+  const FORM = REPO + '/security/advisories/new';
+  const off = apiAnswer(200, { json: { enabled: false } });
+  assert.match((await ghCheck(off, FORM)).findings[0]?.message ?? '', /private reporting form switched off/);
+  assert.deepEqual(off.calls.map((c) => c.u), ['https://api.github.com/repos/TheColliery/CoalMine/private-vulnerability-reporting'], 'one question, and it is that one');
+  for (const json of [{ enabled: true }, {}, null]) assert.deepEqual((await ghCheck(apiAnswer(200, { json }), FORM)).findings, []);
+  assert.match((await ghCheck(apiAnswer(404), FORM)).findings[0]?.message ?? '', /HTTP 404/);
+  const refused = await ghCheck(apiAnswer(403), FORM); assert.deepEqual([refused.findings, refused.notChecked.length], [[], 1], 'a caller the API does not answer: not checked');
+  // a repository that has the name of the setting, or of a page with a number, is a repository
+  assert.deepEqual((await ghCheck(apiAnswer(200, { json: { enabled: false } }), 'https://github.com/TheColliery/private-vulnerability-reporting')).findings, []);
+});
+
+test('a branch with a slash in its name: a file that is not there under the first part is asked again under more of them, and a file that is nowhere is a finding', async () => {
+  const ask = async (page, there) => { const asked = []; const m = async (url) => { asked.push(String(url).replace(/^.*\/contents/, '')); return { status: asked.at(-1) === there ? 200 : 404, headers: new Headers(), body: null, json: async () => null }; }; const r = await checkFiles([{ name: 'README.md', text: REPO + page }], { fetchFn: m, retryMs: 0 }); return [r.findings.length, asked]; };
+  assert.deepEqual(await ask('/blob/feature/x/docs/a.md', '/docs/a.md?ref=feature%2Fx'), [0, ['/x/docs/a.md?ref=feature', '/docs/a.md?ref=feature%2Fx']]);
+  assert.deepEqual(await ask('/tree/feature/x', '?ref=feature%2Fx'), [0, ['/x?ref=feature', '?ref=feature%2Fx']]);
+  assert.deepEqual(await ask('/blob/main/a.md', '/a.md?ref=main'), [0, ['/a.md?ref=main']], 'a page that is there is asked once');
+  assert.deepEqual(await ask('/blob/main/gone.md', ''), [1, ['/gone.md?ref=main']], 'the last part of a file link is its file');
+  assert.deepEqual(await ask('/blob/a/b/c/d/e/f.md', ''), [1, ['/b/c/d/e/f.md?ref=a', '/c/d/e/f.md?ref=a%2Fb', '/d/e/f.md?ref=a%2Fb%2Fc', '/e/f.md?ref=a%2Fb%2Fc%2Fd']]);
+});
+
+test('only a page with a number has its answer read for its kind: a repository that is named issues has not', async () => {
+  for (const [page, reads] of [['TheColliery/issues/blob/main/README.md', 0], ['TheColliery/issues/pull/7', 1], ['TheColliery/issues', 0]]) {
+    let n = 0; const m = async () => ({ status: 200, headers: new Headers(), body: null, json: async () => { n++; return { pull_request: {} }; } });
+    const r = await checkFiles([{ name: 'README.md', text: 'https://github.com/' + page }], { fetchFn: m, retryMs: 0 });
+    assert.deepEqual([n, r.findings, r.notChecked], [reads, [], []], page);
+  }
+});
+
+test('apiRouteOf: each kind of github.com page has the route that answers for it, and a page with no twin has none and is not checked', async () => {
+  const R = '/repos/TheColliery/CoalMine';
+  for (const [page, route] of [['', R], ['/', R], ['/issues', R], ['/issues/new/choose', R], ['/discussions', R], ['/wiki', R], ['/pulls', R], ['/actions', R], ['/releases', R], ['/security', R], ['/security/policy', R], ['/security/advisories', R], ['/security/advisories/new', R + '/private-vulnerability-reporting'],
+    ['/network/members', R], ['/stargazers', R], ['/graphs/contributors', R], ['/issues/new', R], ['/network/dependencies', R], ['/issues/42', R + '/issues/42'], ['/issues/42/', R + '/issues/42'], ['/pull/42', R + '/issues/42'], ['/releases/latest', R + '/releases/latest'], ['/releases/tag/v1.0.0', R + '/git/ref/tags/v1.0.0'],
+    ['/tree/main', R + '/contents?ref=main'], ['/tree/main/docs/a', R + '/contents/docs/a?ref=main'], ['/blob/main/docs/My%20File.md?plain=1#L3', R + '/contents/docs/My%20File.md?ref=main'], ['/commit/0123abc', R + '/commits/0123abc'],
+    ['/actions/workflows/ci.yml', R + '/actions/workflows/ci.yml'], ['/actions/workflows/ci.yml/badge.svg?branch=main', R + '/actions/workflows/ci.yml'], ['/security/advisories/GHSA-abcd-1234-efgh', R + '/security-advisories/GHSA-abcd-1234-efgh']]) assert.strictEqual(apiRouteOf(REPO + page), route, page);
+  const none = [...['/discussions/7', '/wiki/Home', '/compare/a...b', '/releases/download/v1/x.zip', '/blob/main', '/blob', '/tree', '/commit/xyz', '/constructor', '/settings/x', '/security/dependabot',
+    // a tail behind a page the API answers for is another page: nobody was asked about it
+    '/pull/42/files', '/pull/42/not-a-tab', '/issues/42/this-page-does-not-exist', '/issues/new/x', '/issues/new/choose/x', '/network/members/x', '/network/dependencies/x', '/graphs/contributors/x', '/security/policy/x', '/security/advisories/new/x',
+    '/security/advisories/GHSA-abcd-1234-efgh/x', '/releases/latest/x', '/commit/0123abc/x', '/actions/workflows/ci.yml/x', '/actions/workflows/ci.yml/badge.svg/x', '/issues/x', '/wiki/x/y', '/pulls/x', '/stargazers/x'].map((p) => REPO + p),
+    'https://github.com/', 'https://github.com/pricing', 'https://github.com/sponsors/someone', 'https://github.com/orgs/TheColliery', 'https://github.com/topics/ai', 'https://github.com/Settings', 'https://github.com/a/...', 'https://github.com/a_b',
+    'https://gist.github.com/a/b', 'https://github.com.evil.example/a/b', 'https://example.com/a/b', 'https://api.github.com/repos/a/b', 'https://raw.githubusercontent.com/a/b'];
+  for (const u of none) assert.strictEqual(apiRouteOf(u), null, u);
+  const m = apiAnswer(200); const r = await ghCheck(m, REPO + '/discussions/7');
+  assert.deepEqual([m.calls, r.findings, r.fetched, r.notChecked], [[], [], 0, [{ file: 'README.md', line: 1, url: REPO + '/discussions/7', what: REPO + '/discussions/7', why: 'the REST API has no answer for this kind of page' }]]);
+});
+
+// ---- the list of hosts that were read ----
+const list = (o) => new Map(Object.entries(o).map(([h, verdict]) => [h, { verdict, read: '2026-01-01' }]));
+test('only a host on the list is asked: an unread and a closed one are named as not checked, never fail the run, and a broken link on an open host still does', async () => {
+  const asked = []; const text = ['https://open.example/gone', 'https://unread.example/a', 'https://unread.example/b', 'https://closed.example/x', 'https://sub.open.example/x', 'https://open.example:8443/x', 'https://own.example/ok'].map((u) => `[x](${u})`).join('\n');
+  const r = await checkListed([{ name: 'R.md', text }], { hosts: list({ 'open.example': 'open', 'own.example': 'own', 'closed.example': 'closed', 'odd.example': 'maybe' }), retryMs: 0, fetchFn: async (u) => { asked.push(String(u)); return new Response('x', { status: String(u).endsWith('/gone') ? 404 : 200 }); } });
+  assert.deepEqual(asked, ['https://open.example/gone', 'https://own.example/ok']);
+  assert.deepEqual(r.findings.map((f) => [f.url, f.message]), [['https://open.example/gone', 'HTTP 404']]);
+  assert.deepEqual(r.notChecked.map((x) => [x.line, x.what, x.why]), [[2, 'unread.example', 'this host has not been read'], [3, 'unread.example', 'this host has not been read'], [4, 'closed.example', 'this check does not ask this host'],
+    [5, 'sub.open.example', 'this host has not been read'], [6, 'open.example:8443', 'this host has not been read']]);
+  assert.equal(r.fetched, 2);
+  const odd = await checkListed(oneLink('https://odd.example/'), { hosts: list({ 'odd.example': 'maybe' }), fetchFn: () => assert.fail('a verdict nobody knows opens nothing') });
+  assert.equal(odd.notChecked.length, 1);
+});
+
+test('a redirect is a new host and meets the same list: into an unread or closed host it is not followed, into github.com the REST API answers it', async () => {
+  const hosts = list({ 'open.example': 'open', 'closed.example': 'closed', 'github.com': 'api' });
+  for (const to of ['https://unread.example/x', 'https://closed.example/x', 'http://169.254.169.254/x']) {
+    const asked = []; const r = await checkListed(oneLink('https://open.example/x'), { hosts, retryMs: 0, fetchFn: async (u) => { asked.push(String(u)); return new Response(null, { status: 302, headers: { location: to } }); } });
+    assert.deepEqual([asked, r.findings, r.notChecked[0]?.what, r.fetched], [['https://open.example/x'], [], new URL(to).host, 1], to);
+  }
+  for (const [status, message] of [[200, undefined], [404, 'HTTP 404 after a redirect to https://github.com/TheColliery']]) {
+    const asked = []; const r = await checkListed(oneLink('https://open.example/'), { hosts, retryMs: 0, token: 'fake-token', fetchFn: async (u, i) => { asked.push([String(u), i.headers.authorization]); return String(u).startsWith('https://api.') ? new Response('{}', { status }) : new Response(null, { status: 302, headers: { location: 'https://github.com/TheColliery' } }); } });
+    assert.deepEqual([asked, r.findings[0]?.message], [[['https://open.example/', undefined], ['https://api.github.com/users/TheColliery', 'Bearer fake-token']], message]);
+  }
+});
+
+test('a redirect into a github.com page the REST API has no answer for is one fetch, and the link is not checked', async () => {
+  const r = await checkListed(oneLink('https://open.example/'), { hosts: list({ 'open.example': 'open', 'github.com': 'api' }), fetchFn: async () => new Response(null, { status: 302, headers: { location: REPO + '/discussions/7' } }) });
+  assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => x.what)], [[], 1, [REPO + '/discussions/7']]);
+});
+
+const robotsHash = (text) => createHash('sha256').update(text).digest('hex');
+test('a host whose line keeps the hash of a robots file is asked only while the file is that one, read once a run before the first question', async () => {
+  const FILE = 'Sitemap: https://kept.example/sitemap.xml\n'; const row = { verdict: 'open', read: '2026-01-01', robots: robotsHash(FILE) };
+  const go = async (robots, text = '[a](https://kept.example/a) [b](https://kept.example/b) [c](https://open.example/c)', o = {}) => { const asked = []; const r = await checkListed([{ name: 'R.md', text }], { hosts: new Map([['kept.example', row], ['open.example', { verdict: 'open', read: '2026-01-01' }]]), retryMs: 0, fetchFn: async (u, init) => {
+    asked.push([String(u), init.redirect, init.headers['user-agent'] === USER_AGENT]); if (String(u).endsWith('/robots.txt')) return robots(); return o.answer ? o.answer(String(u)) : new Response('x'); } }); return { asked: asked.map(([u]) => u), manual: asked.every(([, r, a]) => r === 'manual' && a), r }; };
+  const ROBOTS = 'https://kept.example/robots.txt', NOTE = 'the robots file of this host is not the one it was read with, or did not answer';
+  const same = await go(() => new Response(FILE)); assert.deepEqual([same.asked, same.manual, same.r.notChecked, same.r.findings, same.r.fetched], [[ROBOTS, 'https://kept.example/a', 'https://kept.example/b', 'https://open.example/c'], true, [], [], 3]);
+  for (const [name, robots] of Object.entries({ longer: () => new Response(FILE + '\n'), 'a rule': () => new Response('User-agent: *\nDisallow: /\n'), empty: () => new Response(''), gone: () => new Response(FILE, { status: 404 }), moved: () => new Response(null, { status: 301, headers: { location: '/r.txt' } }), 'an error': () => new Response(FILE, { status: 503 }), 'no answer': () => { throw new TypeError('fetch failed'); },
+    'a body that breaks off': () => new Response(new ReadableStream({ pull(c) { c.error(new Error('cut')); } })), 'a body with no end': () => new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(65536)); } })) })) {
+    const x = await go(robots); assert.deepEqual([x.asked, x.r.findings, x.r.notChecked.map((n) => [n.what, n.why])], [[ROBOTS, 'https://open.example/c'], [], [['kept.example', NOTE], ['kept.example', NOTE]]], name);
+  }
+  // a redirect into the host meets the same question
+  const hop = await go(() => new Response('other'), '[c](https://open.example/c)', { answer: () => new Response(null, { status: 302, headers: { location: 'https://kept.example/a' } }) });
+  assert.deepEqual([hop.asked, hop.r.notChecked.map((n) => n.what)], [['https://open.example/c', ROBOTS], ['kept.example']]);
+});
+
+test('the list itself: every host is written as a URL parser writes it, with a known verdict and the day it was read; the REST API answers for github.com and for nothing else', () => {
+  for (const [host, v] of LINK_HOSTS) {
+    assert.equal(new URL(`https://${host}/`).host, host); assert.ok(VERDICTS.includes(v.verdict), host);
+    assert.match(v.read, /^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/); assert.equal(new Date(v.read + 'T00:00:00Z').toISOString().slice(0, 10), v.read, host);
+    assert.ok(v.robots === undefined || (v.verdict === 'open' && /^[0-9a-f]{64}$/.test(v.robots)), host + ': the hash of a robots file, on an open line only');
+  }
+  assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.verdict === 'api').map(([h]) => h), ['github.com']);
+  for (const h of ['kolwen.com', 'thecolliery.org']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'own', h);
+  for (const [h, v] of LINK_HOSTS) if (v.verdict === 'own') assert.match(h, /^(?:[a-z0-9-]+\.)*(?:kolwen\.com|thecolliery\.org)$/, h + ': the pages of the house stand on its own two names');
+  assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.robots).map(([h]) => h), ['opensource.guide'], 'the one host that is open only while its robots file is the one that was read');
+});
+
+// The hosts a reading closed, by name: one word changed in the list would open one of them with every other row green. A host leaves this row only with the reading that opened it.
+test('the list holds each host that a reading closed as closed', () => {
+  for (const h of ['developers.cloudflare.com', 'docs.github.com', 'img.shields.io', 'www.bestpractices.dev', 'www.gitbook.com']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'closed', h);
+});
+
+
+test('the engine and the command line use the list beside them when they are handed no other', async () => {
+  const r = await checkListed(oneLink('https://not-a-listed-host.example/'), { fetchFn: () => assert.fail('asked') });
+  assert.equal(r.notChecked.length, 1);
+  const p = await probeListed(() => assert.fail('asked'), 'https://not-a-listed-host.example/');
+  assert.equal(p.notAsked, 'this host has not been read');
+});
+
+test('CLI: the summary counts a named file that cannot be read among the files it was given', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const f = path.join(dir, 'README.md');
+    fs.writeFileSync(f, 'words only\n');
+    const r = await run([f, path.join(dir, 'nope.md')]);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim().split(/\r?\n/).at(-1), '1 finding(s); 0 link(s) in 1 of 2 file(s), 0 fetched');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI: a link that is not checked is one NOTE line per host, counted in the summary and in the count notice, and leaves the exit 0', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const f = path.join(dir, 'README.md');
+    fs.writeFileSync(f, `[a](${base}/ok)\n![b](https://closed.example/b.svg) ![c](https://closed.example/c.svg)\n[d](https://unread.example/)\n`);
+    const r = await run([f], { GITHUB_ACTIONS: 'true' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['::notice title=front-door-links-count::0 finding(s), 0 warning(s), 3 not checked',
+      `NOTE not checked: closed.example: this check does not ask this host (2 link(s), the first at ${f}:2: https://closed.example/b.svg)`,
+      `NOTE not checked: unread.example: this host has not been read (1 link(s), the first at ${f}:3: https://unread.example/)`,
+      '0 finding(s); 4 link(s) in 1 of 1 file(s), 1 fetched, 3 not checked']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI: many links into one host are grouped in work that grows with them, not with their square', async () => {
+  const src = fs.readFileSync(new URL('./front-door-links.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const step = /    for \(const x of r\.notChecked\) ([^\n]+)\n/.exec(src); assert.ok(step, 'the grouping step is one line of the command');
+  // the step itself, over a list whose copies are counted: a copy of a group reads each link in it again
+  let reads = 0; class Counted extends Array { *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) { reads++; yield this[i]; } } }
+  const groups = new Map(); const set = groups.set.bind(groups); groups.set = (k, v) => set(k, Counted.from({ length: v.length }, (_, i) => v[i]));
+  const group = new Function('groups', 'x', step[1]); for (let i = 0; i < 300; i++) group(groups, { what: 'h.example', why: 'w', i });
+  assert.deepEqual([groups.size, [...groups.values()][0].length, reads <= 601], [1, 300, true], `${reads} reads for 300 links`);
 });
 
 // 2026-11-17 (the m5 review): the list is ours and incomplete, a real organisation called community must keep its REST fallback, and the four routes the review named are reserved. Red-first: against the
-// The names list and community are reserved, and home, mcp, sitemap and status are not.
+// list before that review community is reserved, and home, mcp, sitemap and status are not.
 test('apiRouteOf: github.com/community is an organisation (asked of the API), and /home, /mcp, /sitemap and /status are product pages (not asked); the list says it is ours -- RED before 2026-11-17', async () => {
   const { apiRouteOf, RESERVED_ROUTES } = await import('./lib/front-door-links.mjs');
   assert.strictEqual(apiRouteOf('https://github.com/community'), '/users/community');
@@ -480,35 +705,6 @@ test('apiRouteOf: github.com/community is an organisation (asked of the API), an
   for (const u of ['https://github.com/home', 'https://github.com/mcp', 'https://github.com/sitemap', 'https://github.com/status', 'https://github.com/status/incidents']) assert.strictEqual(apiRouteOf(u), null, u);
   assert.ok(!RESERVED_ROUTES.has('community'));
   assert.match(fs.readFileSync(new URL('./lib/front-door-links.mjs', import.meta.url), 'utf8'), /THE LIST IS OURS AND INCOMPLETE/, 'the code says whose list it is');
-});
-
-// Run 45182146410 went red on 24 github.com/<owner>/<repo>/blob/<ref>/<path> links that answered 503 to the runner while every file was there
-// (the re-run went green). A blob link that stays 5xx after the retry is now asked of the contents API, the same rails as the repository fallback.
-test('checkFiles: a github.com blob link that stays 5xx is read through the contents API at its ref, with the token on the API host only', async () => {
-  const { apiRouteOf } = await import('./lib/front-door-links.mjs');
-  let m = apiStub(() => 503, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, [], 'the contents answer is the page answer');
-  assert.deepEqual(m.calls.map((c) => c.u), ['https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md', 'https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md',
-    'https://api.github.com/repos/TheColliery/.github/contents/benchmarks/CoalMine/RESULTS.md?ref=main'], 'the ordinary check runs first, twice, then the API');
-  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer fake-token'], 'the token reaches the API host only');
-  m = apiStub(() => 503, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/DOC-PATTERN.md#platform-tiers'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, []);
-  assert.equal(m.calls[2].u, 'https://api.github.com/repos/TheColliery/.github/contents/DOC-PATTERN.md?ref=main', 'the fragment is the page, not the file');
-  assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/main/docs/My%20File.md?plain=1'), '/repos/a/b/contents/docs/My%20File.md?ref=main', 'the path stays encoded, the page query is dropped');
-  for (const u of ['https://github.com/a/b/blob/main', 'https://github.com/a/b/blob', 'https://github.com/pricing/b/blob/main/x.md']) assert.strictEqual(apiRouteOf(u), null, u + ' names no file');
-});
-
-test('checkFiles: a blob link to a missing file stays a finding: the contents API 404 is the answer, and a page that answers 404 is never asked of the API', async () => {
-  let m = apiStub(() => 503, () => 404);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.equal(r.findings.length, 1);
-  assert.match(r.findings[0].message, /HTTP 404/, 'the file is not there');
-  m = apiStub(() => 404, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.match(r.findings[0].message, /HTTP 404/);
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'a 404 is not transient, so the API is not asked');
 });
 
 // A badge image says nothing about
@@ -572,13 +768,22 @@ test('checkFiles: the pause before a 408 is retried is one retryMs, the same as 
     assert.deepEqual(asked, [7777], `${first}: one pause of retryMs before the one retry`);
   }
 });
-test('checkFiles: with no sleepFn the retry still waits on a timer: a shorter one armed at the first fetch has fired by the second', async () => {
+// The timers are the runner's mock, so the default pause is read to the millisecond and costs no wall time.
+test('checkFiles: with no sleepFn the retry waits on a timer of exactly retryMs: one millisecond short of it there is no second fetch', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const m = sequenceFor(503, 200);
-  let shorter = false;
-  const atCall = [];
-  const fetchFn = (...args) => { if (!atCall.length) setTimeout(() => { shorter = true; }, 1); atCall.push(shorter); return m.fetchFn(...args); };
-  await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn, retryMs: 20 });
-  assert.deepEqual(atCall, [false, true], 'the pause is a timer of retryMs, not a bare tick');
+  let fetches = 0;
+  const fetchFn = (...args) => { fetches++; return m.fetchFn(...args); };
+  const done = checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn, retryMs: 7777 });
+  await settle();
+  assert.equal(fetches, 1, 'the pause is a timer, not a bare tick');
+  t.mock.timers.tick(7776);
+  await settle();
+  assert.equal(fetches, 1, 'the pause is not shorter than retryMs');
+  t.mock.timers.tick(1);
+  await done;
+  assert.equal(fetches, 2);
 });
 test('checkFiles: a 408 on a LINK is a finding whichever host names it, a badge host included; only an IMAGE of that host is a warning', async () => {
   const m = sequenceFor(408, 408, 99);
@@ -586,17 +791,6 @@ test('checkFiles: a 408 on a LINK is a finding whichever host names it, a badge 
   assert.equal(r.findings.length, 1);
   assert.match(r.findings[0].message, /^HTTP 408/);
   assert.deepEqual(r.warnings, []);
-});
-test('checkFiles: a 408 from a github.com link does not open the REST fallback, which answers no answer and a 5xx only; a 504 on the same link still does', async () => {
-  let m = apiStub(() => 408, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')), [], 'the API was not asked');
-  assert.equal(r.findings.length, 1);
-  assert.match(r.findings[0].message, /^HTTP 408/);
-  m = apiStub(() => 504, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.equal(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')).length, 1, 'a 5xx is still answered through the API');
-  assert.deepEqual(r.findings, []);
 });
 test('checkFiles: a 429 is asked once and never retried, an image of that host a warning and a link a finding (the header says so; a retry would hammer a host that asked for room)', async () => {
   let m = sequenceFor(429, 200, 99);
@@ -610,6 +804,90 @@ test('checkFiles: a 429 is asked once and never retried, an image of that host a
   assert.equal(r.findings.length, 1);
   assert.match(r.findings[0].message, /rate limited/);
 });
+test('extractLinks: the address of a reference is an image when every use of it is a picture', () => {
+  const kind = (text) => extractLinks(`${text}\n\n[r A]: https://a.example/x.png`).map((l) => l.image);
+  assert.deepEqual(['![alt][r a]', '![R  a][]', '![r a]', '[![alt][r a]](#top)', '[text][r a]', '![alt][r a] and [r a]', '[r a] and ![alt][r a]', 'no use'].map(kind), [[true], [true], [true], [true], [false], [false], [false], [false]]);
+});
+
+test('extractLinks: an escaped bang before a use of a reference is text, so the use is a link', () => {
+  const B = String.fromCharCode(92); const kind = (text) => extractLinks(`${text}\n\n[r a]: https://a.example/x.png`).map((l) => l.image);
+  assert.deepEqual([B + '![alt][r a]', B + B + '![alt][r a]', B + '![r a]', B + B + B + '![r a][]'].map(kind), [[false], [true], [false], [false]]);
+});
+
+test('extractLinks: an address inside the title of a link, a picture or a definition is part of the title, and the links after it are read', () => {
+  const urls = (text) => extractLinks(text).map((l) => l.url); const A = 'https://a.example/x', N = 'https://b.example/next';
+  for (const t of ['"see https://t.example/gone"', "'see https://t.example/gone'", '(see https://t.example/gone)', '"a \\" b https://t.example/gone"', '"[x](https://t.example/gone)"', '"<https://t.example/gone>"']) {
+    assert.deepEqual(urls(`[x](${A} ${t}) and [y](${N})`), [A, N], t); assert.deepEqual(urls(`![x](${A}  ${t} )\n${N}`), [A, N], t); assert.deepEqual(urls(`[r]: ${A} ${t}`), [A], t);
+    assert.deepEqual(urls(`[x](<${A}> ${t}) and [y](${N})`), [A, N], t); assert.deepEqual(urls(`[r]: <${A}> ${t}`), [A], t);
+  }
+  // a title belongs to a link or a picture that is one: behind a ] that closes nothing, an escaped bracket, a link around a link, or an address no link can have, its words are text
+  for (const t of [`](${A} "see ${N}")`, `a](<${A}> "see ${N}")`, `\\[x](${A} "see ${N}")`, `[x\\](${A} "see ${N}")`, `[x\\](<${A}> "see ${N}")`, `[x](${A}( "see ${N}")`, `[o [i](rel) o](${A} "see ${N}")`, `[o [i](rel) o](<${A}> "see ${N}")`, `([x] <${A}> "see ${N}")`]) assert.deepEqual(urls(t), [t.includes('( ') ? A + '(' : A, N], t);
+  // and these are links and pictures still
+  for (const t of [`[o ![i](rel) o](${A} "see ${N}")`, `![o [i](rel) o](${A} "see ${N}")`, `[i](rel) [x](${A} "see ${N}")`, `[o [i] o](${A} "see ${N}")`, `\\\\[x](${A} "see ${N}")`, `[x\\]](${A} "see ${N}")`, `[a [b](rel)] [x](${A} "see ${N}")`]) assert.deepEqual(urls(t), [A], t);
+  // a reference that is defined on the page is a link too, in its three forms, so a link around it is none; one that is not defined is text
+  const page = (t, name = 'i') => urls(`${t}\n\n[${name}]: rel`);
+  for (const t of ['[i][r]', '[i][]', '[i]', '[I]', '[a [b] c][r]', '[![x](rel)][r]', '[ i ]'].flatMap((x) => [`[o ${x} o](${A} "see ${N}")`, `[o ${x} o](<${A}> "see ${N}")`, `[o ${x}](${A} "see ${N}")`])) assert.deepEqual(page(t, /\[r\]/.test(t) ? 'r' : 'i'), [A, N], t);
+  assert.deepEqual(page(`[a][i](${A} "see ${N}")`), [A, N], 'the parenthesis behind a reference is text'); assert.deepEqual(page(`[o [a  B][] o](${A} "see ${N}")`, 'A b'), [A, N], 'a name in other letters and spaces');
+  for (const t of ['[i][s]', '[s]', '![i][r]', '![i]', '\\[i\\]', '[i\\]', '[a]', '[]'].map((x) => `[o ${x} o](${A} "see ${N}")`)) assert.deepEqual(page(t, /\[r\]/.test(t) ? 'r' : 'i'), [A], t);
+  assert.deepEqual(page(`[i] and [x](${A} "see ${N}")`), [A], 'a reference beside a link is not in it'); assert.deepEqual(page(`[z [o [q] i] o](${A} "see ${N}")`), [A], 'what stands behind a bracket is no name'); assert.deepEqual(page(`![o [i] o](${A} "see ${N}")`), [A], 'a picture may hold one'); assert.deepEqual(page(`[a][s](${A} "see ${N}")`), [A], 'a name that is not defined');
+  const work = (n) => { const c = { steps: 0 }; extractLinks('['.repeat(n) + 'i' + ']'.repeat(n), c); return c.steps; };
+  assert.ok(work(4000) < 5 * 4000, 'brackets in brackets are read in one pass');
+  // what is no title hides nothing
+  assert.deepEqual(urls(`<${A}> "see ${N}"`), [A, N]); assert.deepEqual(urls(`as in (<${A}> "see ${N}")`), [A, N]);
+  assert.deepEqual(urls(`[x](${A} "see ${N}" two)`), [A, N], 'words behind the title: no link, so its text is text'); assert.deepEqual(urls(`[r]: ${A} "see ${N}" two`), [A, N], 'the same behind a definition');
+  assert.deepEqual(urls(`[x](${A}) "see ${N}"`), [A, N]); assert.deepEqual(urls(`[x](${A} "never closed ${N}`), [A, N]); assert.deepEqual(urls(`[x](${A} "one" two ${N})`), [A, N]); assert.deepEqual(urls(`[r]: ${A} "one" ${N}`), [A, N]);
+});
+
+test('extractLinks: a definition is one only when it is whole, and an inner link makes the one around it none only when it is whole', () => {
+  const A = 'https://a.example/x', N = 'https://b.example/next', urls = (text) => extractLinks(text).map((l) => l.url), title = `(${A} "see ${N}")`;
+  const around = (def, name = 'i') => urls(`[o [${name}] o]${title}\n\n${def}`);
+  // whole, in the forms a definition has: its name, its address and its title may each run over the end of a line
+  for (const [def, name] of [['[i]: rel'], ['[i]: <a b>'], ['[i]:\nrel'], ["[i]: rel 'a title'"], ['[i]: rel "a\ntitle"'], ['[i]: rel\n"a title" and more'], ['> [i]: rel'], ['   [i]: rel  '], ['[two\nwords]: rel', 'two words'], ['[two\n  words]:\n  rel', 'Two  words'], ['> [two\n> words]: rel', 'two words']]) assert.deepEqual(around(def, name), [A, N], JSON.stringify(def));
+  // and what only opens like one: words behind the address, nothing at all, a name that never closes, an empty name, a footnote
+  for (const [def, name] of [['[i]: rel broken'], ['[i]:'], ['[i]:\n\nrel'], ['[i]: <a'], ['[i]: rel "never closed'], ['[i] : rel'], ['[i\n\n]: rel'], ['[^i]: rel', '^i'], ['text [i]: rel']]) assert.deepEqual(around(def, name), [A], JSON.stringify(def));
+  // a title that runs past the lines read with its first one is taken for whole, unless its paragraph ends there
+  for (const [a, z] of ['""', "''", '()']) { assert.deepEqual(around(`[i]: rel ${a}one\ntwo\nthree\nfour\nfive${z}`), [A, N], a); assert.deepEqual(around(`[i]: rel ${a}one\ntwo\nthree\nfour\n\nfive${z}`), [A], a + ' a blank line in it'); }
+  // a clock, because no count sees a pattern go back: this run of blanks took five seconds when two parts of the pattern could share it, and takes milliseconds now
+  for (const t of ['[i]:' + ' '.repeat(60000), '[i]:' + '\t'.repeat(60000) + '\n' + ' '.repeat(60000)]) { const from = performance.now(); extractLinks(t); const ms = performance.now() - from; assert.ok(ms < 2000, `${t.length} characters took ${Math.round(ms)} ms`); }
+  const inner = (x) => urls(`[o ${x} o]${title}`);
+  for (const x of ['[i](rel)', '[i]()', '[i]( rel )', '[i](<a b>)', '[i](rel "t")', '[i](a(b)c)', '[i](a\\)b)']) assert.deepEqual(inner(x), [A, N], x);
+  for (const x of ['[i](unfinished', '[i](a b)', '[i](<a b)', '[i](rel "t)', '[i](a(b)', '[i](rel "t" u)', '[i](' + '('.repeat(33) + ')'.repeat(33) + ')']) assert.deepEqual(inner(x), [A], x);
+  assert.deepEqual(urls(`${title.slice(1, -1)} [o [i](rel`), [A, N], 'an end of line in an open link hides nothing');
+  const work = (piece) => { const c = { steps: 0 }; extractLinks(piece.repeat(4000), c); return c.steps / (piece.length * 4000); }; // steps for each character
+  for (const piece of ['[i](', '[i](<', '[i](a "', '[i](a (', '[i](a(b', '[i]:', '[i\n']) assert.ok(work(piece) <= 80, piece + ' ' + work(piece));
+});
+
+test('extractLinks: an indented code block is code, and a line that goes on with a paragraph is not', () => {
+  const U = 'https://ex.test/a', urls = (text) => extractLinks(text).map((l) => l.url);
+  for (const t of [`    ${U}`, `text\n\n    ${U}`, `text\n\n\t${U}`, `text\n\n    one\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
+  // a sample in an item, and one with no blank line before it, is read as text, so that no link is lost to a paragraph that is still open
+  for (const t of [`# head\n    ${U}`, `- a\n\n      ${U}`, `-     ${U}`, `\`\`\`\nx\n\`\`\`\n    ${U}`, `---\n    ${U}`, `-   text\n# head\n\n    ${U}`, `-   text\n    \`\`\`\n    x\n    \`\`\`\ntext\n\n    ${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+  // a link that a reader sees behind a quote, HTML or a footnote in an item -- each lost by one reader or another before 2026-12-25
+  for (const t of [`- a\n<b>bold</b> goes on\n\n  second\n\n    ${U}`, `* a\n<br>\n\n    ${U}`, `- > in\nmore\n\n     ${U}`, `[^1]: note\n\n    ${U}`, `> quote\n- item\n  # Heading\noutside\n\n    ~~~\n\n  ${U}`, `<pre>\n\n    ${U}\n</pre>`, `<pre>\n\n    </pre> ${U}`, `<!-- a\n\nb -->\n    ${U}`,
+    `<pre>\n<!-- a -->\n\n    ${U}\n</pre>`, `<!-- a\n<pre></pre>\n\n    ${U}\n-->`,
+    `<pre>\n\`\`\`\n</pre>\n\n[x](${U})`, `<!-- a\n~~~\n-->\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+  for (const t of [`- a\n\ntext\n\n    ${U}`, `<pre>\na\n</pre>\n\n    ${U}`, `<!-- a -->\n\n    ${U}`, `<!-- a\n<pre>\nb -->\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
+  for (const t of [`   ${U}`, `text\n    ${U}`, `text\n    more\n    ${U}`, `- a\n      ${U}`, `- a\n\n    ${U}`, `100. text\n    ${U}`, `10.  \n\t${U}`, `-   text\ngoes on\n\n    ${U}`, `<p>\n    <a href="${U}">x</a>\n</p>`, `| a |\n    ${U}`, `    code\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+});
+
+test('extractLinks: a tab behind a list mark is as wide as the column it stands in, and a line left of an item\'s text ends the item and its fence', () => {
+  const U = 'https://ex.test/a', F = '```', urls = (text) => extractLinks(text).map((l) => l.url);
+  assert.deepEqual(urls(`-\t${F}\n  ${U}\n`), [U], 'the item starts in column four, so a line two columns in ends it and its fence');
+  assert.deepEqual(urls(`-     ${F}\n      ${U}\n`), [U], 'five columns behind the mark the text is code, and opens no fence'); assert.deepEqual(urls(`-\n  ${F}\n ${U}\n`), [U], 'an empty item starts one column behind its mark');
+  assert.deepEqual(urls(`-\t${F}\n    ${U}\n    ${F}\n`), [], 'four columns in, the line is in the fence'); assert.deepEqual(urls(`1.\t${F}\n\t${U}\n\t${F}\n`), []);
+  for (const m of ['10.', '2)', '0.']) { assert.deepEqual(urls(`text\n${m} ${F}\n${U}\n`), [U], m); assert.deepEqual(urls(`text\n\n${m} ${F}\n    ${U}\n`), [], m + ' behind a blank line'); }
+  for (const m of ['1.', '1)', '-', '*', '+']) assert.deepEqual(urls(`text\n${m} ${F}\n    ${U}\n`), [], m);
+  assert.deepEqual(urls(`1. a\n2. ${F}\n   ${U}\n`), [], 'the next item of a list cuts into nothing'); assert.deepEqual(urls(`- text\n  7. ${F}\n  ${U}\n`), [U], 'inside an item too');
+});
+
+test('extractLinks: a backtick behind a backslash opens no code span, and inside a span a backslash is a letter', () => {
+  const U = 'https://ex.test/a', B = '\\', T = '`', urls = (text) => extractLinks(text).map((l) => l.url);
+  for (const t of [B + T + T + ' [x](' + U + ') ' + T + T, B + T + ' [x](' + U + ') ' + T, B + B + B + T + ' [x](' + U + ') ' + T]) assert.deepEqual(urls(t), [U], t);
+  for (const t of [B + B + T + ' [x](' + U + ') ' + T, T + 'a' + B + T + ' [x](' + U + ')' + T + ' b', T + T + ' ' + B + ' [x](' + U + ') ' + T + T]) assert.deepEqual(urls(t), t.startsWith(T + 'a') ? [U] : [], t);
+  const one = { steps: 0, spans: 0 }; extractLinks(T + 'a' + T.repeat(1000) + 'b' + T, one); assert.equal(one.spans, 1003, 'every character that is read counts, those of a run too');
+  const runs = T + 'b' + T + ' ' + Array.from({ length: 2800 }, (_, n) => T.repeat(n + 1) + 'a').join(''), c = { steps: 0, spans: 0 }; extractLinks(runs, c); assert.ok(c.spans > 0 && c.spans <= 2 * runs.length, `runs of many lengths: ${c.spans} characters read for ${runs.length}`);
+});
+
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
   const ls = extractLinks(`[![version](${BADGE})](https://github.com/TheColliery/CoalLedger/releases)\n![plain](https://img.example.test/a.png)\n[page](https://docs.example.test/p)\n`);
   assert.deepEqual(ls.map((l) => [l.url, l.image === true]), [
@@ -623,7 +901,7 @@ test('checkFiles: a badge IMAGE whose host times out is a warning, never a findi
   assert.deepEqual([r.warnings[0].file, r.warnings[0].line, r.warnings[0].url], ['README.md', 1, BADGE]);
   assert.match(r.warnings[0].message, /no answer \(timeout\)/);
 });
-test('checkFiles: an image whose host answers 5xx or 429 after the retry is a warning; an image that answers 404 is still a finding', async () => {
+test('checkFiles: an image whose host answers 5xx after the retry, or 429, is a warning; an image that answers 404 is still a finding', async () => {
   for (const status of [503, 504, 429]) {
     const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: timeoutsFor([], { 'https://img.shields.io/': status }), retryMs: 0 });
     assert.deepEqual(r.findings, [], `an image answering ${status} is not a finding`);
@@ -651,7 +929,7 @@ test('CLI: an image warning is a WARN line, counted in the summary, and leaves t
     const r = await run([img]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.ok(r.stdout.split(/\r?\n/).includes(`WARN ${img}:1: ${base}/always-503: HTTP 503 (an image: its host's answer says nothing about this repository, so it does not fail the run)`), r.stdout);
-    assert.match(r.stdout, /^0 finding\(s\), 1 warning\(s\); 2 link\(s\) in 1 file\(s\), 2 fetched$/m);
+    assert.match(r.stdout, /^0 finding\(s\), 1 warning\(s\); 2 link\(s\) in 1 of 1 file\(s\), 2 fetched$/m);
     const link = path.join(dir, 'SECURITY.md');
     fs.writeFileSync(link, `[page](${base}/always-503)\n`);
     const l = await run([link]);
@@ -776,13 +1054,13 @@ test('annotationFile: printable runs before the property escape: a newline in a 
   assert.equal(annotationData(`u${NL}##[error]v%`), `u${BS}u{a}#${BS}u{23}[error]v%25`, 'the data: printable first, then %, CR and LF');
 });
 // Under GitHub Actions the CLI prints its count as ONE notice of its own,
-// `::notice title=front-door-links-count::N finding(s), M warning(s)`, before any warning, with BOTH numbers always (the summary line leaves the warnings
+// `::notice title=front-door-links-count::N finding(s), M warning(s), K not checked`, before any warning, with ALL THREE numbers always (the summary line leaves a
 // part out at zero). Notices have their own budget of ten per step (actions/runner ExecutionContext.cs), so the count survives ten warnings, and the weekly
 // watcher reads it from the run's annotations, never from the log.
-test('CLI under GitHub Actions: exactly one count notice, both numbers always, printed before the first warning; outside Actions none', async () => {
+test('CLI under GitHub Actions: exactly one count notice, its three numbers always, printed before the first warning; outside Actions none', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
-    const NOTICE = /^::notice title=front-door-links-count::(\d+) finding\(s\), (\d+) warning\(s\)$/;
+    const NOTICE = /^::notice title=front-door-links-count::(\d+) finding\(s\), (\d+) warning\(s\), (\d+) not checked$/;
     const mixed = path.join(dir, 'README.md');
     fs.writeFileSync(mixed, `![b](${base}/always-503)\n[m](${base}/missing)\n[o](${base}/ok)\n`);
     const r = await run([mixed], { GITHUB_ACTIONS: 'true' });
@@ -790,15 +1068,15 @@ test('CLI under GitHub Actions: exactly one count notice, both numbers always, p
     const lines = r.stdout.split(/\r?\n/);
     const notes = lines.filter((l) => l.startsWith('::notice '));
     assert.equal(notes.length, 1, r.stdout);
-    assert.deepEqual(notes[0].match(NOTICE)?.slice(1), ['1', '1'], notes[0]);
+    assert.deepEqual(notes[0].match(NOTICE)?.slice(1), ['1', '1', '0'], notes[0]);
     assert.ok(lines.indexOf(notes[0]) < lines.findIndex((l) => l.startsWith('::warning ')), 'the count comes before the warnings');
-    // zero warnings: both numbers still printed; an unreadable file counts as a finding, as it does in the summary line
+    // zero warnings: every number still printed; an unreadable file counts as a finding, as it does in the summary line
     const clean = path.join(dir, 'SECURITY.md');
     fs.writeFileSync(clean, `[o](${base}/ok)\n`);
     const z = await run([clean, path.join(dir, 'absent.md')], { GITHUB_ACTIONS: 'true' });
     assert.equal(z.status, 1, z.stdout + z.stderr);
     const zn = z.stdout.split(/\r?\n/).filter((l) => l.startsWith('::notice '));
-    assert.deepEqual(zn.map((l) => l.match(NOTICE)?.slice(1)), [['1', '0']], z.stdout);
+    assert.deepEqual(zn.map((l) => l.match(NOTICE)?.slice(1)), [['1', '0', '0']], z.stdout);
     const plain = await run([mixed]);
     assert.ok(!plain.stdout.includes('::notice'), 'outside GitHub Actions no workflow command is printed');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -822,7 +1100,7 @@ test('CLI: when fs.realpathSync.native throws, the check still runs: it prints i
     fs.writeFileSync(doc, `[m](${base}/missing)\n`);
     const r = await run([doc], { NODE_OPTIONS: '--import ' + pathToFileURL(preload).href });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
+    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 test('CLI: run through a folder link (a junction on Windows, a directory symlink elsewhere) without the preserve flags, the check still runs and prints its summary -- pins the realpath half (finding 2, the auditor\'s g2)', async (t) => {
@@ -834,7 +1112,7 @@ test('CLI: run through a folder link (a junction on Windows, a directory symlink
     fs.writeFileSync(doc, `[m](${base}/missing)\n`);
     const r = await runAt(path.join(link, 'front-door-links.mjs'), [doc]);
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
+    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { unlinkFolderLink(link); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 // The guard takes the shape six scripts here already carry
@@ -848,7 +1126,7 @@ function unlinkFolderLink(link) {
 }
 // An import of the CLI through `node -e`, as e0eba02's test imports the five scripts; awaited, since the server it might fetch from is this process's.
 const importRun = (args, env = {}) => new Promise((resolve) => {
-  const child = spawn(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(CLI).href)})`, ...args], { timeout: 60000, cwd: os.tmpdir(), env: childEnv(env) });
+  const child = spawn(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', 'await import(process.env.IMPORT_URL)', ...args], { timeout: 60000, cwd: os.tmpdir(), env: childEnv({ ...env, IMPORT_URL: pathToFileURL(CLI).href }) });
   let out = '';
   child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   child.on('close', (status) => resolve({ status, out }));
@@ -882,7 +1160,7 @@ test('CLI run through a folder link WITH --preserve-symlinks-main still runs: bo
       child.on('close', (status) => resolve({ status, stdout, stderr }));
     });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
+    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { unlinkFolderLink(link); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 // T-29sw-1 (CoalTipple's E1 at v1.8.16, a canon courier): apiRouteOf looked only at the hostname, so github.com:1/<owner>/<repo> got the same REST route as the
@@ -920,7 +1198,7 @@ function faultEnv(dir, noFileId) {
   fs.writeFileSync(file, lines.join(nl) + nl);
   return { NODE_OPTIONS: '--import ' + pathToFileURL(file).href };
 }
-const SUMMARY = /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m;
+const SUMMARY = /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m;
 test('CLI run through a folder link under a realpath fault still runs: file identity is asked before the plain paths (i7)', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   const link = path.join(dir, 'scripts-link');
@@ -968,10 +1246,31 @@ test('CLI: FRONT_DOOR_LINKS_TIMEOUT_MS and FRONT_DOOR_LINKS_RETRY_MS must be who
       assert.ok(r.stderr.includes(name), `${name}=${value} is named in the usage line: ${r.stderr}`);
       assert.equal(r.stdout, '', `${name}=${value}: nothing was fetched or summarised`);
     }
-    for (const value of ['2147483647', '']) {
-      const r = await run([doc], { FRONT_DOOR_LINKS_TIMEOUT_MS: value });
-      assert.equal(r.status, 0, `FRONT_DOOR_LINKS_TIMEOUT_MS=${JSON.stringify(value)} is accepted (an empty value is unset): ${r.stdout}${r.stderr}`);
+    const largest = await run([doc], { FRONT_DOOR_LINKS_TIMEOUT_MS: '2147483647' });
+    assert.equal(largest.status, 0, largest.stdout + largest.stderr);
+    for (const name of ['FRONT_DOOR_LINKS_TIMEOUT_MS', 'FRONT_DOOR_LINKS_RETRY_MS']) { // set and empty is a value nobody can use, never the default
+      const r = await run([doc], { [name]: '' });
+      assert.equal(r.status, 64, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes(`${name} must be a whole number of milliseconds from 1 to 2147483647 (got "")`), r.stderr);
     }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+// A file saved as UTF-16 was read as UTF-8, held no link that way and passed. It is a finding now, named with its reason; a mark in front of UTF-8 text is not.
+test('CLI: a file that is not UTF-8 text is a finding that names it and why, never a file with no links; the links of the others are still read', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const text = `[a](${base}/missing)\n`, good = path.join(dir, 'SECURITY.md'), doc = path.join(dir, 'README.md');
+    fs.writeFileSync(good, text);
+    for (const [bytes, why] of [[Buffer.from('\uFEFF' + text, 'utf16le'), 'utf-16'], [Buffer.from(text, 'utf16le'), 'utf-16'], [Buffer.from(text + '\0\0x', 'latin1'), 'nul-byte'], [Buffer.concat([Buffer.from(text), Buffer.from([0xff])]), 'not-utf-8']]) {
+      fs.writeFileSync(doc, bytes);
+      const r = await run([doc, good]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stdout.split(/\r?\n/).includes(`FAIL ${doc}: cannot be read (it is not UTF-8 text (${why}), so its links would not be seen: save it as UTF-8)`), r.stdout);
+      assert.match(r.stdout, /^FAIL .*SECURITY\.md:1: .*HTTP 404$/m);
+      assert.match(r.stdout, /^2 finding\(s\); 1 link\(s\) in 1 of 2 file\(s\)/m);
+    }
+    fs.writeFileSync(doc, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]));
+    assert.match((await run([doc])).stdout, /^FAIL .*README\.md:1: .*HTTP 404$/m, 'a UTF-8 mark is read past');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 // A fence is closed by a fence of the opener's own character, at least as long, with nothing after it, and an opener or a closer sits at most three spaces in (CommonMark); a four-space line is an indented code block, not a fence.
@@ -1033,16 +1332,11 @@ test('apiRouteOf: the blob ref is sent percent-encoded after one decode, and a l
   assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/main/docs/My%20File.md'), '/repos/a/b/contents/docs/My%20File.md?ref=main');
   assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/%E0%A4%A/x.md'), null, 'a ref that is not valid percent-encoding has no route');
 });
-// The skip list names hosts this check must never ask; the REST fallback asks api.github.com, so a skipped api.github.com is never asked.
-test('checkFiles: with api.github.com on the skip list the REST fallback is not used, and the anonymous answer stands', async () => {
-  const m = apiStub(() => 503, () => 200);
-  const r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token', skipHosts: ['api.github.com'] });
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'the skipped host was never asked');
-  assert.equal(r.findings.length, 1);
-  assert.match(r.findings[0].message, /HTTP 503/);
-  const free = apiStub(() => 503, () => 200);
-  const ok = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: free.fetchFn, retryMs: 0, token: 'fake-token', skipHosts: ['example.org'] });
-  assert.deepEqual(ok.findings, [], 'a skip list that does not name the API host leaves the fallback on');
+// The skip list names hosts this check must never ask; a github.com link is a question to api.github.com, so a skipped api.github.com is never asked.
+test('checkFiles: with api.github.com on the skip list a github.com link counts as skipped and nothing is asked', async () => {
+  const m = apiAnswer(200); const r = await ghCheck(m, REPO, { skipHosts: ['api.github.com'] });
+  assert.deepEqual([m.calls, r.findings, r.skipped, r.fetched], [[], [], [REPO], 0]);
+  assert.equal((await ghCheck(apiAnswer(200), REPO, { skipHosts: ['example.org'] })).fetched, 1);
 });
 
 // A fence inside a list item (the fence rule above would have read it as prose, a false red): CommonMark reads a fence relative to the item it sits in, so a fenced sample under
@@ -1061,7 +1355,7 @@ test('extractLinks: a fenced block inside a list item is code, read relative to 
 // a tab is four columns wide, and a marker followed by five spaces or more starts an indented code block one space in, so the item's column stays small. Each case is read against the one answer that kills its mutant.
 test('extractLinks: a list item ends at a less indented line, a tab counts four columns, and a marker with five spaces after it keeps the item\'s column at two', () => {
   const link = '[x](https://ex.test/in-code)';
-  assert.deepEqual(extractLinks(`1. item\n\nprose\n\n    \`\`\`\n    [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a paragraph at column 0 ends the item: a fence four spaces in after it is no fence (a reader whose item never ends hides the next line)');
+  assert.deepEqual(extractLinks(`1. item\n\nprose\n    \`\`\`\n    [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a paragraph at column 0 ends the item: a fence four spaces in after it is no fence (a reader whose item never ends hides the next line)');
   assert.deepEqual(extractLinks(`1. a\n\tcontinued\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'a tab-indented line is four columns in, so it stays inside the item and the fence after it is read against the item\'s column (a reader that counts a tab as one column ends the item)');
   assert.deepEqual(extractLinks(`-     code\n\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'five spaces after a marker: the item starts one space after it (column two), so a fence four spaces in is a fence (a reader that takes all five spaces as the item\'s indent ends it)');
 });
@@ -1070,4 +1364,22 @@ test('extractLinks: a run of three never closes a span of two, and a four-space 
   assert.deepEqual(extractLinks('`` [x](https://ex.test/a) ``` more').map((l) => l.url), ['https://ex.test/a'], 'no closer of the same length: the opener is literal text and the link is read');
   assert.deepEqual(extractLinks('````\n[a](https://ex.test/a)\n    ````\n[b](https://ex.test/b)\n````\n'), [], 'a closer four spaces in is fence content, so the block runs to its real closer');
   assert.deepEqual(extractLinks('```\n[a](https://ex.test/a)\n   ```\n[b](https://ex.test/b)\n').map((l) => l.url), ['https://ex.test/b'], 'three spaces in still closes');
+});
+
+test('a line behind a blank one under a list mark with any number is read as text, whatever stands above the mark', () => {
+  for (const before of ['words', 'Title\n===', 'Title\n---', 'Title\n--', '| a |\n| - |\n| b |', '<!-- x -->']) assert.deepEqual(extractLinks(`${before}\n2. two\n\n    [t](https://a.io/x)`).map((l) => l.url), ['https://a.io/x'], before);
+  assert.deepEqual(extractLinks('===\n    [t](https://a.io/x)').map((l) => l.url), ['https://a.io/x'], 'with no blank line before it the line is text');
+});
+
+test('a branch with a slash: an answer behind the first that is no 404 is what is told, never a page that is gone', async () => {
+  const ask = (then) => { let n = 0; return viaApi(async () => (++n === 1 ? new Response('', { status: 404 }) : then()), 'https://github.com/o/r/blob/feature/x/a.md', ''); };
+  assert.equal((await ask(() => new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }))).status, 429);
+  assert.equal((await ask(() => new Response('', { status: 502 }))).status, 502);
+  assert.equal((await ask(() => { throw new Error('x'); })).status, 0);
+  assert.equal((await ask(() => new Response('', { status: 200 }))).status, 200);
+});
+
+test('an indented link with no blank line before it, or behind a list item that may hold it, is never taken for code', () => {
+  const at = (t) => extractLinks(t.replace('@', '[t](https://a.io/x)')).length;
+  for (const t of ['> quote\nwords\n--\n    @', '| c | w |\n--\n--\n    @', '<b>x</b> y\n--\n--\n    @', '| h |\n2. two\n\n     words\n   --\n        @', '- | h |\n| c |\n\n  more\n  --\n    @', '- | h |\nwords\n\n    more\n\n    @', '> quote\n2. two\n\n    @', '- - a\n  --\nTitle\n\n     @', '- 1. a\n  ==\nwords\n  ==\n     @', '- - a\n\n      @', 'words\n    # no heading\n    @', 'words\n    ---\n    @', '| h |\n2. two\n    ---\n=\n==\n     @', '<b>x</b> y\n10) ten\n-\n  a\n    ==\n      @', 'words\n- \n    code\n   ==\n      @', '- - a\n    ---\n      b\n  --\nw\n  --\n      @', 'Title\n--\n    @', '- Title\n  --\n      @', 'words\nmore\n===\n    @', '| h |\n2. two\n\nTitle\n--\n    @', 'words\n   # heading\n    @', 'words\n\n---\n    @', '| h |\n-\n      @']) assert.equal(at(t), 1, t);
 });

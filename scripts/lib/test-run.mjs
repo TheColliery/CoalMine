@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // test-run.mjs -- this room's run of its node test roster, through the canon wave runner (scripts/lib/wave-run.mjs, adopted by blob and never edited here).
 //
-//   node scripts/lib/test-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--] <test files...>
+//   node scripts/lib/test-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--floors FILE [--write-floors]] [--] <test files...>
 //
 // WHY THIS FILE EXISTS (29ix, c116, 2026-11-18): wave-run's own CLI prints the files that did NOT pass and no wall time at all, so the CI gate log could not show how
 // long each file took, and the per-file clock (test-spawn.mjs FILE_CLOCK_MS) could only be sized from one box's serial run. This runner calls runWaves() with the same
@@ -11,11 +11,13 @@
 // Node builtins and the canon's own exports only (Phoenix #2). It runs nothing that wave-run would not run.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { runWaves, skippedLines, STATUS } from './wave-run.mjs';
+import { readFloors, runWaves, skippedLines, STATUS, writeFloors } from './wave-run.mjs';
 
 const EXIT_USAGE = 64;
-const USAGE = `usage: test-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--] <test files...>
+const USAGE = `usage: test-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--floors FILE [--write-floors]] [--] <test files...>
   Runs each file through the wave runner and prints \`file <path> <ms> ms <STATUS>\` for every file, then the failing lines and the summary. Exit 0 green, 1 red, 64 usage.
+  --floors FILE   the fewest tests of each file: a file that reports fewer is FAIL, and a list that differs from the test files is refused
+  --write-floors  with --floors: judge the run without them, then write them anew from it (a floor never goes down)
 `;
 const NUMBER_FLAGS = { '--heap-mb': 'heapMb', '--file-timeout-ms': 'fileTimeoutMs', '--deadline-ms': 'deadlineMs', '--file-clock-ms': 'fileClockMs' };
 
@@ -26,6 +28,12 @@ export function parseRunArgs(argv) {
     const a = argv[i];
     if (a === '--') { out.files.push(...argv.slice(i + 1)); break; }
     if (a === '--help' || a === '-h') { out.help = true; continue; }
+    if (a === '--write-floors') { out.writeFloors = true; continue; }
+    if (a === '--floors') {
+      out.floorsFile = argv[++i];
+      if (!out.floorsFile || out.floorsFile.startsWith('-')) throw new Error('--floors needs a file');
+      continue;
+    }
     if (a in NUMBER_FLAGS) {
       const raw = argv[++i];
       if (!/^[1-9]\d*$/.test(raw ?? '')) throw new Error(`${a} needs a positive whole number`);
@@ -38,6 +46,7 @@ export function parseRunArgs(argv) {
     if (out[k] === undefined) throw new Error(`--${k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())} is required: the room's numbers, and a run with no finite clock is refused`);
   }
   if (out.files.length === 0) throw new Error('no test files were given');
+  if (out.writeFloors && !out.floorsFile) throw new Error('--write-floors needs --floors FILE');
   return out;
 }
 
@@ -57,6 +66,7 @@ async function main() {
   try {
     run = await runWaves({
       ...args,
+      floors: args.floorsFile && !args.writeFloors ? readFloors(args.floorsFile) : undefined,
       cwd: process.cwd(),
       env: process.env,
       onEvent: (ev) => {
@@ -81,6 +91,11 @@ async function main() {
   for (const line of skippedLines(run.results)) process.stdout.write(`${line}\n`);
   process.stdout.write(`${run.summary.line}\n`);
   process.exitCode = run.exitCode;
+  if (args.writeFloors) {
+    const written = writeFloors(args.floorsFile, run);
+    for (const line of written.lines) process.stdout.write(`${line}\n`);
+    if (!written.ok) process.exitCode ||= 1;
+  }
 }
 
 // Run as the entry file only, compared by REAL path (a temp folder can be a symlink: macOS /var is /private/var), so a test that imports parseRunArgs or fileTimeLine starts no run.

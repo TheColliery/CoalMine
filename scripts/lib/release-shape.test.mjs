@@ -261,11 +261,21 @@ test('mirroredTitleOverflow: null at 200 characters and below, a named message a
   assert.ok(mirroredTitleOverflow('CoalBoard', 'v2.7.0', 'v2.7.0 - ' + 'x'.repeat(192)) !== null, 'the real v2.7.0 shape (a 201-character Release name) overflows');
 });
 
+test('titleBandWarning counts the characters a reader sees: one accent spelled two ways, Thai with its marks, and a joined emoji; a closing period is told apart', () => {
+  const accent = 'e\u{301}', thai = '\u{e19}\u{e49}\u{e33}', family = '\u{1f468}\u{200d}\u{1f469}';
+  for (const one of [accent, '\u{e9}', thai, family, '\u{1f600}']) {
+    for (const n of [45, 75]) assert.equal(titleBandWarning('v1.0.0 - ' + one.repeat(n)), null, `${n} of ${one}`);
+    for (const n of [44, 76]) assert.match(titleBandWarning('v1.0.0 - ' + one.repeat(n)), new RegExp(`is ${n} characters`), `${n} of ${one}`);
+  }
+  assert.match(titleBandWarning(buildReleaseTitle('1.0.0', 'CI ' + 'x'.repeat(41) + '.')), /is 44 characters, .*the title drops a closing period, so it is not counted/);
+});
+
 test('mirroredTitleOverflow counts UTF-16 units (the conservative count: an astral character may count twice at GitHub)', () => {
   const emoji = '\u{1F600}';
   const name = 'v1.0.0 - ' + emoji.repeat(100);
   assert.equal(Array.from(mirroredTitle('R', 'v1.0.0', name)).length < 200, true);
   assert.ok(mirroredTitleOverflow('R', 'v1.0.0', name) !== null, '100 emoji are 200 units: held, never risked');
+  assert.match(mirroredTitleOverflow('R', 'v1.0.0', name), / is 211 UTF-16 units \(111 characters to a reader\), over GitHub's 200-character/);
 });
 
 test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted', () => {
@@ -384,4 +394,43 @@ test('a heading inside a fenced example is literal text: the exact lookup finds 
   const top = extractChangelogEntry(text, '1.3.0', { previousStable: '1.2.0' });
   assert.match(top.sectionsBody, /And the list goes on\./, 'the newer entry runs past its fenced example');
   assert.ok(top.sectionsBody.includes(fence + 'markdown'), 'and keeps the example as written');
+});
+
+// The entry a date is compared with is found the same way: an older entry written as an example, with a later day, is not the one that follows.
+test('a heading inside a fenced example is not the entry whose day the newest one is compared with', () => {
+  const fence = '`'.repeat(3);
+  const text = (example) => ['## [1.3.0] - 2026-11-21', '', 'It shows an example.', '', '### Changed', '- A heading looks like this:', '', fence, `## [1.2.0] - ${example}`, fence, '', '## [1.2.0] - 2026-10-01', '', 'Old.', ''].join('\n');
+  for (const day of ['2027-01-01', '2026-01-01']) assert.equal(extractChangelogEntry(text(day), '1.3.0').date, '2026-11-21', day);
+  const real = text('2026-01-01').replace('2026-10-01', '2026-12-30');
+  assert.throws(() => extractChangelogEntry(real, '1.3.0'), (e) => e instanceof ChangelogShapeError && e.message.includes('before the entry it follows (2026-12-30)'), 'the real one below the example is');
+});
+
+// The heading's date is typed by hand and derived from no clock, so a slip is caught here: a day that is in no calendar, and an entry dated before
+// the one it follows (the old year on the first release of a new one).
+const dated = (date) => `## [npm 0.0.3] - ${date}\n\nA line.\n\n## [py 0.0.9] - 2027-05-01\n\nThe other package.\n\n## [npm 0.0.2] - 2026-11-03\n\nOld.\n`;
+const refused = (text) => (e) => e instanceof ChangelogShapeError && e.message.includes(text);
+test('extractChangelogEntry: a heading date that is in no calendar is refused by name', () => {
+  for (const bad of ['2027-02-29', '2027-02-30', '2026-13-01', '2027-00-10', '2027-04-31']) {
+    assert.throws(() => extractChangelogEntry(dated(bad), '0.0.3', { pkg: 'npm' }), refused(`[npm 0.0.3] is dated ${bad}, which is not a day of the calendar`), bad);
+    assert.throws(() => extractChangelogEntry(`## [1.2.3] - ${bad}\n\nA line.\n`, '1.2.3'), refused(`[1.2.3] is dated ${bad}`), bad);
+  }
+  assert.equal(extractChangelogEntry(dated('2028-02-29'), '0.0.3', { pkg: 'npm' }).date, '2028-02-29', 'a leap day is a day');
+});
+test('extractChangelogEntry: the newest entry is refused when it is dated before the entry of its own package that it follows', () => {
+  assert.throws(() => extractChangelogEntry(dated('2026-01-02'), '0.0.3', { pkg: 'npm' }), refused('[npm 0.0.3] is dated 2026-01-02, before the entry it follows (2026-11-03)'));
+  assert.throws(() => extractChangelogEntry('## [1.0.0] - 2026-01-02\n\nA line.\n\n## [1.0.0-rc.1] - 2026-12-30\n\nOld.\n', '1.0.0'), refused('before the entry it follows (2026-12-30)'), 'a pre-release entry below counts');
+  assert.equal(extractChangelogEntry(dated('2027-01-02'), '0.0.3', { pkg: 'npm' }).date, '2027-01-02', 'a later entry of another package is not compared');
+  assert.equal(extractChangelogEntry(dated('2026-11-03'), '0.0.3', { pkg: 'npm' }).date, '2026-11-03', 'two releases on one day');
+  assert.equal(extractChangelogEntry('## [1.0.1] - 2026-11-03\n\nA line.\n\n## [1.0.0]\n\nNo date.\n', '1.0.1').date, '2026-11-03', 'an older entry with no date is not compared');
+});
+test('extractChangelogEntry exact: a re-post reads the entry of a tag that cannot change, so neither its day nor its order is judged', () => {
+  assert.equal(extractChangelogEntry(dated('2026-02-30'), '0.0.3', { pkg: 'npm', exact: true }).date, '2026-02-30');
+  const patched = '## [1.3.0] - 2026-10-02\n\nThe one asked for.\n\n## [1.2.4] - 2026-11-05\n\nA later patch of the older line.\n';
+  assert.equal(extractChangelogEntry(patched, '1.3.0', { exact: true }).summary, 'The one asked for.');
+});
+
+test('a line that begins with a code span of three backticks opens no fence: the entry ends at the next heading', () => {
+  const span = '```js```';
+  const { sectionsBody } = extractChangelogEntry(['# Changelog', '', '## [2.0.0] - 2026-01-02', '', 'New.', '', '### Added', '', span, '', '## [1.0.0] - 2026-01-01', '', 'Old.', '', '### Added', '', '- old'].join('\n'), '2.0.0');
+  assert.ok(sectionsBody.includes(span) && !sectionsBody.includes('old'), sectionsBody);
 });

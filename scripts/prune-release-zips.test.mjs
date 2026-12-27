@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listReleases } from './prune-release-zips.mjs';
+import { listReleases, deleteAsset } from './prune-release-zips.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'prune-release-zips.mjs');
 
@@ -150,4 +150,10 @@ test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal
   const spreads = body.split('\n').filter((l) => !l.trim().startsWith('//') && /\.\.\./.test(l)).map((l) => l.trim());
   assert.deepEqual(spreads, ['...Object.fromEntries(BASE_ENV_KEYS.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),']);
   assert.ok(/GIT_CONFIG_NOSYSTEM: '1'/.test(body));
+});
+
+test('deleteAsset: a DELETE that nobody answers ends at its deadline and says so, 204 is a deletion and any other answer is none', async () => {
+  const silent = (url, { signal, method }) => new Promise((_, reject) => { assert.equal(method, 'DELETE'); const hold = setTimeout(() => {}, 20000); signal.addEventListener('abort', () => { clearTimeout(hold); reject(signal.reason); }); });
+  await assert.rejects(deleteAsset('o/r', 'none', 1, silent, 200), { name: 'TimeoutError' });
+  for (const [status, want] of [[204, true], [404, false]]) assert.equal(await deleteAsset('o/r', 'none', 1, async () => ({ status })), want);
 });

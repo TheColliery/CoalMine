@@ -4,8 +4,9 @@ name: front-door-links
 # link-check.yml checks the links INSIDE the repository; this one reads the links that LEAVE it, on every change to a front door and on a weekly
 # clock, because a docs page rots while the README stands still (six READMEs said "publishing soon" about pages that were live). The engine,
 # scripts/front-door-links.mjs, fails loud on a 404, a page that no longer answers, a redirect that drops the page a deep link names, and a
-# "publishing soon" note beside a page that is live. An image whose host times out, answers a server error, answers 408 (its own request timeout) or rate limits is a WARN line and a
-# ::warning annotation that does not fail the run; before any warning it prints one ::notice titled front-door-links-count with both counts,
+# "publishing soon" note beside a page that is live. It asks only the hosts scripts/lib/link-hosts.mjs lists as open or as our own, and answers a github.com link by GitHub's REST API; a link into any other host is a NOTE line,
+# not checked, and never fails the run. An image whose host times out, answers a server error, answers 408 (its own request timeout) or rate limits is a WARN line and a
+# ::warning annotation that does not fail the run; before any warning it prints one ::notice titled front-door-links-count with the counts,
 # which the org's weekly watcher reads. It is copied from the canon (TheColliery/.github, templates/published-code) by blob.
 on:
   push:
@@ -20,6 +21,8 @@ on:
       - 'ACCESSIBILITY.md'
       - 'scripts/front-door-links.mjs'
       - 'scripts/lib/front-door-links.mjs'
+      - 'scripts/lib/link-hosts.mjs'
+      - 'scripts/lib/read-text.cjs'
       - '.github/workflows/front-door-links.yml'
   pull_request:
     branches: [main]
@@ -33,6 +36,8 @@ on:
       - 'ACCESSIBILITY.md'
       - 'scripts/front-door-links.mjs'
       - 'scripts/lib/front-door-links.mjs'
+      - 'scripts/lib/link-hosts.mjs'
+      - 'scripts/lib/read-text.cjs'
       - '.github/workflows/front-door-links.yml'
   schedule:
     - cron: '17 6 * * 1' # weekly, Monday 06:17 UTC; an off-the-hour minute, as GitHub's own scheduling advice asks
@@ -62,13 +67,25 @@ jobs:
           # This job pushes nothing, so the workflow token has no business staying in .git/config for the
           # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5).
           persist-credentials: false
+          fetch-depth: 2 # on a pull request the checked-out commit is its merge into the base, and the base stands one commit behind it
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: A pull request is checked with the list of its base
+        # A pull request that adds a host to the list does not open that host for itself: its new link is a NOTE line until the list is merged. A base with no list yet leaves the pull request's own.
+        if: github.event_name == 'pull_request'
+        run: |
+          git rev-parse -q --verify 'HEAD^2' > /dev/null || { echo "::error::this commit is no merge of a pull request, so the list of its base cannot be read"; exit 1; }
+          if git cat-file -e HEAD^1:scripts/lib/link-hosts.mjs 2> /dev/null; then
+            git show HEAD^1:scripts/lib/link-hosts.mjs > "$RUNNER_TEMP/link-hosts.mjs"
+            mv "$RUNNER_TEMP/link-hosts.mjs" scripts/lib/link-hosts.mjs
+          else
+            echo "::notice title=front-door-links::the base branch holds no list of hosts, so this pull request is checked with its own"
+          fi
       # The front doors that exist here, the same list the paths: filters above name. An empty list is a failure, never a green run that read nothing.
       - name: Front-door links answer at the page they name
-        # The workflow's own token, read-only, for ONE use: a github.com repository link whose anonymous answer stays 5xx (GitHub's incident of 2026-11-09 left anonymous requests at 504 and
-        # authenticated ones unaffected) is asked of the REST API instead. A 504 that persists there too stays a finding.
+        # The workflow's own token, read-only, for ONE use: a github.com link is answered by GitHub's REST API and never by its page, and the API allows a caller with no token only a few
+        # requests an hour. The checker sends it to that one API host, in a header, and follows no redirect with it.
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
