@@ -10,29 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { gitEnv } from './git-env.mjs';
 import { removeTree } from './test-sandbox.mjs';
 
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const INSTALL = path.join(repo, 'scripts', 'install.mjs');
-const fwd = (p) => p.split(path.sep).join('/');
 
-function fixture(t) {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-r14-ih-'));
-  t.after(() => removeTree(sandbox));
-  const proj = path.join(sandbox, 'proj');
-  fs.mkdirSync(proj);
-  const git = (args, cwd = proj) => spawnSync('git', args, { cwd, env: gitEnv(path.dirname(cwd)), encoding: 'utf8', timeout: 30000 });
-  assert.equal(git(['init', '-q', '.']).status, 0);
-  return { sandbox, proj, git };
-}
-function install(sandbox, proj, extraEnv = {}) {
-  return spawnSync(process.execPath, [INSTALL, path.join(sandbox, 'skills-target')], {
-    cwd: proj, encoding: 'utf8', timeout: 90000,
-    env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=2048', TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox, USERPROFILE: sandbox, HOME: sandbox, ...extraEnv },
-  });
-}
 
 
 

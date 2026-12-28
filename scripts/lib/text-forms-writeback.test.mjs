@@ -328,7 +328,8 @@ for (const [name, lead, tailBytes] of [['one non-UTF-8 byte', Buffer.alloc(0), B
   });
 }
 
-for (const [name, userText] of [['appends to', 'user note\n'], ['updates the block of', `user note\n${START}\nan older block\n${END}\n`]]) {
+const OLDER_CURSOR = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'cursor-block-v3.28.18.txt'), 'utf8').replace(/\n$/, '');
+for (const [name, userText] of [['appends to', 'user note\n'], ['updates the block of', `user note\n${OLDER_CURSOR}\n`]]) {
   test(`install ${name} a trigger config that starts with the UTF-8 mark and the mark stays`, (t) => {
     const sb = sandbox(t);
     const file = path.join(sb.proj, TRIGGER);
@@ -339,7 +340,7 @@ for (const [name, userText] of [['appends to', 'user note\n'], ['updates the blo
     assert.deepEqual(after.subarray(0, 3), MARK, 'the file starts with the mark');
     assert.ok(after.toString('utf8', 3).startsWith('user note\n'), 'the user text follows the one mark');
     assert.ok(after.includes(START), 'the CoalMine block is there');
-    assert.ok(!after.includes('an older block'), 'an older block is replaced');
+    assert.ok(!after.includes(OLDER_CURSOR), 'the released block is replaced');
   });
 }
 

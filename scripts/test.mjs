@@ -123,6 +123,8 @@ const TESTS = [
   'scripts/lib/temp-sweep-days.test.mjs',
   // CM-T1 (3.27.4): every shipped CommonJS hook opens with 'use strict' (hooks/ and plugin/hooks/, derived by readdir).
   'scripts/lib/use-strict.test.mjs',
+  'scripts/lib/unused-names.test.mjs',
+  'scripts/lib/trigger-block-texts.test.mjs',
   'scripts/lib/read-census.test.mjs',
   'scripts/lib/manifest-alias.test.mjs',
   'scripts/lib/render-bound.test.mjs',

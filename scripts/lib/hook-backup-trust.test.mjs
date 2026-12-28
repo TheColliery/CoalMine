@@ -53,10 +53,6 @@ function installer(sb, cwd, args) {
   });
 }
 
-// Runs the installed hook the way git does: `sh <hook>` from the repository root.
-function runHook(sb, repoDir, name) {
-  return spawnSync('sh', [path.join(repoDir, '.git', 'hooks', name)], { cwd: repoDir, encoding: 'utf8', timeout: TIMEOUT, env: childEnv(sb) });
-}
 
 // A script that leaves a marker file when it runs. The marker path is written with forward slashes, which `sh` accepts on Windows too.
 function markerScript(marker) {
@@ -105,14 +101,7 @@ test('uninstall restores the user hook it recorded, byte for byte (the normal ro
   assert.ok(!fs.existsSync(path.join(hooks, 'pre-commit.pre-coalmine')), 'the restored backup is removed');
 });
 
-// 29q c36 item 1: a backup beside an OLD CoalMine wrapper (one with no `want=` line, the released 35d6bc9 shape) was made by an
-// earlier CoalMine install, so it is adopted: the new wrapper records its blob id, and it runs and restores like any recorded backup.
 const LEGACY_PRE_COMMIT = path.join(repo, 'scripts', 'lib', 'fixtures', 'legacy-pre-commit.wrapper');
-function blobOf(file, cwd) {
-  const r = spawnSync('git', ['hash-object', file], { cwd, encoding: 'utf8', env: gitEnv(path.dirname(cwd)), timeout: TIMEOUT });
-  assert.equal(r.status, 0, `control: git hash-object (${r.stderr})`);
-  return r.stdout.trim();
-}
 
 test('a backup beside an old CoalMine wrapper is kept and named, and install does not adopt it', (t) => {
   if (!shAvailable) return t.skip(SKIP_NO_SH);

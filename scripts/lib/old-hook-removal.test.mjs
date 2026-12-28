@@ -17,7 +17,8 @@ const INSTALL = path.join(REPO, 'scripts', 'install.mjs');
 const CONFIGURE = path.join(REPO, 'scripts', 'configure.mjs');
 const W1 = /removed the git hook an earlier CoalMine installed: pre-commit\. CoalMine installs no git hook any more\./;
 const W2 = /put back your own git hook, which an earlier CoalMine had set aside: pre-commit\./;
-const W3 = /Only this repository's own hooks folder was looked at\./;
+const NOTE1 = 'Only if a CoalMine older than 3.29.0 was ever installed for this project:';
+const NOTE2 = 'may still lie in the hooks folder that git reads for this project.';
 const RECORDER = `const fs = require('fs'); const cp = require('child_process');
 for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
   const original = cp[name];
@@ -29,6 +30,7 @@ require('module').syncBuiltinESMExports();
 const fwd = (p) => p.split(path.sep).join('/');
 const read = (file) => fs.readFileSync(file);
 const same = (file, bytes) => fs.existsSync(file) && read(file).equals(bytes);
+const occ = (text, sub) => text.split(sub).length - 1;
 const count = (text, re) => text.split(/\r?\n/).filter((l) => re.test(l)).length;
 // git's blob id of some bytes, computed here from the definition, never from the code under test
 const blobId = (bytes, algo = 'sha1') => createHash(algo).update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -140,8 +142,9 @@ test('R3: a first install in a plain repository writes no git hook', (t) => {
   const r = install(sb);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(snapshot(hooks), before);
-  assert.doesNotMatch(r.stdout, /git hook/);
-  assert.doesNotMatch(r.stdout, /Only this repository's own hooks folder was looked at/, 'the folder note is printed on a first install with nothing to say');
+  assert.doesNotMatch(r.stdout, /removed the git hook|put back your own git hook/);
+  assert.equal(occ(r.stdout, NOTE1), 1, 'the note is not printed once on a first install');
+  assert.equal(occ(r.stdout, NOTE2), 1, 'the note is not printed once on a first install');
 });
 
 test('R4: a hook in a core.hooksPath folder outside the project is never touched', (t) => {
@@ -154,7 +157,7 @@ test('R4: a hook in a core.hooksPath folder outside the project is never touched
   const bytes = read(file);
   const r1 = uninstall(sb);
   assert.ok(same(file, bytes), 'uninstall changed the hook outside the project');
-  assert.match(r1.stdout, W3);
+  assert.equal(occ(r1.stdout, NOTE1), 1, 'the note is not printed once');
   install(sb);
   assert.ok(same(file, bytes), 'install changed the hook outside the project');
 });
@@ -169,12 +172,11 @@ test('R5: a hook in a core.hooksPath folder inside the project, untracked, is ne
   const bytes = read(file);
   const r = uninstall(sb);
   assert.ok(same(file, bytes), 'uninstall changed an untracked hook in the core.hooksPath folder');
-  assert.match(r.stdout, W3);
+  assert.equal(occ(r.stdout, NOTE1), 1, 'the note is not printed once');
   install(sb);
   assert.ok(same(file, bytes), 'install changed the hook in the core.hooksPath folder');
 });
 
-const EXPECTED_SHAPE = "  CoalMine looked for no git hook here: this project's .git is not a plain folder. An old hook stays there and goes on working until you remove it by hand. One from before v3.21.2 runs the project's own scripts and not your hook (see 3.21.2). Look in the folder git reads for pre-commit and pre-push: a file whose second line starts \"# CoalMine pre-commit hook\" or \"# CoalMine pre-push hook\" came from CoalMine. Read it, delete it if you added nothing to it, and if <hook>.pre-coalmine stands beside it, that is your own hook: rename it back.";
 const RAN_RE = /It ran this project's scripts\/test\.mjs and scripts\/verify\.mjs before each commit/;
 const KEPT_LINE = /\[kept\] pre-commit: .+ names CoalMine but is not exactly what CoalMine wrote, so it is left; read it, and delete it if you do not need it\./;
 const PAIR_LINE = /move .*pre-commit\.pre-coalmine over .*pre-commit if it is your hook, or delete both; until then the old hook stops every commit/;
@@ -268,7 +270,7 @@ const SHAPES = {
 };
 
 for (const [name, build] of Object.entries(SHAPES)) {
-  test(`not followed: ${name} is named by one sentence, and no file in any hooks folder changes`, (t) => {
+  test(`not followed: ${name} gets the two-line note, and no file in any hooks folder changes`, (t) => {
     const sb = sandbox(t);
     let built;
     try { built = build(sb); }
@@ -279,7 +281,8 @@ for (const [name, build] of Object.entries(SHAPES)) {
     for (const go of [install, uninstall]) {
       const r = go(sb, { cwd });
       assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-      assert.equal(r.stdout.split(/\r?\n/).filter((l) => l === EXPECTED_SHAPE).length, 1, 'the sentence is not printed once, letter for letter');
+      assert.equal(r.stdout.split(/\r?\n/).filter((l) => l.trim() === NOTE1).length, 1, 'the note line 1 is not printed once, letter for letter');
+      assert.equal(r.stdout.split(/\r?\n/).filter((l) => l.includes(NOTE2)).length, 1, 'the note line 2 is not printed once');
       watch.forEach((f, i) => assert.ok(same(f, bytes[i]), `${f} changed`));
     }
   });
@@ -571,22 +574,22 @@ test('its twin with the v3.21.2 text: both files stay, exit 1, no removal line a
   }
 });
 
-test('an install over another version says where to look when git reads the hooks from another folder; the next one is quiet', (t) => {
+test('an install over another version gets the two-line note when git reads the hooks from another folder, on every run', (t) => {
   const sb = sandbox(t);
   initRepo(sb, sb.project);
   const file = path.join(sb.project, 'hooks-plain', 'pre-commit');
   writeFile(file, V200_TEXT, 0o755);
   git(sb, sb.project, ['config', 'core.hooksPath', 'hooks-plain']);
   const first = install(sb);
-  assert.doesNotMatch(first.stdout, W3, 'the note is printed at a first install');
+  assert.equal(occ(first.stdout, NOTE1), 1, 'the note is printed once at a first install');
   const record = path.join(sb.project, '.agents', 'skills', '.coalmine-manifest.json');
   const m = JSON.parse(fs.readFileSync(record, 'utf8'));
   fs.writeFileSync(record, JSON.stringify({ ...m, version: '3.28.21' }));
   const second = install(sb);
-  assert.equal(count(second.stdout, W3), 1, 'an install over 3.28.21 does not print the note');
-  assert.match(second.stdout, /One from before v3\.21\.2 runs the project's own scripts and not your hook \(see 3\.21\.2\)\./);
+  assert.equal(occ(second.stdout, NOTE1), 1, 'an install over 3.28.21 prints the note once');
+  assert.equal(occ(second.stdout, NOTE2), 1, 'the note line 2 is not printed once on the second install');
   assert.equal(read(file).toString('utf8'), V200_TEXT, 'the hook changed');
-  assert.doesNotMatch(install(sb).stdout, W3, 'the note is printed again at the same version');
+  assert.equal(occ(install(sb).stdout, NOTE1), 1, 'the note is printed once at the same version');
 });
 
 test('an install over a record that cannot be read, or that names no version, says where to look when git reads the hooks from another folder', (t) => {
@@ -604,7 +607,7 @@ test('an install over a record that cannot be read, or that names no version, sa
     const m = JSON.parse(fs.readFileSync(record, 'utf8'));
     fs.writeFileSync(record, damage(m));
     const second = install(sb);
-    assert.equal(count(second.stdout, W3), 1, 'the note is not printed once');
+    assert.equal(occ(second.stdout, NOTE1), 1, 'the note is not printed once');
     assert.equal(read(file).toString('utf8'), V200_TEXT, 'the hook changed');
   }
 });

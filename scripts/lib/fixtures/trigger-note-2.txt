@@ -1,0 +1,1 @@
+  its two git hooks, pre-commit and pre-push, may still lie in the hooks folder that git reads for this project. The README, "Uninstall", says how to find them and what to do.

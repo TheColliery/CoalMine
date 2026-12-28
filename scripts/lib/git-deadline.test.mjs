@@ -12,7 +12,6 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkDistChangelog } from './dist-changelog.mjs';
-import { gitEnv } from './git-env.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SOURCES = ['scripts/lib/dist-changelog.mjs', 'scripts/verify.mjs'];
@@ -148,16 +147,3 @@ test('checkDistChangelog: a git killed while it lists the tags is a FAIL naming 
 });
 
 
-// A child environment from scratch for the REAL git steps: nothing from the host's GIT_* family or the user's profile.
-function childGitEnv(sb) {
-  return {
-    PATH: process.env.PATH,
-    SystemRoot: process.env.SystemRoot,
-    HOME: sb,
-    USERPROFILE: sb,
-    TEMP: sb,
-    TMP: sb,
-    TMPDIR: sb,
-    GIT_CEILING_DIRECTORIES: path.dirname(sb),
-  };
-}

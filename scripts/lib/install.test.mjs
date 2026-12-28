@@ -567,7 +567,7 @@ test('a tracked hook (core.hooksPath at a VERSIONED directory) survives install 
     const un = runInstall(path.join(proj, 'skills'), proj, ['--uninstall']);
     assert.equal(un.status, 0, `uninstall must pass:\n${un.stdout}${un.stderr}`);
     assert.ok(fs.readFileSync(hookPath).equals(before), 'CoalMine changed a tracked hook on uninstall');
-    assert.match(un.stdout, /Only this repository's own hooks folder was looked at\./);
+    assert.equal(un.stdout.split('Only if a CoalMine older than 3.29.0 was ever installed for this project:').length - 1, 1, 'the note is not printed once on uninstall');
   } finally {
     removeTree(proj);
   }
