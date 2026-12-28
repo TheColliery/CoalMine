@@ -39,7 +39,7 @@ test('install.mjs --help prints usage and exits 0 without creating a ./--help fo
   const dir = mkDir(t, 'cm-r14-inst-');
   const r = spawnSandboxed(process.execPath, [INSTALL, '--help'], { cwd: dir, sandboxDir: dir });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Usage: node scripts\/install\.mjs/);
+  assert.match(r.stdout, /Usage: node "[^"]*install\.mjs"/);
   assert.deepEqual(fs.readdirSync(dir), [], 'nothing was installed anywhere');
 });
 

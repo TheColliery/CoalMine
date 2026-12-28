@@ -34,38 +34,8 @@ function install(sandbox, proj, extraEnv = {}) {
   });
 }
 
-test('an absolute core.hooksPath outside the project is installed into, and the output says the folder is shared (B-u2-5b)', (t) => {
-  const { sandbox, proj, git } = fixture(t);
-  const shared = path.join(sandbox, 'shared-hooks');
-  fs.mkdirSync(shared);
-  assert.equal(git(['config', 'core.hooksPath', fwd(shared)]).status, 0);
-  const r = install(sandbox, proj);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /shared by every repo that uses it/);
-  assert.ok(fs.existsSync(path.join(shared, 'pre-commit')), 'the hook went to the configured folder');
-});
 
-test('a core.hooksPath folder outside the project that does not exist yet is refused with advice that fits (R13 LOW-3)', (t) => {
-  const { sandbox, proj, git } = fixture(t);
-  assert.equal(git(['config', 'core.hooksPath', fwd(path.join(sandbox, 'not-yet'))]).status, 0);
-  const r = install(sandbox, proj);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /does not exist yet/);
-  assert.ok(!/regular file/.test(r.stderr), 'not the advice for a different problem');
-  assert.ok(!fs.existsSync(path.join(sandbox, 'not-yet')), 'and nothing was created outside the project');
-});
 
-test('GIT_CONFIG_GLOBAL reaches the core.hooksPath read: the hooks land where the user\'s own git looks (R14-N1)', (t) => {
-  const { sandbox, proj } = fixture(t);
-  const shared = path.join(sandbox, 'global-hooks');
-  fs.mkdirSync(shared);
-  const gc = path.join(sandbox, 'gitconfig-global');
-  fs.writeFileSync(gc, `[core]\n\thooksPath = ${fwd(shared)}\n`);
-  const r = install(sandbox, proj, { GIT_CONFIG_GLOBAL: gc });
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(fs.existsSync(path.join(shared, 'pre-commit')), 'installed where git (with that global config) looks');
-  assert.ok(!fs.existsSync(path.join(proj, '.git', 'hooks', 'pre-commit')), 'not as an inert hook in .git/hooks');
-});
 
 test('the real global config is recognised as the global file under a sandboxed HOME (item 4, the git-home case)', (t) => {
   const real = path.join(os.userInfo().homedir, '.claude', '.coalmine.json');

@@ -127,14 +127,13 @@ test('configure: a legacy config that does not change is moved aside to its back
 });
 
 test('configure: a legacy config that git tracks is moved aside, and the line says to commit its removal', (t) => {
-  if (!gitAvailable()) { t.skip('no git binary on this box: the tracked-status leg needs one'); return; }
+  if (!gitAvailable()) { t.skip('no git binary on this box: the tracked-file leg needs one'); return; }
   const { root, proj, legacy } = legacyProject(t);
   gitAdd(proj, root, '.coalmine.json');
   const r = runScript(root, proj, CONFIGURE, ['--autoScanFileCap', '9'], null);
   assert.equal(r.status, 0, `a tracked legacy file migrates, stderr: ${r.stderr}`);
   assert.equal(fs.existsSync(legacy), false, 'the tracked legacy file is moved aside');
-  assert.ok(r.stdout.includes('was tracked by git: commit its removal'), 'the line tells the user to commit the removal');
-  assert.ok(r.stdout.includes('.coalmine.json.bak is untracked'), 'the line says the backup is untracked');
+  assert.ok(r.stdout.includes('If git tracks .coalmine.json, commit its removal; .coalmine.json.bak is new to git.'), 'the line tells the user to commit the removal');
 });
 
 test('configure: a malformed legacy config is moved aside whole, so its bytes survive in the backup, and the run exits 1', (t) => {

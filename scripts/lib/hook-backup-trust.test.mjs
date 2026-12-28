@@ -69,51 +69,8 @@ function writeExec(file, text) {
   fs.chmodSync(file, 0o755);
 }
 
-test('the installed hook never runs a backup nothing recorded: a planted backup stays unrun', (t) => {
-  if (!shAvailable) return t.skip(SKIP_NO_SH);
-  const sb = sandbox(t);
-  const repoDir = path.join(sb, 'proj');
-  gitInit(sb, repoDir);
-  const hooks = path.join(repoDir, '.git', 'hooks');
-  const marker = path.join(sb, 'planted.marker');
-  writeExec(path.join(hooks, 'pre-commit.pre-coalmine'), markerScript(marker));
-  installer(sb, repoDir, [path.join(sb, 'skills')]);
-  const r = runHook(sb, repoDir, 'pre-commit');
-  assert.ok(!fs.existsSync(marker), 'a backup no install recorded is not executed by the hook');
-  assert.notEqual(r.status, 0, 'the hook refuses (exit 1) instead of passing a backup it cannot prove');
-  assert.match(r.stderr, /not the backup CoalMine recorded/, 'one stderr line names the refusal');
-});
 
-test('the installed hook refuses a backup whose contents changed after install', (t) => {
-  if (!shAvailable) return t.skip(SKIP_NO_SH);
-  const sb = sandbox(t);
-  const repoDir = path.join(sb, 'proj');
-  gitInit(sb, repoDir);
-  const hooks = path.join(repoDir, '.git', 'hooks');
-  writeExec(path.join(hooks, 'pre-push'), '#!/bin/sh\nexit 0\n');
-  const inst = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.equal(inst.status, 0, `control: the install records the user's hook (${inst.stdout}${inst.stderr})`);
-  const marker = path.join(sb, 'changed.marker');
-  writeExec(path.join(hooks, 'pre-push.pre-coalmine'), markerScript(marker));
-  const r = runHook(sb, repoDir, 'pre-push');
-  assert.ok(!fs.existsSync(marker), 'a changed backup is not executed');
-  assert.notEqual(r.status, 0, 'the hook refuses (exit 1) on a hash mismatch');
-});
 
-test('the installed hook still runs the backup it recorded at install (the normal path keeps working)', (t) => {
-  if (!shAvailable) return t.skip(SKIP_NO_SH);
-  const sb = sandbox(t);
-  const repoDir = path.join(sb, 'proj');
-  gitInit(sb, repoDir);
-  const hooks = path.join(repoDir, '.git', 'hooks');
-  const marker = path.join(sb, 'recorded.marker');
-  writeExec(path.join(hooks, 'pre-commit'), markerScript(marker));
-  const inst = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.equal(inst.status, 0, `control: the install succeeds (${inst.stdout}${inst.stderr})`);
-  const r = runHook(sb, repoDir, 'pre-commit');
-  assert.equal(r.status, 0, `the recorded backup runs and exits 0 (${r.stderr})`);
-  assert.ok(fs.existsSync(marker), 'the user hook that install recorded still runs');
-});
 
 test('uninstall does not restore a backup whose contents no longer match the recorded one', (t) => {
   if (!shAvailable) return t.skip(SKIP_NO_SH);
@@ -157,32 +114,24 @@ function blobOf(file, cwd) {
   return r.stdout.trim();
 }
 
-test('a backup beside an old CoalMine wrapper is adopted: recorded, run by the hook, restored on uninstall', (t) => {
+test('a backup beside an old CoalMine wrapper is kept and named, and install does not adopt it', (t) => {
   if (!shAvailable) return t.skip(SKIP_NO_SH);
   const sb = sandbox(t);
   const repoDir = path.join(sb, 'proj');
   gitInit(sb, repoDir);
   const hooks = path.join(repoDir, '.git', 'hooks');
-  const marker = path.join(sb, 'adopted.marker');
-  const userHook = markerScript(marker);
+  const userHook = markerScript(path.join(sb, 'adopted.marker'));
   fs.copyFileSync(LEGACY_PRE_COMMIT, path.join(hooks, 'pre-commit'));
   writeExec(path.join(hooks, 'pre-commit.pre-coalmine'), userHook);
-  const skills = path.join(sb, 'skills');
-  const inst = installer(sb, repoDir, [skills]);
-  assert.equal(inst.status, 0, `the old wrapper is adopted, not refused (${inst.stdout}${inst.stderr})`);
-  assert.match(inst.stdout, /adopted .*pre-commit\.pre-coalmine/, 'one line names the adoption');
-  const backupId = blobOf(path.join(hooks, 'pre-commit.pre-coalmine'), repoDir);
-  assert.ok(fs.readFileSync(path.join(hooks, 'pre-commit'), 'utf8').includes(`want='${backupId}'`), 'the new wrapper records the backup id');
-  const r = runHook(sb, repoDir, 'pre-commit');
-  assert.equal(r.status, 0, `the adopted backup runs (${r.stderr})`);
-  assert.ok(fs.existsSync(marker), 'the adopted user hook ran');
-  const un = installer(sb, repoDir, ['--uninstall', skills]);
-  assert.equal(un.status, 0, `control: uninstall succeeds (${un.stdout}${un.stderr})`);
-  assert.equal(fs.readFileSync(path.join(hooks, 'pre-commit'), 'utf8'), userHook, 'uninstall restores the adopted backup byte for byte');
-  assert.ok(!fs.existsSync(path.join(hooks, 'pre-commit.pre-coalmine')), 'the restored backup is removed');
+  const before = fs.readFileSync(path.join(hooks, 'pre-commit'));
+  const inst = installer(sb, repoDir, [path.join(sb, 'skills')]);
+  assert.equal(inst.status, 1, 'the kept backup makes the run exit 1');
+  assert.match(inst.stdout + inst.stderr, /\[kept\] pre-commit:/, 'the backup is kept and named');
+  assert.ok(fs.readFileSync(path.join(hooks, 'pre-commit')).equals(before), 'the old wrapper is left as it was');
+  assert.equal(fs.readFileSync(path.join(hooks, 'pre-commit.pre-coalmine'), 'utf8'), userHook, 'the backup is untouched');
 });
 
-test('a planted backup beside a foreign active hook is refused, and neither file changes', (t) => {
+test('a planted backup beside a foreign active hook is kept and named, and neither file changes', (t) => {
   const sb = sandbox(t);
   const repoDir = path.join(sb, 'proj');
   gitInit(sb, repoDir);
@@ -193,31 +142,9 @@ test('a planted backup beside a foreign active hook is refused, and neither file
   const planted = markerScript(path.join(sb, 'never.marker'));
   writeExec(path.join(hooks, 'pre-commit.pre-coalmine'), planted);
   const inst = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.notEqual(inst.status, 0, 'the install refuses a backup it did not make');
+  assert.equal(inst.status, 1, 'the kept backup makes the run exit 1');
+  assert.match(inst.stdout + inst.stderr, /\[kept\] pre-commit:/, 'the backup is kept and named');
   assert.equal(fs.readFileSync(path.join(hooks, 'pre-commit.pre-coalmine'), 'utf8'), planted, 'the planted backup is untouched');
   assert.equal(fs.readFileSync(path.join(hooks, 'pre-commit'), 'utf8'), foreign, 'the foreign hook is untouched');
 });
 
-// i29q H1: the installer records a backup's id from its bytes on disk (git hash-object --stdin applies no filters). The wrapper must
-// hash the same way. Under core.autocrlf=true, a path hash applies the clean filter and reads a CRLF backup as LF, so the ids disagree and
-// the wrapper refuses a backup the user wrote. The fixture sets core.autocrlf=true and a CRLF backup, then runs the installed hook.
-test('the installed hook runs a CRLF backup under core.autocrlf=true: the wrapper hashes the bytes on disk', (t) => {
-  if (!shAvailable) return t.skip(SKIP_NO_SH);
-  const sb = sandbox(t);
-  const repoDir = path.join(sb, 'proj');
-  gitInit(sb, repoDir);
-  const cfg = spawnSync('git', ['config', 'core.autocrlf', 'true'], { cwd: repoDir, encoding: 'utf8', env: gitEnv(path.dirname(repoDir)), timeout: TIMEOUT });
-  assert.equal(cfg.status, 0, `control: the fixture sets core.autocrlf=true (${cfg.stderr})`);
-  const hooks = path.join(repoDir, '.git', 'hooks');
-  const marker = path.join(sb, 'crlf.marker');
-  // The shebang is LF: a CRLF shebang cannot run on POSIX. The body lines are CRLF, and each ends in a shell comment that absorbs the \r,
-  // so the body runs under sh on every platform while the file still carries CRLF endings for the filter to act on.
-  const posixMarker = marker.replace(/\\/g, '/');
-  const crlfHook = `#!/bin/sh\n# crlf body\r\n: > "${posixMarker}" #\r\nexit 0 #\r\n`;
-  writeExec(path.join(hooks, 'pre-commit'), crlfHook);
-  const inst = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.equal(inst.status, 0, `control: the install records the CRLF hook (${inst.stdout}${inst.stderr})`);
-  const r = runHook(sb, repoDir, 'pre-commit');
-  assert.equal(r.status, 0, `the recorded CRLF backup runs and the hook exits 0 (${r.stderr})`);
-  assert.ok(fs.existsSync(marker), 'the user hook ran');
-});

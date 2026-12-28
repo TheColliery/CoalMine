@@ -4,6 +4,7 @@
 // (scripts/lib/config-schema.mjs, shared with verify.mjs): a key added there
 // is automatically settable, validated, and documented here.
 import fs from 'fs';
+import { fileURLToPath } from 'node:url';
 import { homeDir } from './lib/home-dir.mjs';
 import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
@@ -12,11 +13,11 @@ import { projectConfigPath, ownDirDefault, LEGACY_CONFIGS, isGlobalCfgFile } fro
 import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, checkRepoWriteTarget, isNoWriteMode, writeRepoFile } from './lib/repo-fs.mjs';
 import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
-import { trackedStatus } from './lib/tracked-status.mjs';
 import { findMarkedRoot, physical } from './lib/project-root.js';
 import readText from '../hooks/_shared/read-text.cjs';
 import { notPlainText } from './lib/not-plain-text.mjs';
 const { decodeText } = readText;
+const SELF = fileURLToPath(import.meta.url); // the usage lines print the full path, so they work from any folder
 
 // The three per-agent-dir shapes were added by the namespace campaign
 // (#69+#39, owner-designated 2026-08-08) alongside the LEGACY dotfile: a
@@ -47,7 +48,7 @@ function findGitRoot(startDir) {
 function printHelp() {
   const lines = [
     'CoalMine Configurator Utility',
-    'Usage: node scripts/configure.mjs [options]',
+    `Usage: node "${SELF}" [options]`,
     '',
     'Options:',
   ];
@@ -59,9 +60,9 @@ function printHelp() {
   lines.push(`  ${'--help, -h'.padEnd(48)} Show this help message`);
   lines.push('');
   lines.push('Examples:');
-  lines.push('  node scripts/configure.mjs --language th --file-cap 15');
-  lines.push('  node scripts/configure.mjs --disable rot-canary,drift-canary');
-  lines.push('  node scripts/configure.mjs --global --update-mode remind');
+  lines.push(`  node "${SELF}" --language th --file-cap 15`);
+  lines.push(`  node "${SELF}" --disable rot-canary,drift-canary`);
+  lines.push(`  node "${SELF}" --global --update-mode remind`);
   console.log(lines.join('\n'));
 }
 
@@ -366,7 +367,6 @@ function main() {
       // the backup with the bytes read at the seed; a change in between is kept in the backup and named. The rename is the only destroying call here.
       const bak = readPath + '.bak';
       const rel = path.relative(projectRoot, readPath);
-      const tracked = trackedStatus(readPath, projectRoot); // asked before the move
       // 29nj N2: the mode is read BEFORE the move, with the room's one write-bit test; the rename keeps it, so the backup is read-only as the user left it.
       let legacyReadOnly = false;
       try { legacyReadOnly = isNoWriteMode(fs.lstatSync(readPath).mode); } catch { /* the move below reports a file it cannot reach */ }
@@ -386,8 +386,7 @@ function main() {
       } else {
         console.log(`Migrated the project config from ${readPath} to ${writePath}; the old file is kept as ${bak}${legacyReadOnly ? ', read-only as it was' : ''} (${moved.replaced ? 'replaced an earlier backup' : 'no earlier backup'}).`);
         console.log('It is yours to keep or delete.');
-        if (tracked === 'tracked') console.log(`${rel} was tracked by git: commit its removal (git add -A -- ${rel}); ${rel}.bak is untracked.`);
-        else if (tracked === 'unknown') console.log(`could not tell whether git tracks ${rel}.`);
+        console.log(`  If git tracks ${rel}, commit its removal; ${rel}.bak is new to git.`);
       }
     }
     if (hadComments) {

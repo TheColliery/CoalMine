@@ -108,6 +108,7 @@ const TESTS = [
   'scripts/lib/config-keys-linear.test.mjs',
   // 29am (T-29al-5): a wrapper that recorded no backup does not adopt a backup planted beside it later.
   'scripts/lib/hook-adopt.test.mjs',
+  'scripts/lib/old-hook-removal.test.mjs',
   // 29am (T-29al-6): two names for one document are read once; trailing slashes are stripped by a counted loop.
   'scripts/lib/pointer-check-dedupe.test.mjs',
   // 29ao (T-29al-10): a skill source tree that holds a link is refused before anything is written.
@@ -205,6 +206,7 @@ const TESTS = [
   // r30a c157 item 2 (R-045, R-046; powershell/runtime.md): the shipped alt .ps1 files open with #Requires -Version 5.1 and hold ASCII bytes or a BOM.
   'scripts/lib/alt-powershell.test.mjs',
   // r30a c158 item 4 (the head's ruling): the in-place fallback is opt-in; a refused rename over a config is a named failure, and the git-hook install keeps its route.
+  'scripts/lib/old-hook-texts.test.mjs',
   'scripts/lib/write-refuse.test.mjs',
 ];
 

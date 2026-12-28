@@ -109,7 +109,7 @@ export function gitAdd(dir, root, rel) {
   if (r.status !== 0) throw new Error(`git add failed: ${r.stderr}`);
 }
 
-// True when a git binary answers on this box (a tracked-status leg needs one; without it the leg skips visibly).
+// True when a git binary answers on this box (a tracked-file leg needs one; without it the leg skips visibly).
 export function gitAvailable() {
   const r = spawnSync('git', ['--version'], { env: gitEnv(os.tmpdir()), encoding: 'utf8', timeout: 20000 });
   return r.status === 0;

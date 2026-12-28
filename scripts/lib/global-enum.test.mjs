@@ -141,7 +141,7 @@ for (const copy of COPY_NAMES) {
       finally { fs.rmSync(path.dirname(tmp), { recursive: true, force: true }); }
     }
     const remind = sandbox(JSON.stringify({ updateMode: 'REMIND' }));
-    try { assert.ok(conductorOut(copy, remind).includes('CoalMine self-update reminder'), 'REMIND acts as remind'); }
+    try { assert.ok(conductorOut(copy, remind).includes('Reminder only (updateMode remind)'), 'REMIND acts as remind'); }
     finally { fs.rmSync(path.dirname(remind), { recursive: true, force: true }); }
     const absent = sandbox(JSON.stringify({ updateMode: null }));
     try { assert.ok(conductorOut(copy, absent).includes('CoalMine self-update'), 'updateMode null reads as absent: the factory ask directive is injected'); }

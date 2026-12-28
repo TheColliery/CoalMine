@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { oldHook } from './old-hook-fixture.mjs';
 import { fileURLToPath } from 'node:url';
 import { gitEnv } from './git-env.mjs';
 
@@ -51,19 +52,18 @@ function writeExec(file, text) {
   fs.chmodSync(file, 0o755);
 }
 
-test('29am: a wrapper that recorded no backup (want=\'\') does not adopt a backup planted beside it later', (t) => {
+test('29am: install keeps a backup planted beside its own hook, and runs neither', (t) => {
   if (!shAvailable) return t.skip(SKIP_NO_SH);
   const sb = sandbox(t);
   const repoDir = path.join(sb, 'proj');
   gitInit(repoDir);
   const hooks = path.join(repoDir, '.git', 'hooks');
   const marker = path.join(sb, 'planted.marker');
-  const first = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.equal(first.status, 0, `control: the first install succeeds (${first.stdout}${first.stderr})`);
-  assert.match(fs.readFileSync(path.join(hooks, 'pre-commit'), 'utf8'), /^want=''$/m, 'control: the wrapper recorded no backup');
+  fs.mkdirSync(hooks, { recursive: true });
+  writeExec(path.join(hooks, 'pre-commit'), oldHook('pre-commit', ''));
   writeExec(path.join(hooks, 'pre-commit.pre-coalmine'), markerScript(marker));
   const second = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.match(second.stdout + second.stderr, /\[kept\] pre-commit:/, 'the planted backup is kept, named, not adopted');
+  assert.match(second.stdout + second.stderr, /\[kept\] pre-commit:/, 'the planted backup is kept, named');
   assert.equal(second.status, 1, 'the kept backup makes the run exit 1');
   runHook(sb, repoDir, 'pre-commit');
   assert.ok(!fs.existsSync(marker), 'the planted backup is never run');
@@ -71,21 +71,20 @@ test('29am: a wrapper that recorded no backup (want=\'\') does not adopt a backu
 
 // 29am (T-29al-8): the tracked check covers a hook that carries our own header too, not only a foreign one. A wrapper the repository
 // tracks is the maintainer's file: rewriting it leaves a modified tracked file.
-test('29am: a tracked hook that carries our own header is refused and not rewritten, as a tracked foreign hook is', (t) => {
+test('install does not touch a hook in a core.hooksPath folder of the work tree, tracked or not', (t) => {
   const sb = sandbox(t);
   const repoDir = path.join(sb, 'proj');
   gitInit(repoDir);
   const env = gitEnv(path.dirname(repoDir));
   const cfg = spawnSync('git', ['config', 'core.hooksPath', 'githooks'], { cwd: repoDir, encoding: 'utf8', env, timeout: TIMEOUT });
   assert.equal(cfg.status, 0, 'control: core.hooksPath set to a versioned directory');
-  const first = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.equal(first.status, 0, `control: the first install writes our wrapper (${first.stdout}${first.stderr})`);
   const hook = path.join(repoDir, 'githooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, oldHook('pre-commit', ''), 'utf8');
   const add = spawnSync('git', ['add', 'githooks/pre-commit'], { cwd: repoDir, encoding: 'utf8', env, timeout: TIMEOUT });
-  assert.equal(add.status, 0, 'control: the wrapper is tracked');
+  assert.equal(add.status, 0, 'control: the hook is tracked');
   const before = fs.readFileSync(hook, 'utf8');
   const second = installer(sb, repoDir, [path.join(sb, 'skills')]);
-  assert.match(second.stdout + second.stderr, /\[refused\] pre-commit:/, 'the tracked wrapper is refused');
-  assert.equal(second.status, 1, 'the refusal makes the run exit 1');
-  assert.equal(fs.readFileSync(hook, 'utf8'), before, 'the tracked file is not rewritten');
+  assert.equal(second.status, 0, `install must pass:\n${second.stdout}${second.stderr}`);
+  assert.equal(fs.readFileSync(hook, 'utf8'), before, 'install changed the hook in the work tree');
 });
