@@ -15,7 +15,6 @@ import { gitEnv } from './git-env.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const INSTALL = path.join(REPO, 'scripts', 'install.mjs');
 const CONFIGURE = path.join(REPO, 'scripts', 'configure.mjs');
-const USER_HOOK = '#!/bin/sh\necho "the user\'s own hook"\nexit 0\n';
 const W1 = /removed the git hook an earlier CoalMine installed: pre-commit\. CoalMine installs no git hook any more\./;
 const W2 = /put back your own git hook, which an earlier CoalMine had set aside: pre-commit\./;
 const W3 = /Only this repository's own hooks folder was looked at\./;
@@ -175,7 +174,6 @@ test('R5: a hook in a core.hooksPath folder inside the project, untracked, is ne
   assert.ok(same(file, bytes), 'install changed the hook in the core.hooksPath folder');
 });
 
-const SHAPE_LINE = /CoalMine looked for no git hook here: this project's \.git is not a plain folder\./;
 const EXPECTED_SHAPE = "  CoalMine looked for no git hook here: this project's .git is not a plain folder. An old hook stays there and goes on working until you remove it by hand. One from before v3.21.2 runs the project's own scripts and not your hook (see 3.21.2). Look in the folder git reads for pre-commit and pre-push: a file whose second line starts \"# CoalMine pre-commit hook\" or \"# CoalMine pre-push hook\" came from CoalMine. Read it, delete it if you added nothing to it, and if <hook>.pre-coalmine stands beside it, that is your own hook: rename it back.";
 const RAN_RE = /It ran this project's scripts\/test\.mjs and scripts\/verify\.mjs before each commit/;
 const KEPT_LINE = /\[kept\] pre-commit: .+ names CoalMine but is not exactly what CoalMine wrote, so it is left; read it, and delete it if you do not need it\./;
