@@ -1,6 +1,6 @@
 # Verifying CoalMine
 
-CoalMine is verified under the same framework as **[CoalTipple](https://github.com/TheColliery/CoalTipple/blob/main/SECURITY.md)**: all execution hooks follow the [Phoenix-13 commandments](https://github.com/TheColliery/.github/blob/main/hooks-safety.md), the plugin build (`node scripts/build-plugin.mjs`) is reproducible from source byte for byte (the claude.ai ZIPs are not: filesystem entry order and stored file times differ between builds), and security scans are event-driven, not run on every release (the last scan actually verified is pinned under Independent Scanning below).
+CoalMine is verified under the same framework as **[CoalTipple](https://github.com/TheColliery/CoalTipple/blob/main/SECURITY.md)**: all execution hooks follow the [Phoenix-13 commandments](https://github.com/TheColliery/.github/blob/main/hooks-safety.md), the plugin build (`node scripts/build-plugin.mjs`) is reproducible from source byte for byte (the claude.ai ZIPs are reproducible too: the workflow zips a sorted file list and sets every stored file time to the tag commit's time), and security scans are event-driven, not run on every release (the last scan actually verified is pinned under Independent Scanning below).
 
 ---
 
@@ -14,12 +14,17 @@ Fixed vulnerabilities are published as [Security Advisories](https://github.com/
 
 ## 🔑 Commit & Tag Signatures
 
-Every **release tag** and **maintainer commit** is SSH-signed (`gpg.format=ssh`); GitHub shows the Verified badge on them. Automated **Dependabot / CI** commits are not signed with the maintainer key (GitHub signs these with its own), so verify a signed **release tag**—the artifact a release consumer trusts:
+Release tags are SSH-signed (`gpg.format=ssh`) with the key below, and a release tag is what to check before you trust a release:
+
 ```bash
-echo "* ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEtqTWGKhX1Dk9nZP8ns13Wl5zsO1Cz3VlTS6m1p2fP9" > coalmine_signers
-git config gpg.ssh.allowedSignersFile ./coalmine_signers
+echo "* ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEtqTWGKhX1Dk9nZP8ns13Wl5zsO1Cz3VlTS6m1p2fP9" > CoalMine_signers
+git config gpg.ssh.allowedSignersFile ./CoalMine_signers
 git tag -v "$(git describe --tags --abbrev=0)"
 ```
+
+It passes only when the line reads `Good "git" signature for *` and nothing after it says `No principal matched`: git prints `Good "git" signature` for a tag that any other key signed, too. A pass covers the tag, the commit it names and every file in that commit, and not what came after it: check that tag out (`git checkout --detach refs/tags/<tag>`) before you use the files, because a fresh clone stands on the newest commit. It does not cover a file attached to the release, such as a ZIP, which is built from that commit afterwards. A single commit needs no check of its own, and many do not verify with this key: a commit merged on GitHub carries GitHub's own signature, which shows that GitHub made the commit and that nobody has changed it since, and does not show that the maintainer looked at it.
+
+When the signing key changes, the older key stays listed here beside the new one, as a second `echo` line that ends in `>> CoalMine_signers`: a tag signed before the change verifies only against the key that signed it. A key that was replaced because somebody else may hold it is taken out instead, and this section says from which date. The check above then refuses every tag that key signed; go by it and not by GitHub's badge, which may still read Verified.
 
 ---
 
@@ -67,7 +72,7 @@ The hooks and `configure.mjs` read a project config, and the rule files the cond
 
 **Not covered:** a timed multi-swap of a folder in the chain, back and forth around the check and the open, and a swap of the resolved file's own name before its identity is read (the window a plain file has). Either needs a local process with write access to the config folder, racing the run. The reason is the platform's: Node offers no handle-relative open (no `*at()` call), and `/proc/self/fd` exists on Linux only. CoalLedger's T-82 answer measured this; it is kept in the umbrella's dispatch scratchpad as 29np-t82-answer.md, which is local to the maintainers.
 
-**Writes and removes.** `install.mjs`, `configure.mjs` and the hooks also write and delete files. Covered: agent config files, the git hooks, the install manifest, the default settings and the project config are written by one helper that refuses a link or a non-regular file at the target, or a link at a folder between the root and the file, then writes a temp file created exclusively and renames it over the target (`configure.mjs --global` has no project root and writes through a link at `~/.claude/.coalmine.json`, on purpose; a re-install of a git hook whose rename is refused is written in place). The installer checks a skill folder's path before it removes it, and removes a work folder only when it carries the installer's own mark. On uninstall it deletes a git hook only when it is CoalMine's own (inside the working tree, only when git also confirms it is untracked), discards a `.pre-coalmine` backup only when that backup is itself a CoalMine hook, moves back only the backup the installed hook recorded, and removes the install manifest by name. The conductor removes the old update stamp by name. The hooks remove a marker temp or sweep stamp only if the same call created it. The rendered `SKILL.md` and the work folder's mark are written by plain name inside the installer's work folder, without that helper. The Stop hook's sweeps delete old temp files by name and age.
+**Writes and removes.** `install.mjs`, `configure.mjs` and the hooks also write and delete files. Covered: agent config files, the install manifest, the default settings and the project config are written by one helper that refuses a link or a non-regular file at the target, or a link at a folder between the root and the file, then writes a temp file created exclusively and renames it over the target (`configure.mjs --global` has no project root and writes through a link at `~/.claude/.coalmine.json`, on purpose). The installer and `configure.mjs` start no other program. The installer checks a skill folder's path before it removes it, and removes a work folder only when it carries the installer's own mark. On install and uninstall it deletes a git hook only in the repository's own hooks folder and only when the whole file is exactly one that a CoalMine version wrote, discards a `.pre-coalmine` backup only when that backup is such a file too, and moves back only the backup the installed hook recorded. Where the project's `.git` is not a plain folder (a worktree, most submodules, a separate git folder or a link), the installer looks at no hook and changes nothing. An old hook stays there and goes on working until you remove it by hand. On uninstall it removes the install manifest by name. The conductor removes the old update stamp by name. The hooks remove a marker temp or sweep stamp only if the same call created it. The rendered `SKILL.md` and the work folder's mark are written by plain name inside the installer's work folder, without that helper. The Stop hook's sweeps delete old temp files by name and age.
 
 **Not covered:** the check and the write or remove are separate lookups. A local process with write access to a folder in the chain that renames or swaps it between the two can make a write land, or a recursive delete remove, somewhere the check never looked. The reason is again the platform's: Node offers no handle-relative open, rename or recursive delete.
 

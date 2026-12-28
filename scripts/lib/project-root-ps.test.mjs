@@ -107,6 +107,7 @@ test('the PowerShell and Node hooks name the same project folder for the same st
     dir('above', '.git');
     row('outside home: a .git above the start, no owner to read', dir('above', 'sub'), dir('above', 'sub'));
   }
+  for (const h of ['relhome', './././']) row(`no home (${h}): the host names a folder above the start`, dir('out', 'opened', 'src'), dir('out', 'opened'), { home: h, opened: dir('out', 'opened') });
   compare(root, rows);
 });
 

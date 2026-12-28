@@ -8,6 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { oldHook } from './old-hook-fixture.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -71,10 +72,9 @@ test('install --uninstall: a git hook that cannot be removed fails the run (the 
   gitInit(repoDir);
   const skills = path.join(sb, 'skills');
   fs.mkdirSync(skills);
-  const inst = installer(sb, repoDir, [skills]);
-  assert.equal(inst.status, 0, `control: install writes the git hooks (${inst.stdout}${inst.stderr})`);
   const hook = path.join(repoDir, '.git', 'hooks', 'pre-commit');
-  assert.ok(fs.existsSync(hook), 'control: the pre-commit hook is installed');
+  fs.writeFileSync(hook, oldHook('pre-commit', ''), 'utf8');
+  assert.ok(fs.existsSync(hook), 'control: an old CoalMine hook is in place');
   const hooksDir = path.dirname(hook);
   fs.chmodSync(hooksDir, 0o555);
   try {

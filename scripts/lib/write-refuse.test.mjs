@@ -66,25 +66,3 @@ test('configure --global: a rename refused over a locked global config keeps the
   assert.doesNotMatch(out, /Successfully updated/, 'the run does not claim success');
 });
 
-test('install: the git hook write over an existing hook still lands by the in-place route when its rename is refused (the measured case)', (t) => {
-  const sb = sandbox(t);
-  const repoDir = path.join(sb.dir, 'repo');
-  fs.mkdirSync(repoDir);
-  const init = spawnSync('git', ['init', '-q'], { cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, env: gitEnv(path.dirname(repoDir)) });
-  assert.equal(init.status, 0, `control: git init (${init.stderr})`);
-  const hookPath = path.join(repoDir, '.git', 'hooks', 'pre-commit');
-  fs.writeFileSync(hookPath, '#!/bin/sh\necho mine\n');
-  const skills = path.join(sb.dir, 'skills');
-  fs.mkdirSync(skills);
-  const r = spawnSync(process.execPath, [INSTALL, skills], {
-    cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL',
-    env: childEnv(sb, { CM_SPY_RENAME_TO: hookPath, CM_SPY_LOG: sb.log }),
-  });
-  const out = r.stdout + r.stderr;
-  assert.ok(refused(sb), `control: the spy refused the hook rename (log: ${fs.existsSync(sb.log) ? fs.readFileSync(sb.log, 'utf8') : 'absent'}; ${out})`);
-  assert.match(out, /installed git hook: pre-commit/, out);
-  const now = fs.readFileSync(hookPath, 'utf8');
-  assert.match(now, /# CoalMine pre-commit hook/, `the generated hook is in place: ${now}`);
-  assert.equal(fs.readFileSync(hookPath + '.pre-coalmine', 'utf8'), '#!/bin/sh\necho mine\n', 'the replaced hook is kept as the backup');
-  assert.deepEqual(tempLeftovers(path.join(repoDir, '.git', 'hooks')), [], 'no temp is left in the hooks folder');
-});

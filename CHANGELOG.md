@@ -2,6 +2,31 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.29.0] - 2026-12-28
+
+A security fix: update now. The installer adds no git hook to a project any more
+
+### Security
+- **A security fix; update now, on every system. We know of no use of it.**
+  - What you do: update the plugin; if you work from a clone or a copy of this repository, take the new version of that too.
+- **A home folder that is empty or not an absolute path is treated as no home by the hooks and scripts, which then read and write nothing global of their own.**
+  - Severity: medium. No advisory was published. Affected versions: v2.0.0 through v3.28.20.
+  - The tests hold this rule. It has not been measured inside a real host. The PowerShell scripts treat a path that is not absolute the same way; Windows PowerShell cannot tell an empty `USERPROFILE` from one that is not set.
+  - What you do: if a script says it has no home folder, set `HOME` (or `USERPROFILE` on Windows) to a full path.
+  - Tests: scripts/lib/home-absolute.test.mjs.
+
+### Removed
+- **The installer no longer writes a git hook into a project, and takes away an old one only when it is exactly the text an earlier CoalMine wrote.** At the next install or uninstall it looks in the project's own `.git/hooks` and nowhere else. Your own hook is put back when it is the one the installer recorded. A set-aside hook that no version recorded stays where it is under its `.pre-coalmine` name, and the installer says how to put it back. Any other hook it leaves as it is. A git hook that CoalMine did not write is never changed, moved or deleted.
+  - What you do: run `node /path/to/CoalMine/scripts/install.mjs --uninstall <agent|PATH>`, or install again, in each project where an earlier CoalMine installed a git hook. Where the installer says it looked for no git hook, look for the two files by hand (**Uninstall** under *3. Verify & Uninstall* in the README). Until you do, the old hook keeps working.
+  - What you do in a git worktree or another place where the project's `.git` is not a plain folder: the installer looks at no hook and changes nothing. An old hook stays there and goes on working until you remove it by hand. One from before v3.21.2 runs the project's own scripts and not your hook (see 3.21.2). The same holds where git reads your hooks from another folder: the installer looks there at nothing, and says so when it takes an older version's place. **Uninstall** in the README has the steps.
+  - Tests: scripts/lib/old-hook-removal.test.mjs.
+
+### Changed
+- **The usage lines of `install.mjs` and `configure.mjs` print the full path of the script.**
+- **The update check reads the releases address and runs no git.**
+- **The lines that say a check is due are worded more exactly.**
+- **Each claude.ai ZIP carries `LICENSE` and `NOTICE`.**
+
 ## [3.28.21] - 2026-12-23
 
 The Node hooks and scripts take only a full path as your home folder

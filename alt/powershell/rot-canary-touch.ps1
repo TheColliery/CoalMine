@@ -79,10 +79,9 @@ function Find-GitRoot {
   # reads no owner, as Node reads none on Windows, so there the start folder is the project folder.
   $start = (Get-Location).ProviderPath
   $homeDir = Get-HomeDir
-  if (-not $homeDir) { return $start }
-  $homeDir = Get-PhysicalPath $homeDir
+  if ($homeDir) { $homeDir = Get-PhysicalPath $homeDir }
   $dir = Get-PhysicalPath $start
-  if (-not (Test-InsideFolder $dir $homeDir)) {
+  if (-not $homeDir -or -not (Test-InsideFolder $dir $homeDir)) {
     $opened = $env:CLAUDE_PROJECT_DIR
     if ($opened -and [System.IO.Path]::IsPathRooted($opened) -and (Test-InsideFolder $dir (Get-PhysicalPath $opened) -AllowTop)) { return $opened }
     return $start

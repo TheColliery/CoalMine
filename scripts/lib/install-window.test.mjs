@@ -11,7 +11,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { removeTree } from './test-sandbox.mjs';
+import { oldHook } from './old-hook-fixture.mjs';
 import { makeRoot, runScript, gitInit } from './read-window.mjs';
 
 const ROOM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -28,10 +30,10 @@ function hookProject(t) {
   gitInit(proj, root);
   const hook = path.join(proj, '.git', 'hooks', 'pre-commit');
   const backup = hook + '.pre-coalmine';
-  fs.writeFileSync(hook, USER_HOOK);
-  const inst = runScript(root, proj, INSTALL, ['cursor'], null);
-  assert.equal(inst.status, 0, `install ran: ${inst.stderr}`);
-  assert.equal(fs.readFileSync(backup, 'utf8'), USER_HOOK, 'install backed the user hook up');
+  // the wrapper a 3.28.21 install left behind: its recorded backup is the user's hook
+  const want = createHash('sha1').update(`blob ${USER_HOOK.length}\0`).update(USER_HOOK).digest('hex');
+  fs.writeFileSync(hook, oldHook('pre-commit', want), 'utf8');
+  fs.writeFileSync(backup, USER_HOOK, 'utf8');
   return { root, proj, hook, backup, wrapper: fs.readFileSync(hook) };
 }
 
@@ -78,7 +80,7 @@ test('install uninstall (B2): a backed-up hook that does not change is restored 
   assert.equal(r.status, 0, `an unchanged backup restores, stderr: ${r.stderr}`);
   assert.equal(fs.readFileSync(hook, 'utf8'), USER_HOOK, 'the user hook is back');
   assert.equal(fs.existsSync(backup), false, 'the backup is no longer at its path');
-  assert.match(r.stdout, /restored backed-up git hook: pre-commit/);
+  assert.match(r.stdout, /put back your own git hook, which an earlier CoalMine had set aside: pre-commit\./);
 });
 
 // B3: the cursor rule file with the user's own notes above the CoalMine block.

@@ -54,8 +54,8 @@ function keepUserConfigUsers(files, allowed) {
   return files.filter((f) => f.text.includes('keep' + 'UserConfig')).map((f) => f.rel).filter((rel) => !allowed.has(rel));
 }
 
-test('room rule (R14 LOW-1): keepUserConfig appears only in the installer and in git-env.mjs with its test', () => {
-  const allowed = new Set(['scripts/install.mjs', 'scripts/lib/git-env.mjs', 'scripts/lib/git-env.test.mjs', 'scripts/lib/git-env-census.room.test.mjs']);
+test('room rule (R14 LOW-1): keepUserConfig appears in no file', () => {
+  const allowed = new Set(['scripts/lib/git-env-census.room.test.mjs']); // this file holds the planted control below, as text
   const users = keepUserConfigUsers(collectScriptsMjs(repo), allowed);
   assert.deepEqual(users, [], 'keepUserConfig reached a file that may not use it');
   const planted = "import { spawnSync } from 'node:child_process';\nimport { gitEnv } from './git-env.mjs';\n" + SG + ", ['config'], { env: gitEnv('/', { keepUserConfig: true }) });\n";

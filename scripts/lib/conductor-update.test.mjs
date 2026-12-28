@@ -131,7 +131,7 @@ test('auto mode (due): injects the standing-consent check directive and writes t
     writeGlobal(tmp, { updateMode: 'auto' });
     const r = runConductor(tmp);
     assert.equal(r.status, 0);
-    assert.ok(r.stdout.includes('standing consent'), 'auto directive present');
+    assert.ok(r.stdout.includes('Standing consent'), 'auto directive present');
     assert.ok(r.stdout.includes('/coalmine:update'), 'auto points at the update procedure');
     assert.equal(readStamp(tmp), todayISO(), 'stamp written');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
@@ -142,9 +142,8 @@ test('remind mode (due): injects the free reminder line and writes the stamp', (
   try {
     const r = runConductor(tmp);
     assert.equal(r.status, 0);
-    assert.ok(r.stdout.includes('self-update reminder'), 'remind line present');
-    assert.ok(r.stdout.includes('claude plugin update coalmine@coalmine'), 'remind names the manual command');
-    assert.ok(r.stdout.includes('~30d'), 'remind interpolates updateCheckDays');
+    assert.ok(r.stdout.includes('Reminder only (updateMode remind)'), 'remind line present');
+    assert.ok(r.stdout.includes('/coalmine:update'), 'remind names the manual command');
     assert.equal(readStamp(tmp), todayISO(), 'stamp written');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
@@ -332,7 +331,7 @@ test('namespace migration: neither stamp location exists -> readUpdateStamp read
 // No PS conductor exists (Node-only), so this behavioral coverage lives here.
 // An explicit GLOBAL choice may not be escalated by an untrusted project config
 // (e.g. a cloned repo's .coalmine.json flipping 'off' -> 'auto', an unsolicited
-// git ls-remote contradicting PRIVACY.md); a project moving SAFER is always fine.
+// a network request contradicting PRIVACY.md); a project moving SAFER is always fine.
 function writeGlobal(tmp, cfg) {
   const dir = path.join(tmp, '.claude');
   fs.mkdirSync(dir, { recursive: true });
@@ -405,7 +404,7 @@ test('updateMode safer-value-wins: project-only escalation with NO global config
     assert.ok(!fs.existsSync(path.join(tmp, '.claude', '.coalmine.json')), 'precondition: no global config file exists');
     const r = runConductor(tmp);
     assert.equal(r.status, 0);
-    assert.ok(!r.stdout.includes('standing consent'), 'an absent global must not let a project "auto" through unclamped -- it clamps to the schema default (ask)');
+    assert.ok(!r.stdout.includes('Standing consent'), 'an absent global must not let a project "auto" through unclamped -- it clamps to the schema default (ask)');
     assert.ok(r.stdout.includes('CoalMine self-update (ask'), 'clamped to the schema default "ask" directive, not the project-requested "auto"');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

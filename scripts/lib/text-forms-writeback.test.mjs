@@ -134,19 +134,15 @@ test('configure reads a valid config that starts with the UTF-8 mark and writes 
 });
 
 // Cell 6: a user's own git hook with one non-UTF-8 byte is backed up as those bytes, and uninstall puts those bytes back.
-test('install backs up a user pre-commit hook with one non-UTF-8 byte as the original bytes, and uninstall restores them', (t) => {
+test('install leaves a user pre-commit hook with one non-UTF-8 byte alone, and makes no backup', (t) => {
   const sb = sandbox(t);
   const hookPath = path.join(sb.proj, '.git', 'hooks', 'pre-commit');
   const hook = Buffer.concat([Buffer.from('#!/bin/sh\necho mine\n# caf', 'utf8'), BAD, Buffer.from('\nexit 0\n', 'utf8')]);
   writeBytes(hookPath, hook);
-  const skills = path.join(sb.root, 'skills');
-  const inst = installer(sb, [skills]);
+  const inst = installer(sb, [path.join(sb.root, 'skills')]);
   assert.equal(inst.status, 0, `install passes: ${inst.stdout}${inst.stderr}`);
-  assert.deepEqual(fs.readFileSync(hookPath + '.pre-coalmine'), hook, 'the backup equals the original bytes');
-  const un = installer(sb, ['--uninstall', skills]);
-  assert.equal(un.status, 0, `uninstall passes: ${un.stdout}${un.stderr}`);
-  assert.deepEqual(fs.readFileSync(hookPath), hook, 'the restored hook equals the original bytes');
-  assert.equal(fs.existsSync(hookPath + '.pre-coalmine'), false, 'the backup is consumed');
+  assert.deepEqual(fs.readFileSync(hookPath), hook, 'the hook keeps its original bytes');
+  assert.equal(fs.existsSync(hookPath + '.pre-coalmine'), false, 'no backup is made of a hook that is not CoalMine\'s');
 });
 
 // Cell 7: the trigger config. Uninstall refuses a file whose user text is not UTF-8 by name; a file that starts with the mark keeps it.
@@ -311,17 +307,14 @@ for (const row of FORMS.filter((r) => WORD_ROWS.includes(r.name))) {
 // A user's hook is judged on its bytes: a header line that names CoalMine does not make a file with a bad byte, or one that starts with the mark, ours.
 for (const [name, lead, tailBytes] of [['one non-UTF-8 byte', Buffer.alloc(0), BAD], ['the UTF-8 mark', MARK, Buffer.alloc(0)]]) {
   const body = Buffer.concat([lead, Buffer.from('# CoalMine notes of mine', 'utf8'), tailBytes, Buffer.from('\nexit 0\n', 'utf8')]);
-  test(`install backs up a user hook with ${name} whose first line names CoalMine, and uninstall restores it`, (t) => {
+  test(`install leaves a user hook with ${name} whose first line names CoalMine alone, and makes no backup`, (t) => {
     const sb = sandbox(t);
     const hookPath = path.join(sb.proj, '.git', 'hooks', 'pre-commit');
     writeBytes(hookPath, body);
-    const skills = path.join(sb.root, 'skills');
-    const inst = installer(sb, [skills]);
-    assert.ok(fs.existsSync(hookPath + '.pre-coalmine'), `a backup is made: ${inst.stdout}${inst.stderr}`);
-    assert.deepEqual(fs.readFileSync(hookPath + '.pre-coalmine'), body, 'the backup equals the original bytes');
-    const un = installer(sb, ['--uninstall', skills]);
-    assert.equal(un.status, 0, `uninstall passes: ${un.stdout}${un.stderr}`);
-    assert.deepEqual(fs.readFileSync(hookPath), body, 'the restored hook equals the original bytes');
+    const inst = installer(sb, [path.join(sb.root, 'skills')]);
+    assert.equal(inst.status, 0, `install passes: ${inst.stdout}${inst.stderr}`);
+    assert.deepEqual(fs.readFileSync(hookPath), body, 'the hook keeps its original bytes');
+    assert.equal(fs.existsSync(hookPath + '.pre-coalmine'), false, 'no backup is made');
   });
 
   test(`uninstall keeps a backup with ${name} whose first line names CoalMine`, (t) => {
@@ -395,12 +388,10 @@ for (const [scope, cfgArgs] of [['global', ['--global']], ['project', []]]) {
   });
 }
 
-test('uninstall leaves a hook the user wrote after install when it starts with the UTF-8 mark and its first line names CoalMine', (t) => {
+test('uninstall leaves a hook the user wrote, when it starts with the UTF-8 mark and its first line names CoalMine', (t) => {
   const sb = sandbox(t);
   const hookPath = path.join(sb.proj, '.git', 'hooks', 'pre-commit');
   const skills = path.join(sb.root, 'skills');
-  const inst = installer(sb, [skills]);
-  assert.equal(inst.status, 0, `the install exits 0: ${inst.stdout}${inst.stderr}`);
   const mine = Buffer.concat([MARK, Buffer.from('# CoalMine notes of mine\nexit 0\n', 'utf8')]);
   writeBytes(hookPath, mine);
   const un = installer(sb, ['--uninstall', skills]);

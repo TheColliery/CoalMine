@@ -15,7 +15,7 @@ import { checkDistChangelog } from './dist-changelog.mjs';
 import { gitEnv } from './git-env.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SOURCES = ['scripts/install.mjs', 'scripts/lib/dist-changelog.mjs', 'scripts/verify.mjs'];
+const SOURCES = ['scripts/lib/dist-changelog.mjs', 'scripts/verify.mjs'];
 const POSIX = process.platform !== 'win32';
 const CHILD_TIMEOUT_MS = 180000;
 
@@ -93,29 +93,6 @@ test('verify.mjs: a killed git ls-files is a FAIL naming the cause, never the "g
   assert.notEqual(r.status, 0, 'the gate is red when git did not answer');
 });
 
-test('install: a killed git while reading core.hooksPath installs NO hook under <gitDir>/hooks (the hooks dir git will not read)', (t) => {
-  if (!POSIX) { t.skip('a POSIX shell script stands in for git; this platform cannot run it as `git`. The static scan above is the witness here.'); return; }
-  const sb = sandbox(t, 'cm-gitdl-inst-');
-  const repoDir = path.join(sb, 'repo');
-  fs.mkdirSync(repoDir);
-  // The fixture is made by the REAL git, before the fake is first on PATH.
-  const init = spawnSync('git', ['init', '-q'], { cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, env: gitEnv(path.dirname(sb)) });
-  assert.equal(init.status, 0, `control: git init (${init.stderr})`);
-  const set = spawnSync('git', ['config', 'core.hooksPath', 'custom-hooks'], { cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, env: gitEnv(path.dirname(sb)) });
-  assert.equal(set.status, 0, 'control: core.hooksPath is set');
-  const fake = fakeGitFolder(t);
-  const skills = path.join(sb, 'skills');
-  fs.mkdirSync(skills);
-  const inst = spawnSync(process.execPath, [path.join(repo, 'scripts', 'install.mjs'), skills], {
-    cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL',
-    env: { ...childGitEnv(sb), PATH: pathWithFakeGitFirst(fake) },
-  });
-  assert.doesNotMatch(inst.stdout, /installed git hook/, `no hook may be reported installed: ${inst.stdout}`);
-  const gitHooks = path.join(repoDir, '.git', 'hooks', 'pre-commit');
-  assert.ok(!fs.existsSync(gitHooks), 'no hook lands in <gitDir>/hooks, which git does not read when core.hooksPath is set');
-  assert.match(inst.stdout + inst.stderr, /failed to install git hooks: git did not answer/, inst.stdout + inst.stderr);
-  assert.equal(inst.status, 1, `a hook install that did not happen is not success: ${inst.stdout + inst.stderr}`);
-});
 
 // r30a i84 F1: an unrunnable `git` as the ONLY one on PATH is a spawn error that is not ENOENT (EFTYPE on Windows, EACCES on POSIX)
 // with no signal. It reaches the ERROR half of each "did not answer" guard, which the self-killing fake (a signal, no error) never does.
@@ -156,24 +133,6 @@ test('verify.mjs: an unrunnable git ls-files is a FAIL naming it, never the "git
   assert.notEqual(r.status, 0);
 });
 
-test('install: an unrunnable git while reading core.hooksPath installs no hook, warns and exits 1', (t) => {
-  const sb = sandbox(t, 'cm-gitbad-inst-');
-  const repoDir = path.join(sb, 'repo');
-  fs.mkdirSync(repoDir);
-  const init = spawnSync('git', ['init', '-q'], { cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, env: gitEnv(path.dirname(sb)) });
-  assert.equal(init.status, 0, `control: git init (${init.stderr})`);
-  const bad = unrunnableGitFolder(t);
-  const skills = path.join(sb, 'skills');
-  fs.mkdirSync(skills);
-  const inst = spawnSync(process.execPath, [path.join(repo, 'scripts', 'install.mjs'), skills], {
-    cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL',
-    env: { ...childGitEnv(sb), PATH: bad },
-  });
-  const out = inst.stdout + inst.stderr;
-  assert.match(out, /failed to install git hooks: git did not answer when asked for core\.hooksPath \((EFTYPE|EACCES|UNKNOWN)\)/, out);
-  assert.ok(!fs.existsSync(path.join(repoDir, '.git', 'hooks', 'pre-commit')), 'no hook lands in <gitDir>/hooks');
-  assert.equal(inst.status, 1, out);
-});
 
 test('checkDistChangelog: a git killed while it lists the tags is a FAIL naming the tag read, never the "no version tag" SKIP', (t) => {
   if (!POSIX) { t.skip('a POSIX shell script stands in for git; this platform cannot run it as `git`. CI owes this leg.'); return; }
@@ -188,30 +147,6 @@ test('checkDistChangelog: a git killed while it lists the tags is a FAIL naming 
   assert.match(found[0].msg, /did not answer \(killed by SIGTERM\) when asked for the last tag/);
 });
 
-test('install: an old git (no --type) killed on the untyped core.hooksPath read installs no hook and warns', (t) => {
-  if (!POSIX) { t.skip('a POSIX shell script stands in for git; this platform cannot run it as `git`. CI owes this leg.'); return; }
-  const sb = sandbox(t, 'cm-gitdl-old-');
-  const repoDir = path.join(sb, 'repo');
-  fs.mkdirSync(repoDir);
-  const init = spawnSync('git', ['init', '-q'], { cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, env: gitEnv(path.dirname(sb)) });
-  assert.equal(init.status, 0, `control: git init (${init.stderr})`);
-  // the typed read is refused as an old git would refuse --type (129); the untyped read is killed
-  const fake = sandbox(t, 'cm-gitdl-oldgit-');
-  const git = path.join(fake, 'git');
-  fs.writeFileSync(git, '#!/bin/sh\ncase "$2" in --type=path) exit 129 ;; *) kill -TERM $$ ;; esac\n');
-  fs.chmodSync(git, 0o755);
-  const skills = path.join(sb, 'skills');
-  fs.mkdirSync(skills);
-  const inst = spawnSync(process.execPath, [path.join(repo, 'scripts', 'install.mjs'), skills], {
-    cwd: repoDir, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL',
-    env: { ...childGitEnv(sb), PATH: pathWithFakeGitFirst(fake) },
-  });
-  const out = inst.stdout + inst.stderr;
-  assert.doesNotMatch(inst.stdout, /installed git hook/, `no hook may be reported installed: ${inst.stdout}`);
-  assert.ok(!fs.existsSync(path.join(repoDir, '.git', 'hooks', 'pre-commit')), 'no hook lands in <gitDir>/hooks');
-  assert.match(out, /failed to install git hooks: git did not answer/, out);
-  assert.equal(inst.status, 1, out);
-});
 
 // A child environment from scratch for the REAL git steps: nothing from the host's GIT_* family or the user's profile.
 function childGitEnv(sb) {
