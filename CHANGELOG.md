@@ -2,6 +2,19 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.29.2] - 2026-12-29
+
+A security fix: update now. The installer names each line it leaves in a trigger file
+
+### Security
+- **A security fix; update now, on every system. We know of no use of it.**
+  - What you do: update the plugin; if you work from a clone or a copy of this repository, take the new version of that too.
+
+### Changed
+- **An uninstall takes out every section of CoalMine's text in a trigger file, wherever its markers stand.** Text between two markers that CoalMine did not write is kept, and so is a marker without its other half; the run names each by its line number and exits 1. A line of yours that holds the whole first marker (`# COALMINE:START`, or `<!-- COALMINE:START -->`) is named by its line number too; one that stands between two markers that are kept is named once those are gone. Every other byte of the file stays, but for one blank line right above a section. The run says how to take each kept place out by hand, by its line numbers.
+  - Tests: scripts/lib/trigger-file.test.mjs, scripts/lib/trigger-marker-rule.test.mjs.
+- **An install updates every section of CoalMine's text in a trigger file in its place, wherever its markers stand.** A marker without its other half does not stop it, and the run names it by its line number.
+
 ## [3.29.1] - 2026-12-29
 
 A security fix: update now. The installer says where an older CoalMine's git hooks may lie

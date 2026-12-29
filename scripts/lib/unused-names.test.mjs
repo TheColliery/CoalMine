@@ -29,3 +29,12 @@ test('no file of ours names a thing once and never again', () => {
   for (const f of filesOf(REPO)) for (const u of unusedNames(fs.readFileSync(f, 'utf8'))) found.push(path.relative(REPO, f).replace(/\\/g, '/') + ':' + u.line + ' ' + u.name);
   assert.deepEqual(found, []);
 });
+
+test('a name holding a dollar sign is counted as itself', () => {
+  assert.deepEqual(unusedNames('const a$b = 1;\n').map((x) => x.name), ['a$b']);
+  assert.deepEqual(unusedNames('const a$b = 1;\nf(a$b);\n'), []);
+});
+
+test('a text that is only a #! line with no line end answers with an empty list', () => {
+  assert.deepEqual(unusedNames('#!/usr/bin/env node'), []);
+});

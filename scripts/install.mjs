@@ -30,7 +30,7 @@ import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
 import { notPlainText } from './lib/not-plain-text.mjs';
 import { isOldCoalMineHook, isSinceV324, hookRanScripts } from './lib/old-hook-texts.mjs';
-import { isCoalMineBlock } from './lib/trigger-block-texts.mjs';
+import { installText, uninstallText } from './lib/trigger-file.mjs';
 import readText from '../hooks/_shared/read-text.cjs';
 const { decodeText } = readText;
 
@@ -100,6 +100,16 @@ function withMarkOf(bytes, text) {
   return hasMark ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')]) : text;
 }
 
+// The places a trigger file still holds, one line each, in the order the function gives them (from the bottom up). Line numbers
+// are those of the file as it stands after the run.
+const PLACE_LINE = {
+  A: (rel, p) => `  [kept] ${rel}: lines ${p.a} to ${p.b}, from one CoalMine marker to the other, are not a text CoalMine wrote, so the file was left as it is. To get this version's text: copy your own lines from between the two markers to below line ${p.b}, delete what is between the two markers, keep the two marker lines, and run this again.`,
+  C: (rel, p) => `  [kept] ${rel}: lines ${p.a} to ${p.b}, from one CoalMine marker to the other, are not a text CoalMine wrote, so they were left. Copy your own lines from between the two markers to below line ${p.b}, then delete lines ${p.a} to ${p.b}.`,
+  D: (rel, p) => `  [kept] ${rel}: line ${p.a} is a CoalMine marker without its other half, so nothing beside it was touched. Delete that line, and the lines CoalMine wrote right beside it, up to the next marker or the first line that you wrote; what you wrote stays.`,
+  F: (rel, p, start) => `  ${rel}: line ${p.a} still holds "${start}" and was not touched. If a CoalMine section stands there, delete it by hand.`,
+};
+const printPlaces = (rel, places, start) => { for (const p of places) console.warn(PLACE_LINE[p.kind](rel, p, start)); };
+
 function upsertConfig(destFile, tplFile) {
   try {
     const tplPath = path.join(platformDir, tplFile);
@@ -137,30 +147,19 @@ function upsertConfig(destFile, tplFile) {
       return;
     }
     existing = decoded.text;
-    const si = existing.indexOf(start);
-    const ei = existing.indexOf(end);
-
-    if (si !== -1 && ei !== -1 && ei > si) {
-      if (!isCoalMineBlock(existing.slice(si, ei + end.length))) {
-        console.warn(`  [kept] ${path.relative(root, destFile)}: the text between the two CoalMine markers is not one CoalMine wrote, so the file was left as it is. To get this version's text, move your own lines out from between the markers, delete what is left between them, keep the two marker lines, and run this again.`);
-        process.exitCode = 1;
-        return;
-      }
-      // Update existing CoalMine section — splice in only the marker-delimited
-      // block, so template content outside the markers (e.g. cursor.mdc YAML
-      // frontmatter) is not duplicated on every re-run.
-      const ts = tplContent.indexOf(start);
-      const te = tplContent.indexOf(end);
-      const block = ts !== -1 && te !== -1 && te > ts ? tplContent.slice(ts, te + end.length) : tplContent;
-      existing = existing.slice(0, si) + block + existing.slice(ei + end.length);
-      writeRepoFile(destFile, withMarkOf(existingBytes, existing), root);
-      console.log(`  updated ${path.relative(process.cwd(), destFile)}`);
-    } else {
-      // Append new CoalMine section
-      const sep = existing.trim().length === 0 ? '' : (existing.endsWith('\n') ? '\n' : '\n\n');
-      writeRepoFile(destFile, withMarkOf(existingBytes, existing + sep + tplContent + '\n'), root);
-      console.log(`  appended ${path.relative(process.cwd(), destFile)}`);
+    // An update splices in only the marker-delimited block, so template content outside the markers (e.g. the cursor.mdc YAML
+    // frontmatter) is not repeated on every re-run; an added section is the whole template.
+    const ts = tplContent.indexOf(start);
+    const te = tplContent.indexOf(end);
+    const block = ts !== -1 && te !== -1 && te > ts ? tplContent.slice(ts, te + end.length) : tplContent;
+    const r = installText(existing, { start, end, block, whole: tplContent });
+    const rel = path.relative(root, destFile);
+    if (r.did === 'kept') process.exitCode = 1;
+    else {
+      writeRepoFile(destFile, withMarkOf(existingBytes, r.text), root);
+      console.log(`  ${r.did} ${rel}`);
     }
+    printPlaces(rel, r.places, start);
   } catch (e) {
     console.warn(`  [warn] could not write config ${destFile}: ${e.message}`);
     process.exitCode = 1;
@@ -338,17 +337,18 @@ function removeOldGitHooksSteps({ uninstall }) {
 }
 
 // ─── Config Uninstallation ───────────────────────────────────────────────────
+// Returns true when a [kept] line was printed for the trigger file: it still holds something the last line must not call cleared.
 function uninstallConfig(arg) {
   try {
     const cfg = Object.hasOwn(PLATFORM_CONFIGS, arg) ? PLATFORM_CONFIGS[arg] : undefined; // R14 B-u2-7: own-key only
-    if (!cfg) return;
+    if (!cfg) return false;
 
     const destFile = cfg.dest;
 
     // Read-then-handle-ENOENT (no existsSync precheck): absent/unreadable = nothing to uninstall.
     // CWK-137: absent = nothing to uninstall; present but a link / oversized / not a
     // regular file = REFUSED loudly (the edit would otherwise go through the link).
-    if (!lexists(destFile)) return;
+    if (!lexists(destFile)) return false;
     const root = process.cwd();
     const why = checkRepoWriteTarget(destFile, root);
     // The trigger config is the user's file too: its raw bytes are read once here, and the move-aside below compares against them.
@@ -356,27 +356,23 @@ function uninstallConfig(arg) {
     if (contentSeed === null) {
       console.warn(refuseMsg(path.relative(root, destFile), why || `unreadable or larger than ${MAX_DOC_BYTES} bytes`));
       process.exitCode = 1;
-      return;
+      return false;
     }
     const decoded = decodeText(contentSeed.bytes, MAX_DOC_BYTES);
     if (decoded.why !== null) {
       console.warn(notPlainUtf8(path.relative(root, destFile), decoded.why));
       process.exitCode = 1;
-      return;
+      return false;
     }
-    let content = decoded.text;
 
     const isHash = cfg.tpl.includes('clinerules');
     const start  = isHash ? CM_START_HASH : CM_START;
     const end    = isHash ? CM_END_HASH   : CM_END;
-    const si = content.indexOf(start);
-    const ei = content.indexOf(end);
+    const r = uninstallText(decoded.text, { start, end });
+    const content = r.text;
+    const kept = r.places.some((p) => p.kind === 'C' || p.kind === 'D');
 
-    if (si !== -1 && ei !== -1 && ei > si) {
-      const before = content.slice(0, si);
-      const after = content.slice(ei + end.length);
-      content = (before.trimEnd() + '\n\n' + after.trimStart()).trim();
-
+    if (r.did) {
       // BB-533 (T-29jw-7, T-29lk-1): the user's file moves aside to <file>.bak by ONE rename, is read back against the bytes read at the seed, and
       // only then is the file rewritten from those bytes (never from the moved file). Nothing is unlinked, and an empty result writes nothing.
       const rel = path.relative(root, destFile);
@@ -385,12 +381,12 @@ function uninstallConfig(arg) {
       if (moved.refused) {
         console.warn(refuseMsg(rel, moved.refused));
         process.exitCode = 1;
-        return;
+        return false;
       }
       if (!moved.moved) {
         console.warn(`  [kept] ${rel}: it could not be moved aside to ${bak} (${moved.code}), so the CoalMine block stays. ${sourceNote(moved.srcState, rel)}.`);
         process.exitCode = 1;
-        return;
+        return true;
       }
       const bakNote = moved.replaced ? 'replaced an earlier backup' : 'no earlier backup';
       if (moved.same === null) {
@@ -400,23 +396,27 @@ function uninstallConfig(arg) {
         console.warn(`  ${rel}: the file changed while it was moved aside to ${bak}, so the two differ. Check ${rel} against ${bak}.`);
         process.exitCode = 1;
       }
-      if (!content) {
+      if (!content.trim()) {
         console.log(`  removed empty trigger config: ${rel} (your file is kept at ${bak}, ${bakNote})`);
       } else {
         try {
-          writeRepoFile(destFile, withMarkOf(contentSeed.bytes, content + '\n'), root);
+          writeRepoFile(destFile, withMarkOf(contentSeed.bytes, content), root);
         } catch (e) {
           console.warn(`  ${rel} could not be written (${e.message}); your file is at ${bak}; rename it back.`);
           process.exitCode = 1;
-          return;
+          return false;
         }
         console.log(`  removed trigger config block from ${rel}; your file as it was is kept at ${bak} (${bakNote}), and it is yours to keep or delete.`);
       }
       console.log(`  If git tracks ${rel}, commit its removal; ${rel}.bak is new to git.`);
     }
+    if (kept) process.exitCode = 1;
+    printPlaces(path.relative(root, destFile), r.places, start);
+    return kept;
   } catch (e) {
     console.warn(`  [warn] failed to uninstall config: ${e.message}`);
     process.exitCode = 1; // CWK-142 round 2: a failed uninstall is not a success (the warning stays)
+    return false;
   }
 }
 
@@ -845,9 +845,9 @@ if (isUninstall) {
     try { fs.rmSync(path.join(dest, MANIFEST_NAME), { force: true }); }
     catch (e) { console.warn(`  [warn] could not remove the install manifest: ${e.message}`); process.exitCode = 1; }
   }
-  uninstallConfig(targetKey);
+  const held = uninstallConfig(targetKey);
   removeOldGitHooks({ uninstall: true });
-  console.log(`\nDone: Uninstalled ${removedCount} skill(s) and cleared configs.`);
+  console.log(`\nDone: Uninstalled ${removedCount} skill(s)${held ? '; the trigger file still holds something, see above.' : ' and cleared configs.'}`);
   // CWK-096: this was an UNCONDITIONAL `process.exitCode = 0` -- it clobbered any
   // exitCode = 1 a step above (removeOldGitHooks's refusal of a folder included) with
   // a hardcoded success. `process.exitCode` defaults to 0 when nothing sets it, so

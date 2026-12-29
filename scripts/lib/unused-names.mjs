@@ -14,7 +14,7 @@ export function codeOnly(src) {
     const s = i; while (i < src.length && src[i] !== '`' && !(src[i] === '$' && src[i + 1] === '{')) i += src[i] === '\\' ? 2 : 1;
     out += blank(src.slice(s, i)); if (src[i] === '`') { out += ' '; i++; last = 'x'; } else if (i < src.length) { out += '  '; i += 2; stack.push('$'); last = '('; }
   };
-  if (src.startsWith('#!')) { i = src.indexOf('\n'); out = ' '.repeat(i); }
+  if (src.startsWith('#!')) { i = src.indexOf('\n'); if (i < 0) return ''; out = ' '.repeat(i); }
   while (i < src.length) {
     const c = src[i], d = src[i + 1];
     if (c === '/' && d === '/') { let e = src.indexOf('\n', i); if (e < 0) e = src.length; out += blank(src.slice(i, e)); i = e; continue; }
@@ -37,7 +37,7 @@ export function unusedNames(src) {
   const code = codeOnly(src); const found = []; const add = (n, at) => { if (!n.startsWith('_')) found.push([n, at]); };
   for (const m of code.matchAll(/(?<![\w$.])import\s+(?!\()([^;'"]*?)\s*from\b/g)) { const b = /\{([^}]*)\}/.exec(m[1]); if (b) for (const n of names(b[1])) add(n, m.index); for (const n of names(m[1].replace(/\{[^}]*\}/, '').replace(/\*\s+as\s+/, ''))) add(n, m.index); }
   for (const m of code.matchAll(/(?<![\w$.])(export\s+(?:default\s+)?)?(?:async\s+)?(const|let|var|function\*?|class)\s+([A-Za-z_$][\w$]*|\{[^{}]*\}|\[[^[\]]*\])/g)) { if (m[1]) continue; if (/^(?:function|class)/.test(m[2]) && /(?:[=(,:?&|[!>]|\b(?:return|yield|await|default|new|typeof|void))\s*$/.test(code.slice(Math.max(0, m.index - 80), m.index))) continue; /* a function expression names itself */ if (/^[{[]/.test(m[3])) { for (const n of names(m[3].slice(1, -1))) add(n, m.index); } else add(m[3], m.index); }
-  return found.filter(([n]) => (code.match(new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}(?![\\w$])`, 'g')) ?? []).length === 1).map(([n, at]) => ({ name: n, line: code.slice(0, at).split('\n').length }));
+  return found.filter(([n]) => (code.match(new RegExp(`(?<![\\w$.])${n.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}(?![\\w$])`, 'g')) ?? []).length === 1).map(([n, at]) => ({ name: n, line: code.slice(0, at).split('\n').length }));
 }
 export function filesOf(root) { const out = []; for (const d of ['scripts', 'hooks', '.github/scripts']) for (const f of fs.readdirSync(path.join(root, d), { recursive: true })) { const p = path.join(root, d, f); if (/\.(?:mjs|cjs|js)$/.test(f) && !(d === 'hooks' && /^_shared[\\/]/.test(f)) /* pasted into the hooks, which are read */ && fs.lstatSync(p).isFile()) out.push(p); } return out; }
 
