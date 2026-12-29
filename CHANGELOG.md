@@ -2,6 +2,19 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.29.1] - 2026-12-29
+
+A security fix: update now. The installer says where an older CoalMine's git hooks may lie
+
+### Security
+- **A security fix; update now, on every system. We know of no use of it.**
+  - What you do: update the plugin; if you work from a clone or a copy of this repository, take the new version of that too.
+
+### Changed
+- **A trigger file's section between its two CoalMine markers is updated only where it is CoalMine's text.** Any other text between them is left as it is, and the installer names the file, exits 1 and prints the way to get this version's text. Your own rules go outside the two markers.
+  - Tests: scripts/lib/trigger-block-texts.test.mjs.
+- **The installer prints a two-line note at every install and every uninstall,** saying where an older CoalMine's git hooks may still lie. The README's Uninstall section says how to find them.
+
 ## [3.29.0] - 2026-12-28
 
 A security fix: update now. The installer adds no git hook to a project any more

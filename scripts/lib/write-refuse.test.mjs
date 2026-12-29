@@ -10,11 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { gitEnv } from './git-env.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CONFIGURE = path.join(repo, 'scripts', 'configure.mjs');
-const INSTALL = path.join(repo, 'scripts', 'install.mjs');
 const SPY = path.join(repo, 'scripts', 'lib', 'rename-spy.cjs').replace(/\\/g, '/');
 const CHILD_TIMEOUT_MS = 120000;
 const OLD = JSON.stringify({ updateMode: 'ask' }, null, 2) + '\n';

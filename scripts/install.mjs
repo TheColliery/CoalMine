@@ -30,6 +30,7 @@ import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
 import { notPlainText } from './lib/not-plain-text.mjs';
 import { isOldCoalMineHook, isSinceV324, hookRanScripts } from './lib/old-hook-texts.mjs';
+import { isCoalMineBlock } from './lib/trigger-block-texts.mjs';
 import readText from '../hooks/_shared/read-text.cjs';
 const { decodeText } = readText;
 
@@ -140,6 +141,11 @@ function upsertConfig(destFile, tplFile) {
     const ei = existing.indexOf(end);
 
     if (si !== -1 && ei !== -1 && ei > si) {
+      if (!isCoalMineBlock(existing.slice(si, ei + end.length))) {
+        console.warn(`  [kept] ${path.relative(root, destFile)}: the text between the two CoalMine markers is not one CoalMine wrote, so the file was left as it is. To get this version's text, move your own lines out from between the markers, delete what is left between them, keep the two marker lines, and run this again.`);
+        process.exitCode = 1;
+        return;
+      }
       // Update existing CoalMine section — splice in only the marker-delimited
       // block, so template content outside the markers (e.g. cursor.mdc YAML
       // frontmatter) is not duplicated on every re-run.
@@ -167,7 +173,6 @@ function upsertConfig(destFile, tplFile) {
 const HOOK_NAMES = ['pre-commit', 'pre-push'];
 const W1_LINE = (name) => `  removed the git hook an earlier CoalMine installed: ${name}. CoalMine installs no git hook any more.`;
 const W2_LINE = (name) => `  put back your own git hook, which an earlier CoalMine had set aside: ${name}. CoalMine installs no git hook any more.`;
-const W3_LINE = `  Only this repository's own hooks folder was looked at. If git reads your hooks from another folder (core.hooksPath), look there for pre-commit and pre-push: a file whose second line starts "# CoalMine pre-commit hook" or "# CoalMine pre-push hook" came from CoalMine. An old hook stays there and goes on working until you remove it by hand. One from before v3.21.2 runs the project's own scripts and not your hook (see 3.21.2). Read it, delete it if you added nothing to it, and if pre-commit.pre-coalmine or pre-push.pre-coalmine stands beside it, that is your own hook: rename it back.`;
 
 // Does a hook that is not exactly one of the texts CoalMine wrote name CoalMine in its first five lines? Then it is the user's
 // own, or an old one of ours that they edited: it is kept, and named. Past the fifth line it is left as it is.
@@ -176,9 +181,9 @@ function namesCoalMine(content) {
   return content.split('\n', 5).some((line) => NAMES_COALMINE_RE.test(line));
 }
 
-// Printed once where the project's .git or .git/hooks is not a plain folder: nothing there is read or changed, and the clean-up
-// looks at the project's own plain .git/hooks and nowhere else.
-const SHAPE_LINE = `  CoalMine looked for no git hook here: this project's .git is not a plain folder. An old hook stays there and goes on working until you remove it by hand. One from before v3.21.2 runs the project's own scripts and not your hook (see 3.21.2). Look in the folder git reads for pre-commit and pre-push: a file whose second line starts "# CoalMine pre-commit hook" or "# CoalMine pre-push hook" came from CoalMine. Read it, delete it if you added nothing to it, and if <hook>.pre-coalmine stands beside it, that is your own hook: rename it back.`;
+// Printed at every install and uninstall, once a run, last of the hook step: it decides nothing about the folders.
+const NOTE_1 = `  Only if a CoalMine older than 3.29.0 was ever installed for this project:`;
+const NOTE_2 = `  its two git hooks, pre-commit and pre-push, may still lie in the hooks folder that git reads for this project. The README, "Uninstall", says how to find them and what to do.`;
 const RAN_LINE = `  It ran this project's scripts/test.mjs and scripts/verify.mjs before each commit; if you want that, call them from your own hook.`;
 
 // The backup id a CoalMine hook recorded (its `want=` line), or '' (no backup of ours); null when it has no want= line.
@@ -211,20 +216,20 @@ function projectHooksFolder(projectDir) {
   return repoEntryKind(hooksPath, projectDir) === 'dir' ? { dir: hooksPath, root: projectDir } : 'shape';
 }
 
-// Set when an install finds a record that is not this version's, or that cannot be read. No record, and the same version, stay quiet.
-let updated = false;
-
 // Removes the old CoalMine hooks, and puts back the backup each one recorded. The same function runs at uninstall
-// and at every install: nothing of ours in the folder means nothing printed. `uninstall` changes only the note at the end
-// and one word in a warning, never the exit code.
-function removeOldGitHooks({ uninstall }) {
+// and at every install: nothing of ours in the folder means nothing is removed. `uninstall` changes one word in a warning,
+// never the exit code. The two-line note is printed by the wrapper below, once per run, whatever the steps did.
+function removeOldGitHooks(opts) {
+  try { removeOldGitHooksSteps(opts); }
+  finally { console.log(NOTE_1); console.log(NOTE_2); }
+}
+function removeOldGitHooksSteps({ uninstall }) {
   let found;
   try { found = projectHooksFolder(process.cwd()); }
   catch (e) { console.warn(`  [warn] failed to look for git hooks: ${e.message}`); process.exitCode = 1; return; }
   if (found === null) return;
-  if (found === 'shape') { console.log(SHAPE_LINE); return; }
+  if (found === 'shape') return;
   const { dir, root } = found;
-  let touched = false;
   let ranScripts = false;
   try {
     const dirWhy = checkRepoDirTarget(dir, root);
@@ -257,7 +262,6 @@ function removeOldGitHooks({ uninstall }) {
         if (cur === null || !isOldCoalMineHook(cur)) {
           console.warn(`  [kept] ${hookName}: the hook there now is not one CoalMine wrote -- left untouched, and your backed-up hook stays at ${backupPath}. Merge them yourself, then delete the backup.`);
           process.exitCode = 1;
-          touched = true;
           continue;
         }
       }
@@ -283,7 +287,6 @@ function removeOldGitHooks({ uninstall }) {
             console.warn(`  [kept] ${hookName}: ${backupPath} is not the backup CoalMine recorded, so it is not restored. ${finishLine(hookName, backupPath, hookPath, lexists(hookPath) ? readHook(hookPath) : undefined)}`);
           }
           process.exitCode = 1;
-          touched = true;
           continue;
         }
         // The backup is the user's and moves over the wrapper by ONE rename (mode kept, nothing copied or
@@ -298,7 +301,6 @@ function removeOldGitHooks({ uninstall }) {
         if (!restore.moved) {
           console.warn(`  [kept] ${hookName}: the backup could not be moved over the hook (${restore.code}); ${sourceNote(restore.srcState, backupPath)}, and CoalMine's hook stays in place.`);
           process.exitCode = 1;
-          touched = true;
           continue;
         }
         if (restore.same === null) {
@@ -313,7 +315,6 @@ function removeOldGitHooks({ uninstall }) {
         }
         console.log(W2_LINE(hookName));
         if (hookRanScripts(wrapperText)) ranScripts = true;
-        touched = true;
       } else {
         const b = readHook(hookPath);
         if (b !== null && isOldCoalMineHook(b)) {
@@ -323,7 +324,6 @@ function removeOldGitHooks({ uninstall }) {
           fs.unlinkSync(hookPath);
           console.log(W1_LINE(hookName));
           if (hookRanScripts(b)) ranScripts = true;
-          touched = true;
         } else if (b !== null && namesCoalMine(b)) {
           console.warn(`  [kept] ${hookName}: ${hookPath} names CoalMine but is not exactly what CoalMine wrote, so it is left; read it, and delete it if you do not need it.`);
         }
@@ -334,7 +334,6 @@ function removeOldGitHooks({ uninstall }) {
     process.exitCode = 1; // CWK-142 round 2: a failed uninstall is not a success (the warning stays)
   } finally {
     if (ranScripts) console.log(RAN_LINE);
-    if (uninstall || touched || updated) console.log(W3_LINE);
   }
 }
 
@@ -586,8 +585,6 @@ function writeManifest(destDir, installedSkills, root = destDir) {
   try {
     // Per-file SHA-256 of everything we just wrote — the SFC-lite baseline that `verify.mjs <target>` checks for post-install tampering.
     const hashes = hashInstalledTree(destDir, installedSkills);
-    const recordThere = lexists(path.join(destDir, MANIFEST_NAME));
-    if (recordThere && readManifest(destDir, root)?.version !== pluginVersion()) updated = true;
     const manifest = { version: pluginVersion(), installedAt: new Date().toISOString(), skills: installedSkills, hashes };
     writeRepoFile(path.join(destDir, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + '\n', root); // CWK-137
   } catch (e) {
