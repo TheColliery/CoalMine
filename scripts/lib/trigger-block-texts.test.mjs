@@ -127,7 +127,7 @@ test('a line of the user inside the block: the file is left byte for byte, once 
   const r = run(p);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.equal(read(p), before);
-  assert.equal(r.stdout.split('is not one CoalMine wrote').length - 1 + r.stderr.split('is not one CoalMine wrote').length - 1, 1);
+  assert.equal(r.stdout.split('are not a text CoalMine wrote, so the file was left as it is').length - 1 + r.stderr.split('are not a text CoalMine wrote, so the file was left as it is').length - 1, 1);
 });
 
 test('the same file with that line moved out and the space between the markers empty: updated, the line kept, exit 0', (t) => {
@@ -136,19 +136,6 @@ test('the same file with that line moved out and the space between the markers e
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const got = read(p);
   assert.ok(got.includes('my own line') && got.includes(CLINE));
-});
-
-test('an end marker deleted by hand, with the user\'s lines under the old block: the first install adds a block at the foot, the second keeps the file byte for byte and says so, exit 1', (t) => {
-  const noEnd = CLINE.slice(0, CLINE.lastIndexOf('# COALMINE:END'));
-  const p = project(t, noEnd + 'my own line\n');
-  const first = run(p);
-  assert.equal(first.status, 0, first.stdout + first.stderr);
-  const afterFirst = read(p);
-  assert.ok(afterFirst.endsWith(CLINE + '\n') || afterFirst.includes(CLINE));
-  const second = run(p);
-  assert.equal(second.status, 1, second.stdout + second.stderr);
-  assert.equal(read(p), afterFirst);
-  assert.match(second.stdout + second.stderr, /is not one CoalMine wrote/);
 });
 
 test('the note prints its two lines, the second letter for letter as the README gives it', (t) => {

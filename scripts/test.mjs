@@ -125,6 +125,8 @@ const TESTS = [
   'scripts/lib/use-strict.test.mjs',
   'scripts/lib/unused-names.test.mjs',
   'scripts/lib/trigger-block-texts.test.mjs',
+  'scripts/lib/trigger-file.test.mjs',
+  'scripts/lib/trigger-marker-rule.test.mjs',
   'scripts/lib/read-census.test.mjs',
   'scripts/lib/manifest-alias.test.mjs',
   'scripts/lib/render-bound.test.mjs',

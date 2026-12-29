@@ -20,7 +20,7 @@ const ROOM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const INSTALL = path.join(ROOM, 'scripts', 'install.mjs');
 const USER_HOOK = '#!/bin/sh\necho user-hook\n';
 const CURSOR_CFG = path.join('.cursor', 'rules', 'coalmine-trigger.mdc');
-const CM_BLOCK = '<!-- COALMINE:START -->\nx\n<!-- COALMINE:END -->\n';
+const CM_BLOCK = JSON.parse(fs.readFileSync(new URL('./fixtures/trigger-block-texts.json', import.meta.url), 'utf8')).find((r) => r.text.startsWith('<!--')).text + '\n';
 
 // A git repository whose user hook is backed up by a real install (cursor target), so the hook is CoalMine's wrapper and the backup is the user's.
 function hookProject(t) {

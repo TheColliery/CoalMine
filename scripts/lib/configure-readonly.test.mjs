@@ -138,7 +138,7 @@ test('install --uninstall cline: a read-only .clinerules is refused, untouched, 
   const root = makeRoot('cm-ro-cline-', removeTree, t);
   const proj = project(root);
   const rules = path.join(proj, '.clinerules');
-  const content = 'user rule\n\n# COALMINE:START\nblock\n# COALMINE:END\n';
+  const content = 'user rule\n\n' + JSON.parse(fs.readFileSync(new URL('./fixtures/trigger-block-texts.json', import.meta.url), 'utf8')).find((r) => r.text.startsWith('# ')).text + '\n';
   fs.writeFileSync(rules, content);
   withReadOnly(rules, () => {
     const r = runNode(INSTALL, ['--uninstall', 'cline'], proj, root);

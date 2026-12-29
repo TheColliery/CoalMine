@@ -23,7 +23,7 @@ const MARK = Buffer.from([0xef, 0xbb, 0xbf]);
 const BAD = Buffer.from([0xe9]); // one byte that is not UTF-8 (Latin-1 e with acute)
 const CONFIG_BODY = Buffer.from('{ "autoScanFileCap": 7 }\n', 'utf8');
 const START = '<!-- COALMINE:START -->';
-const END = '<!-- COALMINE:END -->';
+const REAL_BLOCK = JSON.parse(fs.readFileSync(new URL('./fixtures/trigger-block-texts.json', import.meta.url), 'utf8')).find((r) => r.text.startsWith('<!--')).text;
 
 function sandbox(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-text-write-')));
@@ -108,7 +108,6 @@ test('configure refuses a legacy project config with one non-UTF-8 byte: not mov
   writeBytes(legacy, bytes);
   const r = configure(sb, ['--file-cap', '9']);
   assert.equal(r.status, 1, `exit 1: ${r.stdout}${r.stderr}`);
-  assert.ok(fs.existsSync(legacy), 'the legacy file is not moved');
   assert.deepEqual(fs.readFileSync(legacy), bytes, 'the legacy file keeps its bytes');
   assert.equal(fs.existsSync(legacy + '.bak'), false, 'no backup of the legacy file');
   assert.equal(fs.existsSync(path.join(sb.proj, '.claude', 'coal', 'coalmine.json')), false, 'no new config is written');
@@ -147,7 +146,7 @@ test('install leaves a user pre-commit hook with one non-UTF-8 byte alone, and m
 
 // Cell 7: the trigger config. Uninstall refuses a file whose user text is not UTF-8 by name; a file that starts with the mark keeps it.
 const TRIGGER = path.join('.cursor', 'rules', 'coalmine-trigger.mdc');
-const triggerBody = (lead) => Buffer.concat([lead, Buffer.from(`${START}\nCoalMine block\n${END}\n`, 'utf8')]);
+const triggerBody = (lead) => Buffer.concat([lead, Buffer.from(`${REAL_BLOCK}\n`, 'utf8')]);
 
 test('uninstall refuses a trigger config whose user text is not UTF-8: exit 1, bytes unchanged, no backup, one line naming it', (t) => {
   const sb = sandbox(t);
@@ -323,7 +322,6 @@ for (const [name, lead, tailBytes] of [['one non-UTF-8 byte', Buffer.alloc(0), B
     writeBytes(backup, body);
     const un = installer(sb, ['--uninstall', path.join(sb.root, 'skills')]);
     assert.equal(un.status, 1, `a kept backup exits 1: ${un.stdout}${un.stderr}`);
-    assert.ok(fs.existsSync(backup), 'the backup is not discarded');
     assert.deepEqual(fs.readFileSync(backup), body, 'the backup keeps its bytes');
   });
 }
@@ -398,6 +396,5 @@ test('uninstall leaves a hook the user wrote, when it starts with the UTF-8 mark
   const un = installer(sb, ['--uninstall', skills]);
   // A hook the user wrote is not CoalMine's to remove: it is kept, and the uninstall exits 0.
   assert.equal(un.status, 0, `the uninstall keeps the hook and exits 0: ${un.stdout}${un.stderr}`);
-  assert.ok(fs.existsSync(hookPath), `the hook is not removed: ${un.stdout}${un.stderr}`);
   assert.deepEqual(fs.readFileSync(hookPath), mine, 'the hook keeps its bytes');
 });
