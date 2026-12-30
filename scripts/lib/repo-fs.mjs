@@ -281,31 +281,44 @@ export function checkRepoWriteTarget(target, root, { movedAside = false } = {}) 
   return null;
 }
 
+// The last look of writeRepoFile said no: somebody else saved the file while the run was at work.
+export class RepoFileChanged extends Error {}
+
 // Write `content` to `target` inside `root`, or throw RepoWriteRefused. The temp sits in
 // the target's own directory (renameSync is same-device only -- guaranteed by construction).
 // A rename that is refused over the target keeps the old file, removes the temp, and throws a named refusal (r30a c158, the head's ruling:
 // persisted state is never written in place). The in-place fallback below is OPT-IN, for the one caller whose measured case needs it: the
 // git-hook install, re-installing hooks from inside a running .githooks/pre-commit on Windows.
-export function writeRepoFile(target, content, root, { inPlaceFallback = false } = {}) {
+export function writeRepoFile(target, content, root, { inPlaceFallback = false, mode, lastLook } = {}) {
   const why = checkRepoWriteTarget(target, root);
   if (why) throw new RepoWriteRefused(why);
   mkdirRepoParents(path.dirname(path.resolve(target)), path.resolve(root)); // 17a (CWK2-042): one component at a time, a link at any component refused
   // The pid, not a random suffix: the installer's leftover sweep reads the pid to tell a dead writer's temp from a live one (render.mjs sweepInstallLeftovers).
   const tmp = `${target}.coalmine-tmp-${process.pid}`;
   let fd;
-  try { fd = fs.openSync(tmp, 'wx'); }
+  try { fd = fs.openSync(tmp, 'wx', mode); }
   catch (e) {
     // A leftover we did not create: never unlinked here, only named to the user.
     if (e.code === 'EEXIST') throw new RepoWriteRefused(`${target}: a leftover file ${tmp} is in the way -- remove that file and re-run`);
     throw e;
   }
   try {
+    if (mode !== undefined) fs.fchmodSync(fd, mode); // on the open file, before the first byte: the usual mask would narrow it
     fs.writeFileSync(fd, content, 'utf8');
     fs.closeSync(fd);
   } catch (e) {
     try { fs.closeSync(fd); } catch { /* already closed */ }
     try { fs.unlinkSync(tmp); } catch { /* best effort: this temp is ours, the write just failed */ }
     throw e;
+  }
+  // The last look, right before the rename: where it says no, or cannot be made, nothing is renamed.
+  if (lastLook) {
+    let same = false;
+    try { same = lastLook(); } catch { same = false; }
+    if (!same) {
+      try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+      throw new RepoFileChanged(`${target} changed while this ran`);
+    }
   }
   try {
     fs.renameSync(tmp, target);

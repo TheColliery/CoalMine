@@ -129,7 +129,9 @@ test('configure reads a valid config that starts with the UTF-8 mark and writes 
   writeBytes(sb.globalFile, Buffer.concat([MARK, CONFIG_BODY]));
   const r = configure(sb, ['--global', '--file-cap', '9']);
   assert.equal(r.status, 0, `exit 0: ${r.stdout}${r.stderr}`);
-  assert.equal(JSON.parse(fs.readFileSync(sb.globalFile, 'utf8')).autoScanFileCap, 9, 'the new value is written');
+  const after = fs.readFileSync(sb.globalFile);
+  assert.deepEqual(after.subarray(0, MARK.length), MARK, 'the mark at the head stays');
+  assert.equal(JSON.parse(after.subarray(MARK.length).toString('utf8')).autoScanFileCap, 9, 'the new value is written');
 });
 
 // Cell 6: a user's own git hook with one non-UTF-8 byte is backed up as those bytes, and uninstall puts those bytes back.

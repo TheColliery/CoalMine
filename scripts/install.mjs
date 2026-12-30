@@ -25,12 +25,14 @@ import { homeDir } from './lib/home-dir.mjs';
 import { TARGETS, detectPresentAgents } from './lib/targets.mjs';
 import { MANIFEST_NAME, hashInstalledTree } from './lib/manifest.mjs';
 import { projectConfigCandidates, ownDirDefault, isGlobalCfgFile } from './lib/config-paths.mjs';
-import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, MAX_DOC_BYTES, repoEntryKind, readRepoFileBounded, readRepoBytesBounded, checkRepoDirTarget, checkRepoWriteTarget, writeRepoFile } from './lib/repo-fs.mjs';
+import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, MAX_DOC_BYTES, repoEntryKind, readRepoFileBounded, readRepoBytesBounded, checkRepoDirTarget, checkRepoWriteTarget, writeRepoFile, RepoFileChanged, RepoWriteRefused } from './lib/repo-fs.mjs';
 import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
 import { notPlainText } from './lib/not-plain-text.mjs';
 import { isOldCoalMineHook, isSinceV324, hookRanScripts } from './lib/old-hook-texts.mjs';
 import { installText, uninstallText } from './lib/trigger-file.mjs';
+import { withMarkOf } from './lib/with-mark.mjs';
+import { leftoverNotes } from './lib/leftovers.mjs';
 import readText from '../hooks/_shared/read-text.cjs';
 const { decodeText } = readText;
 
@@ -94,12 +96,6 @@ const CM_END_HASH   = '# COALMINE:END';
 
 // a user's file that does not decode as UTF-8 is refused by name, never read as text and written back changed.
 const notPlainUtf8 = (rel, why) => `  [refused] ${notPlainText(rel, why, '-- save it as UTF-8 text with no NUL byte in it and re-run; the file is left as it is.')}`;
-// The text a user's file is written back as: a file that arrived with the UTF-8 mark keeps it (decodeText takes the mark off the text).
-function withMarkOf(bytes, text) {
-  const hasMark = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-  return hasMark ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')]) : text;
-}
-
 // The places a trigger file still holds, one line each, in the order the function gives them (from the bottom up). Line numbers
 // are those of the file as it stands after the run.
 const PLACE_LINE = {
@@ -128,25 +124,32 @@ function upsertConfig(destFile, tplFile) {
     const why = checkRepoWriteTarget(destFile, root);
     if (why) { console.warn(refuseMsg(path.relative(root, destFile), why)); process.exitCode = 1; return; }
 
-    let existing;
+    for (const note of leftoverNotes([destFile])) console.warn(note);
     if (!lexists(destFile)) {
-      writeRepoFile(destFile, tplContent + '\n', root);
+      try {
+        writeRepoFile(destFile, tplContent + '\n', root, { lastLook: () => !lexists(destFile) });
+      } catch (e) {
+        if (!(e instanceof RepoFileChanged)) throw e;
+        console.warn(leftAlone(path.relative(root, destFile), e, null));
+        process.exitCode = 1;
+        return;
+      }
       console.log(`  created ${path.relative(root, destFile)}`);
       return;
     }
-    const existingBytes = readRepoBytesBounded(destFile, root, MAX_DOC_BYTES);
-    if (existingBytes === null) {
+    const seed = seedOf(destFile, root, MAX_DOC_BYTES);
+    if (seed === null) {
       console.warn(refuseMsg(path.relative(root, destFile), `unreadable or larger than ${MAX_DOC_BYTES} bytes`));
       process.exitCode = 1;
       return;
     }
-    const decoded = decodeText(existingBytes, MAX_DOC_BYTES);
+    const decoded = decodeText(seed.bytes, MAX_DOC_BYTES);
     if (decoded.why !== null) {
       console.warn(notPlainUtf8(path.relative(root, destFile), decoded.why));
       process.exitCode = 1;
       return;
     }
-    existing = decoded.text;
+    const existing = decoded.text;
     // An update splices in only the marker-delimited block, so template content outside the markers (e.g. the cursor.mdc YAML
     // frontmatter) is not repeated on every re-run; an added section is the whole template.
     const ts = tplContent.indexOf(start);
@@ -156,7 +159,13 @@ function upsertConfig(destFile, tplFile) {
     const rel = path.relative(root, destFile);
     if (r.did === 'kept') process.exitCode = 1;
     else {
-      writeRepoFile(destFile, withMarkOf(existingBytes, r.text), root);
+      try {
+        writeRepoFile(destFile, withMarkOf(seed.bytes, r.text), root, { mode: seed.mode, lastLook: () => holds(destFile, root, seed.bytes) });
+      } catch (e) {
+        console.warn(leftAlone(rel, e, null));
+        process.exitCode = 1;
+        return;
+      }
       console.log(`  ${r.did} ${rel}`);
     }
     printPlaces(rel, r.places, start);
@@ -164,6 +173,20 @@ function upsertConfig(destFile, tplFile) {
     console.warn(`  [warn] could not write config ${destFile}: ${e.message}`);
     process.exitCode = 1;
   }
+}
+
+// Does the file still hold the bytes that were read? The last look before a rename over it.
+function holds(file, root, bytes) {
+  const again = seedOf(file, root, MAX_DOC_BYTES);
+  return again !== null && again.bytes.equals(bytes);
+}
+
+// The one sentence for a trigger file that was to be rewritten and was left as it is. `bak` is its copy, where one was made.
+function leftAlone(rel, e, bak) {
+  if (e instanceof RepoFileChanged) return `  [kept] ${rel}: it changed while this ran, so it was left as it is. Run this again.${bak ? ` ${bak} holds it as it was read.` : ''}`;
+  // the writer's own sentence, once; after a copy "nothing was written" would not be true
+  if (e instanceof RepoWriteRefused) return `  ${bak ? e.message.replace('nothing was written', () => `${bak} holds the same text`) : e.message}`;
+  return `  ${rel} could not be written (${e.code || e.message}), so it was left as it is.${bak ? ` ${bak} holds the same text.` : ''}`;
 }
 
 // ─── Old git hooks: taken away, and the backup put back ──────────────────────
@@ -348,6 +371,7 @@ function uninstallConfig(arg) {
     // Read-then-handle-ENOENT (no existsSync precheck): absent/unreadable = nothing to uninstall.
     // CWK-137: absent = nothing to uninstall; present but a link / oversized / not a
     // regular file = REFUSED loudly (the edit would otherwise go through the link).
+    for (const note of leftoverNotes([destFile])) console.warn(note);
     if (!lexists(destFile)) return false;
     const root = process.cwd();
     const why = checkRepoWriteTarget(destFile, root);
@@ -373,40 +397,56 @@ function uninstallConfig(arg) {
     const kept = r.places.some((p) => p.kind === 'C' || p.kind === 'D');
 
     if (r.did) {
-      // BB-533 (T-29jw-7, T-29lk-1): the user's file moves aside to <file>.bak by ONE rename, is read back against the bytes read at the seed, and
-      // only then is the file rewritten from those bytes (never from the moved file). Nothing is unlinked, and an empty result writes nothing.
+      // BB-533: the file as it was before this run stands at <file>.bak, one backup, the newest. Where only blanks would be left, one
+      // rename to .bak is the whole act. Where something of the person's stays, the file never leaves its name: the copy is written
+      // first, then the new text beside, then a last look, then one rename over it.
       const rel = path.relative(root, destFile);
       const bak = destFile + '.bak';
-      const moved = moveAndCompare({ src: destFile, dest: bak, root, maxBytes: MAX_DOC_BYTES, snapshot: contentSeed.bytes });
-      if (moved.refused) {
-        console.warn(refuseMsg(rel, moved.refused));
-        process.exitCode = 1;
-        return false;
-      }
-      if (!moved.moved) {
-        console.warn(`  [kept] ${rel}: it could not be moved aside to ${bak} (${moved.code}), so the CoalMine block stays. ${sourceNote(moved.srcState, rel)}.`);
-        process.exitCode = 1;
-        return true;
-      }
-      const bakNote = moved.replaced ? 'replaced an earlier backup' : 'no earlier backup';
-      if (moved.same === null) {
-        console.warn(`  ${rel}: the moved file could not be read back to check it against what was read. Your file is at ${bak}.`);
-        process.exitCode = 1;
-      } else if (moved.same === false) {
-        console.warn(`  ${rel}: the file changed while it was moved aside to ${bak}, so the two differ. Check ${rel} against ${bak}.`);
-        process.exitCode = 1;
-      }
       if (!content.trim()) {
-        console.log(`  removed empty trigger config: ${rel} (your file is kept at ${bak}, ${bakNote})`);
-      } else {
-        try {
-          writeRepoFile(destFile, withMarkOf(contentSeed.bytes, content), root);
-        } catch (e) {
-          console.warn(`  ${rel} could not be written (${e.message}); your file is at ${bak}; rename it back.`);
+        const moved = moveAndCompare({ src: destFile, dest: bak, root, maxBytes: MAX_DOC_BYTES, snapshot: contentSeed.bytes });
+        if (moved.refused) {
+          console.warn(refuseMsg(rel, moved.refused));
           process.exitCode = 1;
           return false;
         }
-        console.log(`  removed trigger config block from ${rel}; your file as it was is kept at ${bak} (${bakNote}), and it is yours to keep or delete.`);
+        if (!moved.moved) {
+          console.warn(`  [kept] ${rel}: it could not be moved aside to ${bak} (${moved.code}), so the CoalMine block stays. ${sourceNote(moved.srcState, rel)}.`);
+          process.exitCode = 1;
+          return true;
+        }
+        if (moved.same === null) {
+          console.warn(`  ${rel}: the moved file could not be read back to check it against what was read. Your file is at ${bak}.`);
+          process.exitCode = 1;
+        } else if (moved.same === false) {
+          console.warn(`  ${rel}: the file changed while it was moved aside to ${bak}, so the two differ. Check ${rel} against ${bak}.`);
+          process.exitCode = 1;
+        }
+        console.log(`  removed empty trigger config: ${rel} (your file is kept at ${bak}, ${moved.replaced ? 'replaced an earlier backup' : 'no earlier backup'})`);
+      } else {
+        const bakWhy = checkRepoWriteTarget(bak, root);
+        if (bakWhy) {
+          console.warn(refuseMsg(rel, bakWhy));
+          process.exitCode = 1;
+          return true;
+        }
+        // Looked at before anything is written, so that a file saved by somebody else is seen before an earlier backup is replaced.
+        if (!holds(destFile, root, contentSeed.bytes)) {
+          console.warn(leftAlone(rel, new RepoFileChanged(), null));
+          process.exitCode = 1;
+          return true;
+        }
+        const replaced = lexists(bak);
+        let copied = null;
+        try {
+          writeRepoFile(bak, contentSeed.bytes, root, { mode: contentSeed.mode });
+          copied = bak;
+          writeRepoFile(destFile, withMarkOf(contentSeed.bytes, content), root, { mode: contentSeed.mode, lastLook: () => holds(destFile, root, contentSeed.bytes) });
+        } catch (e) {
+          console.warn(leftAlone(rel, e, copied));
+          process.exitCode = 1;
+          return true;
+        }
+        console.log(`  removed trigger config block from ${rel}; your file as it was is kept at ${bak} (${replaced ? 'replaced an earlier backup' : 'no earlier backup'}), and it is yours to keep or delete.`);
       }
       console.log(`  If git tracks ${rel}, commit its removal; ${rel}.bak is new to git.`);
     }
