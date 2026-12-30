@@ -36,7 +36,7 @@ function runConfigure(args, cwd) {
 const NEW_REL = path.join('.claude', 'coal', 'coalmine.json');
 const LEGACY_REL = '.coalmine.json';
 
-test('configure writes values, migrates legacy/retired keys, and MOVES a legacy-location config to the new own-dir home', () => {
+test('configure writes values, renames legacy keys, and MOVES a legacy-location config to the new own-dir home', () => {
   const dir = freshProject();
   try {
     fs.writeFileSync(path.join(dir, LEGACY_REL),
@@ -47,8 +47,8 @@ test('configure writes values, migrates legacy/retired keys, and MOVES a legacy-
     assert.strictEqual(cfg.language, 'th');
     assert.deepStrictEqual(cfg.disabledCanaries, ['rot-canary']); // legacy disable → disabledCanaries
     assert.strictEqual(cfg.enableConductor, false);               // legacy conductor → enableConductor
-    assert.ok(!('disable' in cfg) && !('conductor' in cfg) && !('tempSweepProbability' in cfg),
-      'legacy and retired keys must be removed');
+    assert.ok(!('disable' in cfg) && !('conductor' in cfg), 'legacy names are renamed');
+    assert.strictEqual(cfg.tempSweepProbability, 0.5, 'a name nobody reads is left where it stands');
     // move-on-CONFIG-WRITE-only (no-old-version-leftover): the legacy file is
     // gone once the new home holds the migrated config.
     assert.ok(!fs.existsSync(path.join(dir, LEGACY_REL)), 'the legacy root config is removed after the migrating write');

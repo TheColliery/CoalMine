@@ -207,6 +207,13 @@ const TESTS = [
   'scripts/lib/gate-cold-start.test.mjs',
   // r30a c157 item 1 (class v, rev-rulings (v)): a kill mid-write leaves the global config and its .bak whole (temp + rename, the spy tears one write).
   'scripts/lib/configure-atomic.test.mjs',
+  // A setting is changed where it stands: the editing module, the configurator and the installer through their scripts, two runs at one moment.
+  'scripts/lib/config-edit.test.mjs',
+  'scripts/lib/configure-edit.test.mjs',
+  'scripts/lib/configure-two-runs.test.mjs',
+  'scripts/lib/install-edit.test.mjs',
+  // What the README promises of the hooks.
+  'scripts/lib/promises.test.mjs',
   // r30a c157 item 2 (R-045, R-046; powershell/runtime.md): the shipped alt .ps1 files open with #Requires -Version 5.1 and hold ASCII bytes or a BOM.
   'scripts/lib/alt-powershell.test.mjs',
   // r30a c158 item 4 (the head's ruling): the in-place fallback is opt-in; a refused rename over a config is a named failure, and the git-hook install keeps its route.

@@ -20,7 +20,7 @@ answer from step 1, say so and name the update of step 2 for later (the command,
 without asking for it now; step 3 needs no network. Never assume a network or a version.
 
 1. **Check.** Read the newest published version at `https://api.github.com/repos/TheColliery/CoalMine/releases/latest` (its `tag_name`), with your web-fetch tool, or with `curl` where you have none. Run no `git` for this check, from any folder. If that address gives no answer, step 1 has no answer.
-   Compare the newest `vX.Y.Z` with the `version` in the installed plugin's own `.claude-plugin/plugin.json` (the plugin's folder, never the project's).
+   Compare the newest `vX.Y.Z` with the `version` in `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`: that is the copy that runs. A marketplace folder, a clone and the project's own folder hold other copies, which may be newer: do not read the version there. If this line still shows the name with its dollar sign and no path, your agent does not fill it in: use the folder from which this command was loaded.
 2. **Offer (consent-gated, the only token spend).** Newer available: OFFER `claude plugin update coalmine@coalmine`
    (the plugin id, in lower case), then a restart; on a file-copy install, offer to copy the updated files again.
    Already current: say so in one line.

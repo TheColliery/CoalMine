@@ -2,8 +2,8 @@
 // <file>.bak; the moved file is read back and compared with the bytes read before the move. A change in between is kept in the backup and named.
 //  B2: the backed-up git hook (`<hook>.pre-coalmine`) is renamed over CoalMine's wrapper. A change to the backup in between is the hook now, and the
 //      read-back names both the hook and the backup, exit 1. A refused rename keeps the backup and the wrapper.
-//  B3: the user's config file (the cursor rule file, with the user's notes above the CoalMine block) moves aside to <file>.bak and is rewritten from the
-//      bytes read. A change in between is named (both files), exit 1. A failed rewrite says the file is in <file>.bak.
+//  B3: the user's config file (the cursor rule file, with the user's notes above the CoalMine block) is copied to <file>.bak and then replaced in one
+//      rename. A change in between leaves it as it is now and names the copy, exit 1. A refused rewrite leaves it at its name.
 // Witness: scripts/lib/read-window.mjs (a real child, a --require preload). The "destroying call alone" legs use openNth 0 (the rename is the first
 // touch after the seed). Test-only; the product does not import this file.
 import { test } from 'node:test';
@@ -95,28 +95,28 @@ function configProject(t) {
   return { root, proj, dest, bak: dest + '.bak' };
 }
 
-// B3, the file changes after its read and before the move (the destroying call). The backup holds the change; the file is rewritten from the bytes read.
+// B3, the file changes after its read and before the last look (the third read of it). It is left as it is now, under its name, and the copy
+// made before holds the bytes read.
 function configChangeLeg(t, shape) {
   const { root, proj, dest, bak } = configProject(t);
   const current = fs.readFileSync(dest, 'utf8');
   const injected = Buffer.from(shape === 'append' ? current + 'more notes\n' : current.replace('USER NOTES', 'USER notes'));
-  const r = runScript(root, proj, INSTALL, ['--uninstall', 'cursor'], { target: dest, bytes: injected, act: dest, openNth: 0 });
-  assert.ok(r.injected, 'the change was written before the move (the leg is not vacuous)');
+  const r = runScript(root, proj, INSTALL, ['--uninstall', 'cursor'], { target: dest, bytes: injected, act: dest, openNth: 3 });
+  assert.ok(r.injected, 'the change was written before the last look (the leg is not vacuous)');
   assert.equal(r.status, 1, `a changed config exits 1: ${r.stdout}${r.stderr}`);
-  assert.deepEqual(fs.readFileSync(bak), injected, 'the backup holds the file as it was on disk when it moved');
-  const after = fs.readFileSync(dest, 'utf8');
-  assert.match(after, /^USER NOTES/, 'the rewritten file keeps the user notes, from the bytes read');
-  assert.doesNotMatch(after, /COALMINE:START|COALMINE:END/, 'the rewritten file has no CoalMine block');
+  assert.deepEqual(fs.readFileSync(dest), injected, 'the file is left as it is now');
+  assert.equal(fs.readFileSync(bak, 'utf8'), current, 'the copy holds the file as it was read');
   const text = r.stdout + r.stderr;
-  assert.ok(text.includes(dest) && text.includes(bak), 'the warning names both the file and its backup');
-  assert.match(text, /changed while it was moved aside/, 'the warning says the file changed during the move');
+  assert.match(text, /\[kept\] .*coalmine-trigger\.mdc: it changed while this ran, so it was left as it is\. Run this again\./);
+  assert.ok(text.includes(`${bak} holds it as it was read.`), 'the line names the copy');
+  assert.doesNotMatch(r.stdout, /removed trigger config block|cleared configs/);
 }
 
-test('install uninstall (B3): a config changed after its read (an appended line) is moved aside with the change, the file is rewritten from the bytes read, the warning names both, and the run exits 1', (t) => {
+test('install uninstall (B3): a config changed after its read (an appended line) is left as it is now, the copy is named, and the run exits 1', (t) => {
   configChangeLeg(t, 'append');
 });
 
-test('install uninstall (B3): a config changed after its read (a same-size replace) is moved aside with the change, the file is rewritten from the bytes read, the warning names both, and the run exits 1', (t) => {
+test('install uninstall (B3): a config changed after its read (a same-size replace) is left as it is now, the copy is named, and the run exits 1', (t) => {
   configChangeLeg(t, 'same-size');
 });
 
@@ -153,15 +153,16 @@ test('install uninstall (B3): a config that is only the CoalMine block moves asi
   assert.match(r.stdout, /removed empty trigger config: .*coalmine-trigger\.mdc \(your file is kept at .*\.bak, no earlier backup\)/);
 });
 
-test('install uninstall (B3): a rewrite that fails after the move says the file is in its backup, and exits 1', (t) => {
+test('install uninstall (B3): a rewrite that is refused leaves the file at its name, names the copy, and exits 1', (t) => {
   const { root, proj, dest, bak } = configProject(t);
   const before = fs.readFileSync(dest);
   const r = runScript(root, proj, INSTALL, ['--uninstall', 'cursor'], { target: dest, bytes: '', act: dest, mode: 'throw-into', openNth: 0 });
   assert.equal(r.status, 1, `a failed rewrite exits 1: ${r.stdout}${r.stderr}`);
-  assert.equal(fs.existsSync(dest), false, 'the file was moved aside and not rewritten');
-  assert.deepEqual(fs.readFileSync(bak), before, 'the backup holds the file as it was read');
+  assert.deepEqual(fs.readFileSync(dest), before, 'the file stands as it was');
+  assert.deepEqual(fs.readFileSync(bak), before, 'the copy holds the file as it was read');
   const text = r.stdout + r.stderr;
-  assert.match(text, /could not be written/, 'the line says the rewrite failed');
-  assert.match(text, /rename it back/, 'the line tells the user how to recover the file');
+  assert.match(text, /could not be replaced \(EBUSY\)/, 'the line says the rewrite was refused');
+  assert.ok(text.includes(`${bak} holds the same text`), 'the line names the copy');
+  assert.doesNotMatch(text, /rename it back|nothing was written/);
   assert.doesNotMatch(r.stdout, /removed trigger config block/);
 });

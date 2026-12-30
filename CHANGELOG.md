@@ -2,6 +2,21 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.29.3] - 2026-12-30
+
+A security fix: update now, with `claude plugin update coalmine@coalmine`. The settings tool keeps your comments
+
+### Security
+- **A security fix; update now, on every system, with `claude plugin update coalmine@coalmine`. We know of no use of it.**
+  - What you do: run `claude plugin update coalmine@coalmine`, then restart; if you work from a clone or a copy of this repository, take the new version of that too.
+
+### Changed
+- **`configure.mjs` changes a setting where it stands and leaves every other byte of the file as it is.** Your comments, your layout and your line ends stay, but for an old setting name, which is renamed where it stands; a setting that is not there yet goes in as the last one. Where a file holds an old name and its new one side by side, the old one is touched only by a run that sets that very setting, and then both get the new value. A list with a comment in it is first copied to `<file>.bak`, and the run says so before it writes; that copy replaces an earlier backup, and the run says so. After it has written, the run reads the setting back and, where it is not in force, says so and exits 1. A file that changes while the run is at work is left as it is, and the run exits 1.
+  - Tests: scripts/lib/config-edit.test.mjs, scripts/lib/configure-edit.test.mjs, scripts/lib/configure-two-runs.test.mjs.
+- **An uninstall copies a trigger file to `<file>.bak` and replaces it with the text without CoalMine's section.** Only where nothing but blanks would be left is the file moved to `<file>.bak` instead. A file that changed while the run was at work is left as it is, named, and the run exits 1.
+  - Tests: scripts/lib/install-edit.test.mjs.
+- **The update command is worded more exactly.**
+
 ## [3.29.2] - 2026-12-29
 
 A security fix: update now. The installer names each line it leaves in a trigger file

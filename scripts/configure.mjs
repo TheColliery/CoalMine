@@ -10,12 +10,16 @@ import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { stripJsonc } from './lib/jsonc.mjs';
 import { projectConfigPath, ownDirDefault, LEGACY_CONFIGS, isGlobalCfgFile } from './lib/config-paths.mjs';
-import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, checkRepoWriteTarget, isNoWriteMode, writeRepoFile } from './lib/repo-fs.mjs';
+import { FOLDER_FIX, READONLY_FIX, MAX_CONFIG_BYTES, RepoFileChanged, RepoWriteRefused, checkRepoWriteTarget, isNoWriteMode, writeRepoFile } from './lib/repo-fs.mjs';
 import { seedOf } from './lib/seed-identity.mjs';
 import { moveAndCompare, sourceNote } from './lib/move-aside.mjs';
 import { findMarkedRoot, physical } from './lib/project-root.js';
 import readText from '../hooks/_shared/read-text.cjs';
 import { notPlainText } from './lib/not-plain-text.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { addKeyInText, renameKeyInText, setKeyInText, valueHoldsComment } from './lib/config-edit.mjs';
+import { leftoverNotes } from './lib/leftovers.mjs';
+import { withMarkOf } from './lib/with-mark.mjs';
 const { decodeText } = readText;
 const SELF = fileURLToPath(import.meta.url); // the usage lines print the full path, so they work from any folder
 
@@ -43,6 +47,42 @@ function findGitRoot(startDir) {
   const hasMarker = (dir) => ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))
     || (dir === physical(start) && fs.existsSync(path.join(dir, LEGACY_CONFIGS[0])) && !isGlobalCfgFile(path.join(dir, LEGACY_CONFIGS[0])));
   return findMarkedRoot(start, homeDir() || path.parse(start).root, hasMarker) || start;
+}
+
+// Names an older version wrote. A file that holds one has it renamed where it stands.
+const OLD_NAMES = [['conductor', 'enableConductor'], ['disable', 'disabledCanaries'], ['mode', 'rotCanaryMode'], ['antivirusStalenessDays', 'ruleRevalidateDays']];
+
+// The settings a text holds. Throws where it does not read as JSON with comments, or its root is no object: a string, a number or an
+// array there would be written back as that, or throw on the first setting.
+function parseSettings(text) {
+  const parsed = JSON.parse(stripJsonc(text));
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('the config root must be a JSON object');
+  return parsed;
+}
+
+// Is `value` what the settings file at `p` holds for `name` now?
+function inForce(p, root, name, value) {
+  try {
+    const seed = seedOf(p, root, MAX_CONFIG_BYTES);
+    if (seed === null) return false;
+    return isDeepStrictEqual(parseSettings(decodeText(seed.bytes, MAX_CONFIG_BYTES).text)[name], value);
+  } catch {
+    return false;
+  }
+}
+
+// Does the file at `p` read as settings? A broken one may be the only copy of what somebody wrote.
+function readsAsSettings(p, root) {
+  try {
+    const seed = seedOf(p, root, MAX_CONFIG_BYTES);
+    if (seed === null) return false;
+    const decoded = decodeText(seed.bytes, MAX_CONFIG_BYTES);
+    if (decoded.why !== null) return false;
+    parseSettings(decoded.text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function printHelp() {
@@ -227,7 +267,6 @@ function main() {
   }
 
   let cfg = {};
-  let hadComments = false;
   let rawConfig = null;
   let readSeed = null; // BB-533: the raw bytes of the file read here, compared with the moved-aside backup
   let malformed = false; // the config was read and did not parse: backed up before the rebuild, once every check has passed
@@ -246,52 +285,19 @@ function main() {
     }
     rawConfig = decoded.text;
   }
+  // A temp file of ours that an earlier run left beside the file, its copy or the file behind a link is named, never removed.
+  let target = writePath;
+  if (isGlobal) {
+    // README: --global follows a link at ~/.claude/.coalmine.json on purpose (a dotfile manager links it). Resolved once: the real
+    // file is written by temp + rename in its own folder, the link stays a link, and a kill never tears the file.
+    try { if (fs.lstatSync(writePath).isSymbolicLink()) target = fs.realpathSync.native(writePath); } catch { /* absent or unresolvable: written where it is named, and refused there by name */ }
+  }
+  for (const note of leftoverNotes([readPath, writePath, target])) console.error(note);
+
   if (rawConfig !== null) {
     try {
-      const content = rawConfig;
-      hadComments = content.includes('//');
-      const cleanJson = stripJsonc(content);
-      // CWK-120 row 16 / ride-along (a): `JSON.parse(x) || {}` lets any TRUTHY
-      // non-object root (a string, a number, `true`, an array) through as `cfg` --
-      // `[]`/`"auto"`/`42` all pass `|| {}` unchanged. `cfg[spec.key] = ...` below
-      // then throws an uncaught strict-mode TypeError on a primitive root (the user
-      // sees a stack trace, not the backed-up rebuild this block already promises
-      // for malformed JSON), and an array root silently gets written back as an
-      // array. Thrown INSIDE this try so the existing catch's backup-and-rebuild
-      // path runs -- the malformed-root case and the wrong-type-root case now
-      // degrade the same way.
-      const parsed = JSON.parse(cleanJson);
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('the config root must be a JSON object');
-      }
-      cfg = parsed;
-      // Migrate legacy/retired keys to their current forms.
-      if (cfg.conductor !== undefined) {
-        cfg.enableConductor = cfg.enableConductor ?? cfg.conductor;
-        delete cfg.conductor;
-      }
-      if (cfg.disable !== undefined) {
-        cfg.disabledCanaries = cfg.disabledCanaries ?? cfg.disable;
-        delete cfg.disable;
-      }
-      if (cfg.mode !== undefined) {
-        cfg.rotCanaryMode = cfg.rotCanaryMode ?? cfg.mode;
-        delete cfg.mode;
-      }
-      if (cfg.antivirusStalenessDays !== undefined) {
-        cfg.ruleRevalidateDays = cfg.ruleRevalidateDays ?? cfg.antivirusStalenessDays;
-        delete cfg.antivirusStalenessDays;
-      }
-      if (cfg.tempSweepProbability !== undefined) {
-        delete cfg.tempSweepProbability; // retired: the sweep is deterministically throttled (24h marker), per Phoenix #8
-      }
-      if (cfg.branchPrefix !== undefined) {
-        delete cfg.branchPrefix;
-      }
-      if (cfg.pullRequestRemote !== undefined) {
-        delete cfg.pullRequestRemote;
-      }
-    } catch (e) {
+      cfg = parseSettings(rawConfig);
+    } catch {
       // Fail loud (scripts-quality §1): a malformed config we would overwrite is a partial failure the user must notice, so the run exits 1
       // even though it continues from defaults. The backup is written at the write step, after every check has passed.
       malformed = true;
@@ -299,25 +305,99 @@ function main() {
     }
   }
 
-  for (const [key, value] of updates) cfg[key] = value;
-
-  // The config is read again, the way it was read first, and its bytes compared with the ones held. One check, made once, right before the first write.
-  const unchangedSinceRead = () => {
-    let again = null;
-    if (lexists(readPath)) {
-      try { again = seedOf(readPath, isGlobal ? null : projectRoot, MAX_CONFIG_BYTES); } catch { again = null; }
-    }
-    const same = readSeed === null ? !lexists(readPath) : again !== null && again.bytes.equals(readSeed.bytes);
-    if (!same) {
-      console.error(`Error: ${readPath} changed while this ran; run it again. Nothing was written.`);
+  // The new text. A file that reads is edited where it stands, so that every byte outside the values set here (and an old name
+  // renamed) stays. A file that is not there, or does not read, is written anew.
+  const edited = rawConfig !== null && !malformed;
+  const targets = new Map(updates);
+  const commented = []; // the settings whose old value holds a comment that the new value does not
+  let body;
+  if (edited) {
+    let text = rawConfig;
+    let key = '';
+    try {
+      for (const [old, name] of OLD_NAMES) {
+        if (!Object.hasOwn(cfg, old)) continue;
+        key = name;
+        if (!Object.hasOwn(cfg, name)) {
+          text = renameKeyInText(text, old, name);
+          cfg = parseSettings(text);
+          continue;
+        }
+        // Both stand: the old one is touched only by a run that sets this very setting, and then both get the value asked for, since
+        // the hooks still read old names. Any other run leaves both as they are.
+        if (targets.has(name)) targets.set(old, targets.get(name));
+      }
+      for (const [name, value] of targets) {
+        key = name;
+        const json = JSON.stringify(value, null, 2);
+        if (!Object.hasOwn(cfg, name)) {
+          text = addKeyInText(text, name, json);
+        } else if (!isDeepStrictEqual(cfg[name], value)) { // a value the file already holds is left as it is written
+          if (valueHoldsComment(text, name)) commented.push(name);
+          text = setKeyInText(text, name, json);
+        }
+      }
+      cfg = parseSettings(text);
+      body = withMarkOf(readSeed.bytes, text);
+    } catch (e) {
+      console.error(`Error: ${key} could not be set in ${readPath}: ${e.message}. Nothing was written. Set it by hand.`);
       process.exitCode = 1;
+      return;
     }
-    return same;
-  };
-  if (!unchangedSinceRead()) return;
+  } else {
+    for (const [key, value] of targets) cfg[key] = value;
+    body = JSON.stringify(cfg, null, 2) + '\n';
+  }
 
-  if (malformed && !isLegacyRead(readPath)) {
-    const bak = readPath + '.bak';
+  // The config is read again, the way it was read first, and its bytes compared with the ones held.
+  const sameAsRead = () => {
+    if (readSeed === null) return !lexists(readPath);
+    let again = null;
+    try { again = seedOf(readPath, isGlobal ? null : projectRoot, MAX_CONFIG_BYTES); } catch { again = null; }
+    return again !== null && again.bytes.equals(readSeed.bytes);
+  };
+  // The first look, before the first write: a file saved by somebody else is then seen before a backup is replaced.
+  if (!sameAsRead()) {
+    console.error(`Error: ${readPath} changed while this ran; run it again. Nothing was written.`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const migrating = isLegacyRead(readPath);
+  const unchanged = edited && !migrating && readSeed.bytes.equals(Buffer.from(body));
+  // The new text and the copy take the file's mode, so a private file has no copy that others can read.
+  const mode = readSeed?.mode;
+  const bak = readPath + '.bak';
+  const bakRoot = isGlobal ? path.dirname(readPath) : projectRoot;
+  let copied = false;
+
+  if (commented.length) {
+    const standing = lexists(bak);
+    // A move home puts the whole old file at .bak by its own rename, so no copy is made for it.
+    if (!migrating && standing) {
+      const why = checkRepoWriteTarget(bak, bakRoot);
+      if (why) { refuse(bak, why); return; }
+      // A backup that does not read as settings may be the only copy of a file somebody broke: it is not replaced.
+      if (!readsAsSettings(bak, isGlobal ? null : projectRoot)) {
+        console.error(`Error: ${bak} does not read as settings, so it may be the only copy of a file you still need. The list ${commented[0]} in ${readPath} holds a comment, and changing it would put a new copy there. Nothing was written. Move ${bak} away and run again.`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+    console.warn(`your comment inside ${commented.join(' and ')} goes with the old list; your file as it was goes to ${bak}${standing ? '; it replaces an earlier backup' : ''}`);
+    if (!migrating) {
+      try {
+        writeRepoFile(bak, readSeed.bytes, bakRoot, { mode });
+        copied = true;
+      } catch (bakErr) {
+        console.error(`Error: ${bak} could not be written (${bakErr.message}), so nothing was written.`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+  }
+
+  if (malformed && !migrating) {
     if (lexists(bak)) {
       // A backup that holds the same bytes is replaced by the same bytes; any other backup is kept, and the run stops.
       let prior = null;
@@ -331,7 +411,8 @@ function main() {
     }
     try {
       // the backup is the bytes read, mark included, never the decoded text
-      writeRepoFile(bak, readSeed.bytes, isGlobal ? path.dirname(readPath) : projectRoot);
+      writeRepoFile(bak, readSeed.bytes, bakRoot, { mode });
+      copied = true;
     } catch (bakErr) {
       console.error(`Error: ${bak} could not be written (${bakErr.message}), so nothing was written.`);
       process.exitCode = 1;
@@ -344,17 +425,19 @@ function main() {
     console.warn(`Warning: existing config is malformed. It will be moved aside to ${readPath}.bak with the migration, and the new config starts from defaults.`);
   }
 
+  let appeared = false; // a move home: something stands at the new home by the second look
   try {
-    const body = JSON.stringify(cfg, null, 2) + '\n';
-    if (isGlobal) {
-      fs.mkdirSync(path.dirname(writePath), { recursive: true });
-      // README:222: --global follows a link at ~/.claude/.coalmine.json on purpose (a dotfile manager links it). Resolve it once and write
-      // the real file by temp + rename in its own folder: the link stays a link, and a kill never tears the file.
-      let target = writePath;
-      try { if (fs.lstatSync(writePath).isSymbolicLink()) target = fs.realpathSync.native(writePath); } catch { /* absent or unresolvable: written where it is named, and refused there by name */ }
-      writeRepoFile(target, body, path.dirname(target));
-    } else {
-      writeRepoFile(writePath, body, projectRoot); // CWK-137: temp + rename, never through a link
+    if (!unchanged) {
+      if (isGlobal) fs.mkdirSync(path.dirname(writePath), { recursive: true });
+      // CWK-137: temp + rename, never through a link in a project. The last look comes after the new text is written beside, so only
+      // the rename is left behind it; a move home also asks that nothing has appeared at the new home.
+      writeRepoFile(target, body, isGlobal ? path.dirname(target) : projectRoot, {
+        mode: migrating && mode !== undefined ? mode | 0o200 : mode,
+        lastLook: () => {
+          appeared = migrating && lexists(writePath);
+          return !appeared && sameAsRead();
+        },
+      });
     }
     // Move-on-CONFIG-WRITE-only (no-old-version-leftover): the legacy root
     // file is removed only AFTER the new-home write above succeeded, and only
@@ -362,10 +445,9 @@ function main() {
     // writePath moved away from it). Best-effort — a failed delete here still
     // leaves a correctly-written new config; the stray legacy file is simply
     // not cleaned up this run.
-    if (isLegacyRead(readPath) && writePath !== readPath) {
+    if (migrating) {
       // BB-533 (T-29lk-1, T-29mc-1, T-29mc-2): the legacy file is MOVED ASIDE to <legacy>.bak by one rename, never removed in place. The read-back compares
       // the backup with the bytes read at the seed; a change in between is kept in the backup and named. The rename is the only destroying call here.
-      const bak = readPath + '.bak';
       const rel = path.relative(projectRoot, readPath);
       // 29nj N2: the mode is read BEFORE the move, with the room's one write-bit test; the rename keeps it, so the backup is read-only as the user left it.
       let legacyReadOnly = false;
@@ -389,17 +471,26 @@ function main() {
         console.log(`  If git tracks ${rel}, commit its removal; ${rel}.bak is new to git.`);
       }
     }
-    if (hadComments) {
-      console.warn('Note: inline comments were stripped (this tool writes plain JSON). Every key stays documented in platform-configs/.coalmine.json.');
-    }
-    if (!migrationFailed) {
+    // No lock is taken, so a second run or another program can write over this one right after the rename. What was asked is read
+    // back once: a value that is not in force there is said, never claimed as updated.
+    const gone = unchanged ? undefined : updates.find(([name]) => !inForce(writePath, isGlobal ? null : projectRoot, name, targets.get(name)));
+    if (gone) {
+      console.error(`Error: ${writePath} was changed by another program right after this run wrote it, and ${gone[0]} is not in force there. Run it again.`);
+      process.exitCode = 1;
+    } else if (!migrationFailed) {
       console.log(`Successfully updated configuration in: ${writePath}`);
       console.log(JSON.stringify(cfg, null, 2));
     }
   } catch (e) {
-    console.error(`Error: Failed to write to config file: ${e.message}`);
+    if (e instanceof RepoFileChanged) {
+      console.error(`Error: ${appeared ? writePath : readPath} changed while this ran, so it was left as it is. Run it again.${copied ? ` ${bak} holds it as it was read.` : ''}`);
+    } else if (e instanceof RepoWriteRefused) {
+      // the writer's own sentence, once; after a copy "nothing was written" would not be true
+      console.error(copied ? e.message.replace('nothing was written', () => `${bak} holds the same text`) : e.message);
+    } else {
+      console.error(`${writePath} could not be written (${e.code || e.message}), so it was left as it is.${copied ? ` ${bak} holds the same text.` : ''}`);
+    }
     process.exitCode = 1;
-    return;
   }
 }
 
