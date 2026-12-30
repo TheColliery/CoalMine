@@ -495,3 +495,25 @@ test('a folder name with $& in it stands as it is in the sentence of a refused r
   put(sb.file, COMMENTED);
   left(run(sb, ['--disable', 'drift-canary'], { T_FAIL_RENAME: '2' }), `${sb.bak} holds the same text`);
 });
+
+test('of two copies of a list, only a comment in the one in force asks for the copy', (t) => {
+  const sb = sandbox(t);
+  const earlier = put(sb.bak, '{ "language": "th" }\n');
+  put(sb.file, '{\n  "disabledCanaries": [\n    "rot-canary" // mine\n  ],\n  "disabledCanaries": []\n}\n');
+  const r = ran(sb, ['--disable', 'drift-canary']);
+  assert.equal(textOf(sb.bak), earlier);
+  assert.equal(textOf(sb.file), '{\n  "disabledCanaries": [\n    "rot-canary" // mine\n  ],\n  "disabledCanaries": [\n    "drift-canary"\n  ]\n}\n');
+  assert.ok(!r.stderr.includes('your comment inside'), said(r));
+  const before = put(sb.file, '{\n  "disabledCanaries": [],\n  "disabledCanaries": [\n    "rot-canary" // mine\n  ]\n}\n');
+  const twin = ran(sb, ['--disable', 'drift-canary']);
+  assert.equal(textOf(sb.bak), before);
+  assert.ok(twin.stderr.includes(told(sb, true)), said(twin));
+});
+for (const value of ['1e999', '-0']) {
+  test(`an old name alone that holds ${value}: a run that sets another setting keeps the value's bytes`, (t) => {
+    const sb = sandbox(t);
+    put(sb.file, `{\n  "antivirusStalenessDays": ${value}, // old\n  "language": "en"\n}\n`);
+    ran(sb, ['--language', 'th']);
+    assert.equal(textOf(sb.file), `{\n  "ruleRevalidateDays": ${value}, // old\n  "language": "th"\n}\n`);
+  });
+}

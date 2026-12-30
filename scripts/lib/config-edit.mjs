@@ -4,8 +4,8 @@
 // The text is read once, left to right: strings are skipped whole, line and block comments are skipped, and only the settings of the
 // root object are recorded, each with the place of its name and of its value. So a nested name, a line inside a comment or a name
 // inside a string is never read as a setting, and the work grows with the length of the text and no faster.
-// JSON.parse keeps the LAST of several settings with one name, so the one set is the last. Every edit ends in assertEffective, so a
-// text that would leave another value in force is never handed back.
+// JSON.parse keeps the LAST of several settings with one name, so the one set is the last. Every edit ends in a check of the value in
+// force, so a text that would leave another one there is never handed back.
 //
 // An optional counter, `{ steps }`, receives one step per character visit.
 import { isDeepStrictEqual } from 'node:util';
@@ -116,10 +116,14 @@ export function findTopLevelProps(text, counter) {
 
 // Throws unless `text` parses and the value JSON.parse keeps for `key` equals `jsonValue`.
 export function assertEffective(text, key, jsonValue) {
+  assertValue(text, key, JSON.parse(jsonValue), jsonValue);
+}
+
+// The same check against a value already parsed: -0 and 1e999 do not come back the same from JSON.stringify.
+function assertValue(text, key, requested, shown) {
   const parsed = read(text); // throws if the text is not JSON once the comments are gone
-  const requested = JSON.parse(jsonValue);
   if (!parsed || typeof parsed !== 'object' || !Object.prototype.hasOwnProperty.call(parsed, key) || !isDeepStrictEqual(parsed[key], requested)) {
-    throw new Error(`the edit to "${key}" did not take effect: the value in force after it is ${JSON.stringify(parsed && parsed[key])}, not the requested ${jsonValue}`);
+    throw new Error(`the edit to "${key}" did not take effect: the value in force after it is ${JSON.stringify(parsed && parsed[key])}, not the requested ${shown}`);
   }
 }
 
@@ -214,14 +218,15 @@ export function renameKeyInText(text, from, to, counter) {
   }
   result += text.slice(copied);
   const winner = props.findLast((p) => p.key === from || p.key === to);
-  assertEffective(result, to, JSON.stringify(read(`[${text.slice(winner.start, winner.end)}]`)[0]));
+  const value = text.slice(winner.start, winner.end);
+  assertValue(result, to, read(`[${value}]`)[0], value);
   return result;
 }
 
-// Is there a comment inside a value of this name, any of them?
+// Is there a comment inside the value of this name that setKeyInText replaces, the last one?
 export function valueHoldsComment(text, key, counter) {
-  return scan(text, counter).props.some((p) => {
-    const value = text.slice(p.start, p.end);
-    return p.key === key && stripJsonc(value) !== value;
-  });
+  const hit = scan(text, counter).props.findLast((p) => p.key === key);
+  if (!hit) return false;
+  const value = text.slice(hit.start, hit.end);
+  return stripJsonc(value) !== value;
 }
