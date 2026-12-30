@@ -2,6 +2,14 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
+## [Unreleased]
+
+### Changed
+- **`configure.mjs` makes its copy at `<file>.bak` for a comment inside the list that it replaces, and for no other comment.** Where a file holds one name twice, the last one is the setting in force and is the one replaced; the earlier one stays as it is, its comments with it.
+  - Tests: scripts/lib/config-edit.test.mjs, scripts/lib/configure-edit.test.mjs.
+- **An old setting name that stands alone is renamed whatever number it holds.** The value stays as it is written.
+  - Tests: scripts/lib/config-edit.test.mjs, scripts/lib/configure-edit.test.mjs.
+
 ## [3.29.3] - 2026-12-30
 
 A security fix: update now, with `claude plugin update coalmine@coalmine`. The settings tool keeps your comments

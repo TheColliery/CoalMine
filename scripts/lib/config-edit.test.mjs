@@ -131,9 +131,9 @@ test('a rename changes the names alone, every one of them, and the value in forc
   assert.equal(edit.renameKeyInText(before, 'old', 'new'), '{\n  "new": 1, // first\n  "c": 0,\n  "new": 2 // last\n}\n');
   assert.equal(edit.renameKeyInText(before, 'absent', 'new'), null);
 });
-test('a comment inside a value of the name is seen, in any of its values, and no other comment is', () => {
+test('a comment inside the value in force of the name is seen, and no other comment is', () => {
   assert.equal(edit.valueHoldsComment('{ "a": [1, // one\n 2] }', 'a'), true);
-  assert.equal(edit.valueHoldsComment('{ "a": { /* x */ }, "a": [] }', 'a'), true);
+  assert.equal(edit.valueHoldsComment('{ "a": { /* x */ }, "a": [] }', 'a'), false);
   assert.equal(edit.valueHoldsComment('{ "a": ["//", "/*"] /* behind */, "b": [/* b */] }', 'a'), false);
   assert.equal(edit.valueHoldsComment('{ "c": 1 }', 'a'), false);
 });
@@ -309,3 +309,25 @@ test('a bracket in a comment inside a value does not end the value', () => {
 test('the new line takes the indent of the last setting that begins a line', () => {
   assert.equal(edit.addKeyInText('{\n    "a": 1,\n  "c": 2\n}', 'b', '3'), '{\n    "a": 1,\n  "c": 2,\n  "b": 3\n}');
 });
+test('only a comment inside the value in force is seen', () => {
+  assert.equal(edit.valueHoldsComment('{ "a": [1 /* x */], "a": [] }', 'a'), false);
+  assert.equal(edit.valueHoldsComment('{ "a": [], "a": [1 /* x */] }', 'a'), true);
+  assert.equal(edit.valueHoldsComment('{ "a": [/* x */], "a": [/* y */] }', 'a'), true);
+});
+test('under an old name and its new one, the value in force of each is asked', () => {
+  const text = '{ "old": [1 /* x */], "new": [2 /* y */], "old": [], "new": [] }';
+  assert.equal(edit.valueHoldsComment(text, 'old'), false);
+  assert.equal(edit.valueHoldsComment(text, 'new'), false);
+  assert.equal(edit.valueHoldsComment(edit.renameKeyInText('{ "old": [1 /* x */], "old": [] }', 'old', 'new'), 'new'), false);
+});
+for (const value of ['-0', '1e999', '-1e999', '[-0, 1]', '[1e999]', '[-1e999]']) {
+  test(`${value} under an old name is renamed, every other byte kept`, () => {
+    const before = `{\n  // kept\n  "old": ${value}, // and this\n  "c": 0\n}\n`;
+    assert.equal(edit.renameKeyInText(before, 'old', 'new'), before.replace('"old"', '"new"'));
+  });
+}
+for (const value of ['-0', '1e999']) {
+  test(`${value} as the last of two values of an old name is renamed with the other`, () => {
+    assert.equal(edit.renameKeyInText(`{ "old": 1, "old": ${value} }\n`, 'old', 'new'), `{ "new": 1, "new": ${value} }\n`);
+  });
+}
