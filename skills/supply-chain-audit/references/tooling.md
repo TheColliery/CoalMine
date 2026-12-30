@@ -9,4 +9,4 @@
 | Rust | `cargo audit` (RustSec) | `cargo-deny` | `cargo outdated` |
 | Go | `govulncheck` | `go-licenses` | `go list -u -m all` |
 
-Offline fallback: when registry/advisory queries are blocked, inspect committed lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `Cargo.lock`, …) and any locally stored Dependabot logs / GitHub Security Alerts; mark the live checks N-A.
+Offline fallback: when registry/advisory queries are blocked, inspect committed lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `Cargo.lock`, …) and any local Dependabot logs / GitHub Security Alerts; mark the live checks not run.

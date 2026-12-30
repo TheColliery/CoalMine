@@ -37,7 +37,7 @@ Per-stack timeout/atomicity/idempotency patterns to grep: read `references/check
 
 ## Fix mode (choice-gated)
 After the report, present via `ask_question`:
-- **Fix safe ones** — add missing timeout, null/input validation, clear error+log on unhandled path. Each: checkpoint → record a build+test BASELINE → fix → build+tests → revert only if a NEW failure appeared versus the baseline.
+- **Fix safe ones** — add missing timeout (not where it pays or sends: report), null/input validation, clear error+log on unhandled path. Each: checkpoint → build+test BASELINE → fix → build+tests → revert only on a NEW failure.
 - **Let me pick** — user-selected fixes only.
 - **Report only** — change nothing.
 

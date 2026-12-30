@@ -51,7 +51,7 @@ test('verify.mjs 2.11 pointers: a dead pointer and a gitignored citation each fa
       const src = path.join(repo, d);
       if (fs.existsSync(src)) fs.cpSync(src, path.join(tmp, d), { recursive: true });
     }
-    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md']) {
+    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md', 'DRAWINGS.md', 'icon.png', 'NOTICE']) {
       fs.copyFileSync(path.join(repo, d), path.join(tmp, d));
     }
     // The fixture must gitignore scratchpad/ for plant (b) to be reachable at all -- the
@@ -155,7 +155,7 @@ test('verify.mjs 2.11 pointers: R19 -- a dead path in the CHANGELOG top entry FA
       const src = path.join(repo, d);
       if (fs.existsSync(src)) fs.cpSync(src, path.join(tmp, d), { recursive: true });
     }
-    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md']) {
+    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md', 'DRAWINGS.md', 'icon.png', 'NOTICE']) {
       fs.copyFileSync(path.join(repo, d), path.join(tmp, d));
     }
     fs.writeFileSync(path.join(tmp, '.gitignore'), 'scratchpad/' + NL);
@@ -225,7 +225,7 @@ test('verify.mjs 2.11 pointers: R20 -- a version heading quoted in a code fence 
       const src = path.join(repo, d);
       if (fs.existsSync(src)) fs.cpSync(src, path.join(tmp, d), { recursive: true });
     }
-    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md']) {
+    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md', 'DRAWINGS.md', 'icon.png', 'NOTICE']) {
       fs.copyFileSync(path.join(repo, d), path.join(tmp, d));
     }
     const git = (args) => {
@@ -279,7 +279,7 @@ test('verify.mjs 2.11 pointers: MEDIUM-2 -- an extensionless citation under a gi
       const src = path.join(repo, d);
       if (fs.existsSync(src)) fs.cpSync(src, path.join(tmp, d), { recursive: true });
     }
-    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md']) {
+    for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md', 'DRAWINGS.md', 'icon.png', 'NOTICE']) {
       fs.copyFileSync(path.join(repo, d), path.join(tmp, d));
     }
     fs.writeFileSync(path.join(tmp, '.gitignore'), 'throwaway-build/' + NL);

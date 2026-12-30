@@ -192,6 +192,8 @@ export const DEFAULT_SURFACE_PLAN = [
     why: 'the disclosure surface, and it cites internal paths (e.g. a hook line ref)' },
   { kind: 'raw', root: 'PRIVACY.md',
     why: 'the privacy surface, and it cites internal paths' },
+  { kind: 'raw', root: 'DRAWINGS.md',
+    why: 'the drawings\' terms page, and it names the drawing files' },
   { kind: 'comments', root: 'scripts', dir: true, ext: /\.(mjs|js)$/,
     why: 'a path inside CODE is exercised by the tests; a path inside a COMMENT is exercised by nothing at all -- CoalHearth\'s own finding: this row is CoalMine\'s own variable, not the flock\'s' },
   { kind: 'comments', root: 'hooks', dir: true, ext: /\.(mjs|js)$/,
