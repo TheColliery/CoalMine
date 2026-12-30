@@ -212,6 +212,7 @@ const TESTS = [
   'scripts/lib/configure-edit.test.mjs',
   'scripts/lib/configure-two-runs.test.mjs',
   'scripts/lib/install-edit.test.mjs',
+  'scripts/lib/configure-words.test.mjs',
   // What the README promises of the hooks.
   'scripts/lib/promises.test.mjs',
   // r30a c157 item 2 (R-045, R-046; powershell/runtime.md): the shipped alt .ps1 files open with #Requires -Version 5.1 and hold ASCII bytes or a BOM.

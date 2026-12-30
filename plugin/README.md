@@ -20,7 +20,7 @@ You can turn the automatic scan off with the `rotCanaryMode` setting (`auto`, `m
 
 The hooks fetch and send nothing: CoalMine collects no telemetry and has no server (see `PRIVACY.md` in the repository). The hooks write only to your OS temp folder (session markers) and, under `~/.claude/`, the update-check date and the mode files you set yourself, plus, only if you set `COALMINE_DEBUG`, a short debug-hatch record under `~/.claude/coal/coalmine/` (structure only, no file contents or paths).
 
-Some skills can look facts up on the web. `source-grounding` checks version-sensitive facts, and `supply-chain-audit` can look up advisories. Those lookups are your agent's own tool calls, made under your own account. `source-grounding` fetches when it needs a source, with no menu first, and asks you only when a source cannot be fetched; `supply-chain-audit` looks up advisories the same way, itself or through `source-grounding`. Offline, a fact it cannot check is marked "unverified". In `auto` update mode, or when you run `/coalmine:update` yourself, the command asks your agent to run `git ls-remote --tags` against `https://github.com/TheColliery/CoalMine.git` to read the latest version tag; that call sends no project data.
+Some skills can look facts up on the web. `source-grounding` checks version-sensitive facts, and `supply-chain-audit` can look up advisories. `gold-standard` looks up the exemplar projects it scores your rules against, and checks their version-sensitive claims with `source-grounding`. Those lookups are your agent's own tool calls, made under your own account. `source-grounding` fetches when it needs a source, with no menu first, and asks you when a source cannot be fetched; `supply-chain-audit` looks up advisories the same way, itself or through `source-grounding`. Offline, a fact it cannot check is marked "unverified". In `auto` update mode, or when you run `/coalmine:update` yourself, the command reads the newest published version from this repository's releases address on GitHub, with the agent's web-fetch tool or `curl`, and runs no `git`; that request sends none of your files or prompts. The complete list of requests the tool asks your agent to make is in `PRIVACY.md` in the repository.
 
 ## Example uses
 
@@ -38,4 +38,4 @@ Some skills can look facts up on the web. `source-grounding` checks version-sens
 
 Open an issue at <https://github.com/TheColliery/CoalMine/issues>. For a security problem, follow `SECURITY.md` in the repository and use GitHub's private vulnerability reporting instead of a public issue.
 
-CoalMine is licensed under Apache-2.0.
+CoalMine's code and documentation are licensed under Apache-2.0. The drawings are not: see `assets/DRAWINGS.md`.

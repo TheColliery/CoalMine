@@ -20,7 +20,7 @@ Audit what the project trusts: deps, build pipeline, shipped artifact. Report; d
 - **Maintenance** — last release, commit recency, bus-factor, archived/deprecated flag.
 - **License** — flag copyleft inside permissive project, missing/unknown license.
 - **Transitive** — full tree; name the parent to bump for a transitive fix.
-- **Behavior** — phone home? install scripts? unexpected egress?
+- **Behavior** — install scripts (read, never run)? odd egress?
 
 ## 2. Build / CI
 - CI-only release builds?
@@ -40,11 +40,11 @@ Per-ecosystem vuln/license/outdated commands + offline fallback: read `reference
 ## Discipline
 - Ground every CVE/fixed-version in an advisory. Never from memory.
 - Don't auto-change deps — report + recommend; user decides (bumps break builds).
-- State what was NOT scanned. Blocked network scans → lockfile inspection fallback (see `references/tooling.md`), mark live checks N-A.
+- State what was NOT scanned. Blocked network scans → lockfile fallback (see `references/tooling.md`), mark live checks not run, not 0.
 
 ## Fix mode (choice-gated)
 After the report, present via `ask_question`:
-- **Pin safe now** — commit already-present unchanged lockfile, pin CI action to current SHA, add missing checksum step. Each: checkpoint → apply → verify.
+- **Pin safe now** — commit the unchanged lockfile, pin CI action to its ref's full SHA now, add missing checksum step. Each: checkpoint → apply → verify.
 - **Let me pick** — user-selected fixes only.
 - **Report only** — change nothing.
 

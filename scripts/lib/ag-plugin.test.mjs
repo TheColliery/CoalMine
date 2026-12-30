@@ -71,17 +71,23 @@ test('AG plugin: plugin/plugin.json is the build of plugin-src/plugin.json (name
   assert.ok(fs.existsSync(path.join(PLUGIN, dist.logo)), `${dist.logo} ships in plugin/`);
 });
 
+test('AG plugin: the logo plugin/plugin.json names ships and is the bytes of assets/logo.svg', () => {
+  const { logo } = readJson(path.join(PLUGIN, 'plugin.json'));
+  assert.equal(logo, 'assets/logo.svg');
+  assert.deepEqual(fs.readFileSync(path.join(PLUGIN, logo)), fs.readFileSync(path.join(repo, 'assets', 'logo.svg')));
+});
+
 // The Claude icon (directory listing field, code.claude.com plugins-reference): the manifest's icon names an image inside the plugin. The built copy must resolve to the
-// same bytes as assets/icon.png, and those bytes must be a square PNG of at least 512 px. The PNG is read by hand (signature and IHDR), no dependency.
-test('Claude plugin icon: .claude-plugin/plugin.json icon resolves inside plugin/ to assets/icon.png, a square PNG of at least 512 px', () => {
+// same bytes as icon.png at the root, and those bytes must be a square PNG of at least 512 px. The PNG is read by hand (signature and IHDR), no dependency.
+test('Claude plugin icon: .claude-plugin/plugin.json icon resolves inside plugin/ to icon.png, a square PNG of at least 512 px', () => {
   const src = readJson(path.join(repo, '.claude-plugin', 'plugin.json'));
   const dist = readJson(path.join(PLUGIN, '.claude-plugin', 'plugin.json'));
   assert.deepEqual(dist, src, 'the built manifest is its source');
-  assert.equal(src.icon, './assets/icon.png');
+  assert.equal(src.icon, './icon.png');
   const shipped = path.resolve(PLUGIN, src.icon);
   assert.ok(shipped.startsWith(PLUGIN + path.sep) && fs.existsSync(shipped), `${src.icon} resolves to a file inside plugin/`);
   const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-  assert.equal(sha(shipped), sha(path.join(repo, 'assets', 'icon.png')), 'the shipped icon is the bytes of assets/icon.png');
+  assert.equal(sha(shipped), sha(path.join(repo, 'icon.png')), 'the shipped icon is the bytes of icon.png');
   const png = fs.readFileSync(shipped);
   assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'PNG signature');
   assert.equal(png.subarray(12, 16).toString('ascii'), 'IHDR', 'the first chunk is IHDR');
@@ -288,13 +294,13 @@ test('AG plugin: verify.mjs fails a hooks.json naming a missing script, an event
   assert.match(r.stdout, /plugin\.json name = 'coalmin'/);
 });
 
-// The icon is a binary file: plugin/assets must match assets/ BYTE for byte, both ways. A one-byte change the UTF-8 text decode cannot see, a stray file with no source,
-// and a missing file each FAIL (red first: the first two pass the current gate, which compares text and skips assets/ entirely).
-test('AG plugin: verify.mjs byte-checks plugin/assets against assets/, both ways: a one-byte change the text decode cannot see, a stray file, and a missing file each FAIL', (t) => {
+// The icon is a binary file: plugin/icon.png must match icon.png, and plugin/assets must match assets/, BYTE for byte and both ways. A one-byte change the UTF-8 text decode
+// cannot see, a stray file with no source, and a missing file each FAIL.
+test('AG plugin: verify.mjs byte-checks plugin/icon.png and plugin/assets, both ways: a one-byte change the text decode cannot see, a stray file, and a missing file each FAIL', (t) => {
   const { dir, run } = verifyCopy(t);
   assert.equal(run().status, 0, 'control: the copied tree verifies clean');
-  const src = path.join(dir, 'assets', 'icon.png');
-  const dist = path.join(dir, 'plugin', 'assets', 'icon.png');
+  const src = path.join(dir, 'icon.png');
+  const dist = path.join(dir, 'plugin', 'icon.png');
   const good = fs.readFileSync(dist);
   assert.ok(good.equals(fs.readFileSync(src)), 'control: the dist icon is the source icon');
   const at = [...good.keys()].find((i) => {
@@ -305,20 +311,47 @@ test('AG plugin: verify.mjs byte-checks plugin/assets against assets/, both ways
   assert.ok(at !== undefined, 'the fixture has a one-byte change the text decode does not show');
   const flipped = Buffer.from(good);
   flipped[at] ^= 0x01;
+  const fails = (what, line) => {
+    const r = run();
+    assert.notEqual(r.status, 0, what);
+    assert.match(r.stdout, line);
+  };
   fs.writeFileSync(dist, flipped);
-  let r = run();
-  assert.notEqual(r.status, 0, `a one-byte change at offset ${at} FAILS`);
-  assert.match(r.stdout, /plugin\/assets\/icon\.png STALE vs source/);
+  fails(`a one-byte change at offset ${at} FAILS`, /plugin\/icon\.png STALE vs source/);
   fs.writeFileSync(dist, good);
   fs.writeFileSync(path.join(dir, 'plugin', 'assets', 'stray.txt'), 'x\n');
-  r = run();
-  assert.notEqual(r.status, 0, 'a file in plugin/assets with no source FAILS');
-  assert.match(r.stdout, /plugin\/assets\/stray\.txt has no source/);
+  fails('a file in plugin/assets with no source FAILS', /plugin\/assets\/stray\.txt has no source/);
   fs.rmSync(path.join(dir, 'plugin', 'assets', 'stray.txt'));
   fs.rmSync(dist);
-  r = run();
-  assert.notEqual(r.status, 0, 'a missing plugin/assets/icon.png FAILS');
-  assert.match(r.stdout, /plugin\/assets\/icon\.png missing/);
+  fails('a missing plugin/icon.png FAILS', /plugin\/icon\.png missing/);
+  fs.writeFileSync(dist, good);
+  fs.rmSync(src);
+  fails('a plugin/icon.png with no source FAILS', /plugin\/icon\.png has no source/);
+});
+
+test('AG plugin: plugin/NOTICE is the NOTICE at the root byte for byte', () => {
+  assert.deepEqual(fs.readFileSync(path.join(PLUGIN, 'NOTICE')), fs.readFileSync(path.join(repo, 'NOTICE')));
+});
+
+test('AG plugin: verify.mjs fails on a changed byte in plugin/NOTICE or in NOTICE, and where plugin/NOTICE is missing', (t) => {
+  const { dir, run } = verifyCopy(t);
+  assert.equal(run().status, 0, 'control: the copied tree verifies clean');
+  const fails = (what, line) => {
+    const r = run();
+    assert.notEqual(r.status, 0, what);
+    assert.match(r.stdout, line);
+  };
+  const dist = path.join(dir, 'plugin', 'NOTICE');
+  for (const file of [dist, path.join(dir, 'NOTICE')]) {
+    const good = fs.readFileSync(file);
+    const changed = Buffer.from(good);
+    changed[0] ^= 0x01;
+    fs.writeFileSync(file, changed);
+    fails(`a changed byte in ${path.relative(dir, file)} FAILS`, /plugin\/NOTICE STALE vs source/);
+    fs.writeFileSync(file, good);
+  }
+  fs.rmSync(dist);
+  fails('a missing plugin/NOTICE FAILS', /plugin\/NOTICE missing/);
 });
 
 test('AG plugin: verify.mjs fails a plugin/ whose AG files are missing or stale against plugin-src/', (t) => {

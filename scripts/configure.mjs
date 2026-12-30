@@ -71,6 +71,16 @@ function inForce(p, root, name, value) {
   }
 }
 
+// The age the hooks read from the global file for tempSweepStaleDays, 7 where it sets none: a project file can only raise it.
+function globalSweepDays() {
+  try {
+    const seed = seedOf(path.join(homeDir(), '.claude', '.coalmine.json'), null, MAX_CONFIG_BYTES);
+    const days = parseSettings(decodeText(seed.bytes, MAX_CONFIG_BYTES).text).tempSweepStaleDays;
+    if (typeof days === 'number' && Number.isFinite(days)) return Math.max(1, Math.floor(days));
+  } catch { /* no global file, or one that does not read */ }
+  return 7;
+}
+
 // Does the file at `p` read as settings? A broken one may be the only copy of what somebody wrote.
 function readsAsSettings(p, root) {
   try {
@@ -473,12 +483,20 @@ function main() {
     }
     // No lock is taken, so a second run or another program can write over this one right after the rename. What was asked is read
     // back once: a value that is not in force there is said, never claimed as updated.
-    const gone = unchanged ? undefined : updates.find(([name]) => !inForce(writePath, isGlobal ? null : projectRoot, name, targets.get(name)));
-    if (gone) {
+    // Over the bound the file is not read by anything, so the read-back below cannot say who is at fault.
+    const over = Buffer.byteLength(body) > MAX_CONFIG_BYTES;
+    const gone = unchanged || over ? undefined : updates.find(([name]) => !inForce(writePath, isGlobal ? null : projectRoot, name, targets.get(name)));
+    if (over) {
+      console.error(`Error: ${writePath} was written, and it is now larger than ${MAX_CONFIG_BYTES} bytes, the most CoalMine reads: it is not read, and this tool refuses it. Make it smaller by hand.${copied ? ` ${bak} holds it as it was read.` : ''}`);
+      process.exitCode = 1;
+    } else if (gone) {
       console.error(`Error: ${writePath} was changed by another program right after this run wrote it, and ${gone[0]} is not in force there. Run it again.`);
       process.exitCode = 1;
     } else if (!migrationFailed) {
       console.log(`Successfully updated configuration in: ${writePath}`);
+      // The two values config-schema.mjs says count only from the global file.
+      const globalOnly = isGlobal ? [] : [...targets].filter(([name, value]) => (name === 'autoFixMode' && value === 'safe') || (name === 'tempSweepStaleDays' && value < globalSweepDays())).map(([name]) => name);
+      if (globalOnly.length) console.warn(`${globalOnly.join(' and ')}: this value counts only from the global config, not from this project file. Run it again with --global to set it there.`);
       console.log(JSON.stringify(cfg, null, 2));
     }
   } catch (e) {

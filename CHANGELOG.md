@@ -2,13 +2,40 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [3.29.4] - 2026-12-31
+
+New drawing and privacy page: `claude plugin update coalmine@coalmine`
+
+The update brings the drawing and the skills. The privacy page and the scripts are in the repository.
 
 ### Changed
-- **`configure.mjs` makes its copy at `<file>.bak` for a comment inside the list that it replaces, and for no other comment.** Where a file holds one name twice, the last one is the setting in force and is the one replaced; the earlier one stays as it is, its comments with it.
+- **The plugin's icon and logo are a new drawing, a miner's helmet.** The Apache License 2.0 does not cover the drawings; `DRAWINGS.md` says how they may be used.
+- **The plugin folder carries the `NOTICE` file,** which `DRAWINGS.md` names.
+- **`PRIVACY.md` names the requests the tool asks your agent to make,** what each sends and reads, and the files the tool keeps on your machine.
+- **`supply-chain-audit` reads install scripts and never runs them, writes a live check it could not make as not run, and pins a CI action to the full SHA its ref has now.**
+- **`resilience-audit`'s safe fixes leave a missing timeout on a call that pays or sends, and report it.**
+- **The plugin folder's README says what `/coalmine:update` reads: the newest published version on GitHub's releases address, with no `git` call. It also names the look-up `gold-standard` makes.**
+- **A limit of `configure.mjs` when a file changes while it works:** a changed file it sees at its last look is left as it is and the run exits 1; a save by another program or a second run of CoalMine after that look and before the new file is in place is lost, and a save after the read-back is not seen.
+- **The README's permissions paragraph says what starts without a question.**
+- **The sentence in `SECURITY.md` on data exfiltration speaks of the hooks.**
+- **The plugin folder's README says that the drawings are not under Apache-2.0.**
+- **3.29.3 brought the exact words of the update command.**
+
+### Fixed
+- **`configure.mjs` makes its copy at `<file>.bak` for a comment inside the list that it replaces, and for no other comment.** Where a file holds one name twice, the last one is the setting in force and is the one replaced; the earlier one keeps its value and its comments.
   - Tests: scripts/lib/config-edit.test.mjs, scripts/lib/configure-edit.test.mjs.
 - **An old setting name that stands alone is renamed whatever number it holds.** The value stays as it is written.
   - Tests: scripts/lib/config-edit.test.mjs, scripts/lib/configure-edit.test.mjs.
+- **An uninstall that leaves a trigger file in place says "commit the change";** where the file is gone it says "commit its removal".
+  - Tests: scripts/lib/install-edit.test.mjs.
+- **The line that names a CoalMine marker left in a trigger file adds that there is nothing to do if the sentence is your own.**
+  - Tests: scripts/lib/install-edit.test.mjs.
+- **A `configure.mjs` run without `--global` that sets `autoFixMode` to `safe`, or `tempSweepStaleDays` below your global value (7 where you set none), says that the value counts only from the global config** and names `--global`.
+  - Tests: scripts/lib/configure-words.test.mjs.
+- **Where `configure.mjs` leaves a config file larger than 1048576 bytes, it says that the file was written, is not read and is refused by the tool,** and the run exits 1.
+  - Tests: scripts/lib/configure-words.test.mjs.
+- **The "removed empty trigger config" line is printed only where the file at `.bak` holds what was read.** Where it does not, the line that says the two differ also says when an earlier backup was replaced.
+  - Tests: scripts/lib/install-edit.test.mjs.
 
 ## [3.29.3] - 2026-12-30
 

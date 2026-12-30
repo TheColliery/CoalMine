@@ -405,7 +405,8 @@ try {
       ['evals/', 'eval fixtures are deliberately broken code, not ship-text'],
       ['platform-configs/', 'templates that ship INTO a user tree; their paths are the USER\'s'],
       ['plugin/', 'generated from skills/ -- a finding here duplicates its source'],
-      ['assets/', 'the plugin icon: a binary PNG with no prose; its bytes are checked against plugin/assets/ by the byte compare in the plugin block'],
+      ['assets/', 'the plugin logo (an SVG) and the drawings\' terms page; both are checked against plugin/assets/ by the compare in the plugin block'],
+      ['icon.png', 'the plugin icon: a binary PNG with no prose; its bytes are checked against plugin/icon.png in the plugin block'],
       ['.gitattributes', 'a pattern file; no prose'],
       ['.gitignore', 'a pattern file; no prose'],
       ['hooks/_shared/read-text.cjs', 'the flock text decoder, copied by blob from CoalHearth and never edited here; its limits are its own header, not a pointer into this repo'],
@@ -805,7 +806,7 @@ if (!fs.existsSync(pluginDir)) {
         if (!['skills', 'hooks', '.claude-plugin', 'agents', 'commands', 'assets'].includes(e.name)) {
           fail(`plugin/${e.name} is an orphan directory — run: node scripts/build-plugin.mjs`);
         }
-      } else if (!['README.md', 'plugin.json', 'hooks.json'].includes(e.name)) { // plugin.json + hooks.json: the Antigravity plugin files (CWK-202), authored at plugin-src/
+      } else if (!['README.md', 'plugin.json', 'hooks.json', 'icon.png', 'NOTICE'].includes(e.name)) { // plugin.json + hooks.json: the Antigravity plugin files (CWK-202), authored at plugin-src/
         fail(`plugin/${e.name} is an orphan file — run: node scripts/build-plugin.mjs`);
       }
     }
@@ -864,6 +865,17 @@ if (!fs.existsSync(pluginDir)) {
     } else if (fs.existsSync(dist)) {
       fail(`plugin/${extra} has no source — run: node scripts/build-plugin.mjs`);
     }
+  }
+  // Two root files ship as they are, one of them binary: plugin/<name> is their bytes, both ways.
+  for (const name of ['icon.png', 'NOTICE']) {
+    try {
+      const src = path.join(repo, name);
+      const dist = path.join(pluginDir, name);
+      if (!fs.existsSync(src)) fail(fs.existsSync(dist) ? `plugin/${name} has no source — run: node scripts/build-plugin.mjs` : `${name} missing — the plugin ships it`);
+      else if (!fs.existsSync(dist)) fail(`plugin/${name} missing — run: node scripts/build-plugin.mjs`);
+      else if (!shippedBytes(src).equals(shippedBytes(dist))) fail(`plugin/${name} STALE vs source — run: node scripts/build-plugin.mjs`);
+      else pass(`plugin/${name} in sync`);
+    } catch (e) { fail(`plugin/${name} check failed: ${e.message}`); }
   }
   // R14 / CWK-180: plugin/README.md ships from plugin-src/README.md (the directory refuses a plugin folder without a 40-word README).
   try {

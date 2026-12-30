@@ -45,6 +45,7 @@ fs.renameSync = function (from, to) {
   renames++;
   if (env.T_KILL_AT_RENAME === String(renames)) stop();
   if (env.T_FAIL_RENAME === String(renames)) fail('EPERM');
+  if (env.T_SAVE_BEFORE_RENAME === String(renames)) write.call(this, env.T_SAVE_FILE, env.T_SAVE_TEXT);
   return rename.call(this, from, to);
 };
 `;
@@ -212,4 +213,31 @@ test('a folder name with $& in it stands as it is in the uninstall sentence of a
   const sb = sandbox(t, 'a$&b');
   put(sb.file, mine);
   left(uninstall(sb, { T_FAIL_RENAME: '2' }), `${sb.bak} holds the same text`);
+});
+
+test('the git line says removal where the file is gone, and change where it stays', (t) => {
+  const sb = sandbox(t);
+  put(sb.file, mine);
+  const stays = uninstall(sb);
+  assert.ok(stays.stdout.includes('If git tracks .clinerules, commit the change; .clinerules.bak is new to git.'), said(stays));
+  put(sb.file, TEMPLATE + '\n');
+  const gone = uninstall(sb);
+  assert.ok(gone.stdout.includes('If git tracks .clinerules, commit its removal; .clinerules.bak is new to git.'), said(gone));
+});
+test('a marker in a sentence of the person is named, with nothing to do about it', (t) => {
+  const sb = sandbox(t);
+  put(sb.file, `I once used # COALMINE:START here\n\n${TEMPLATE}\n`);
+  const r = uninstall(sb);
+  assert.match(r.stderr, /line 1 still holds "# COALMINE:START" and was not touched\. If a CoalMine section stands there, delete it by hand\. If it is your own sentence, there is nothing to do\./);
+});
+test('our section alone, saved by another in the last moment, is not told as removed empty', (t) => {
+  const sb = sandbox(t);
+  put(sb.file, TEMPLATE + '\n');
+  put(sb.bak, 'older\n');
+  const r = uninstall(sb, { T_SAVE_BEFORE_RENAME: '1', T_SAVE_FILE: sb.file, T_SAVE_TEXT: 'saved by somebody else\n' });
+  assert.equal(r.status, 1, said(r));
+  assert.equal(textOf(sb.bak), 'saved by somebody else\n');
+  assert.ok(r.stderr.includes('so the two differ'), said(r));
+  assert.ok(r.stderr.includes('An earlier backup was replaced.'), said(r));
+  assert.doesNotMatch(r.stdout, /removed empty trigger config/);
 });

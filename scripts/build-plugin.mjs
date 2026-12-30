@@ -116,6 +116,14 @@ for (const extra of ['agents', 'commands', 'assets']) {
   }
 }
 
+// The icon the Claude manifest names, a root file.
+fs.copyFileSync(path.join(repo, 'icon.png'), path.join(pluginDir, 'icon.png'));
+console.log('  copied icon.png');
+
+// CoalMine's own divergence until the organisation says what every room's plugin/ carries; assets/DRAWINGS.md names the file.
+fs.copyFileSync(path.join(repo, 'NOTICE'), path.join(pluginDir, 'NOTICE'));
+console.log('  copied NOTICE');
+
 // Plugin manifest — authored once at .claude-plugin/plugin.json, copied in.
 fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
 fs.copyFileSync(

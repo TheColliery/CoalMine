@@ -102,7 +102,7 @@ const PLACE_LINE = {
   A: (rel, p) => `  [kept] ${rel}: lines ${p.a} to ${p.b}, from one CoalMine marker to the other, are not a text CoalMine wrote, so the file was left as it is. To get this version's text: copy your own lines from between the two markers to below line ${p.b}, delete what is between the two markers, keep the two marker lines, and run this again.`,
   C: (rel, p) => `  [kept] ${rel}: lines ${p.a} to ${p.b}, from one CoalMine marker to the other, are not a text CoalMine wrote, so they were left. Copy your own lines from between the two markers to below line ${p.b}, then delete lines ${p.a} to ${p.b}.`,
   D: (rel, p) => `  [kept] ${rel}: line ${p.a} is a CoalMine marker without its other half, so nothing beside it was touched. Delete that line, and the lines CoalMine wrote right beside it, up to the next marker or the first line that you wrote; what you wrote stays.`,
-  F: (rel, p, start) => `  ${rel}: line ${p.a} still holds "${start}" and was not touched. If a CoalMine section stands there, delete it by hand.`,
+  F: (rel, p, start) => `  ${rel}: line ${p.a} still holds "${start}" and was not touched. If a CoalMine section stands there, delete it by hand. If it is your own sentence, there is nothing to do.`,
 };
 const printPlaces = (rel, places, start) => { for (const p of places) console.warn(PLACE_LINE[p.kind](rel, p, start)); };
 
@@ -415,13 +415,13 @@ function uninstallConfig(arg) {
           return true;
         }
         if (moved.same === null) {
-          console.warn(`  ${rel}: the moved file could not be read back to check it against what was read. Your file is at ${bak}.`);
+          console.warn(`  ${rel}: the moved file could not be read back to check it against what was read. Your file is at ${bak}.${moved.replaced ? ' An earlier backup was replaced.' : ''}`);
           process.exitCode = 1;
         } else if (moved.same === false) {
-          console.warn(`  ${rel}: the file changed while it was moved aside to ${bak}, so the two differ. Check ${rel} against ${bak}.`);
+          console.warn(`  ${rel}: the file changed while it was moved aside to ${bak}, so the two differ. Check ${rel} against ${bak}.${moved.replaced ? ' An earlier backup was replaced.' : ''}`);
           process.exitCode = 1;
         }
-        console.log(`  removed empty trigger config: ${rel} (your file is kept at ${bak}, ${moved.replaced ? 'replaced an earlier backup' : 'no earlier backup'})`);
+        if (moved.same === true) console.log(`  removed empty trigger config: ${rel} (your file is kept at ${bak}, ${moved.replaced ? 'replaced an earlier backup' : 'no earlier backup'})`);
       } else {
         const bakWhy = checkRepoWriteTarget(bak, root);
         if (bakWhy) {
@@ -448,7 +448,7 @@ function uninstallConfig(arg) {
         }
         console.log(`  removed trigger config block from ${rel}; your file as it was is kept at ${bak} (${replaced ? 'replaced an earlier backup' : 'no earlier backup'}), and it is yours to keep or delete.`);
       }
-      console.log(`  If git tracks ${rel}, commit its removal; ${rel}.bak is new to git.`);
+      console.log(`  If git tracks ${rel}, commit ${content.trim() ? 'the change' : 'its removal'}; ${rel}.bak is new to git.`);
     }
     if (kept) process.exitCode = 1;
     printPlaces(path.relative(root, destFile), r.places, start);

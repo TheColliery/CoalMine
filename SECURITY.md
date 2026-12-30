@@ -60,7 +60,7 @@ Earlier scans are in this file's git history. Scanning is event-driven (this rep
 
 ## 🛡️ Structural Safety (Phoenix-13)
 
-Security is built structurally. Every hook obeys the [Phoenix-13 rules](https://github.com/TheColliery/.github/blob/main/hooks-safety.md) (zero-dependency, no network, no child processes, fail-silent, session cleanup). No data-exfiltration path exists.
+Security is built structurally. Every hook obeys the [Phoenix-13 rules](https://github.com/TheColliery/.github/blob/main/hooks-safety.md) (zero-dependency, no network, no child processes, fail-silent, session cleanup). No hook has a data-exfiltration path.
 
 The same three Node hooks also carry an **Antigravity mode** (selected by the event-name argument wired in [`platform-configs/hooks/antigravity-hooks.json`](platform-configs/hooks/antigravity-hooks.json)): identical Phoenix-13 posture, output restricted to a single `{"injectSteps":[{"ephemeralMessage":...}]}` JSON line from the conductor (the current AG `PreInvocation` output contract; the Stop hook, after an edit, emits `{"decision":"continue","reason":...}`, which holds that stop once to ask for the scan, the same as Claude Code's block, and otherwise the no-op `{}`: it never does so after an `error` or `max_steps_exceeded` stop, nor a second time for a batch already acknowledged), and apart from that held stop, at most once per edit batch, CoalMine never blocks on Antigravity.
 
