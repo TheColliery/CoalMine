@@ -49,7 +49,7 @@
     "scripts/lib/git-env.test.mjs": 3,
     "scripts/lib/git-env-census.test.mjs": 244,
     "scripts/lib/git-env-census.room.test.mjs": 14,
-    "scripts/lib/githooks-fail-closed.test.mjs": 4,
+    "scripts/lib/githooks-fail-closed.test.mjs": 6,
     "scripts/lib/markers.test.mjs": 7,
     "scripts/lib/r14-fixes.test.mjs": 14,
     "scripts/lib/r14-low.test.mjs": 8,
