@@ -86,7 +86,7 @@ function run(sb, args, extra = {}) {
     NODE_OPTIONS: `--require "${sb.preload.split(path.sep).join('/')}"`,
     ...extra,
   };
-  return spawnSync(process.execPath, [CONFIGURE, ...args], { cwd: sb.work, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', env });
+  return spawnSync(process.execPath, [CONFIGURE, ...args], { cwd: sb.work, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 4 * 1048576, env });
 }
 const said = (r) => `exit ${r.status}\n${r.stdout}\n${r.stderr}`;
 function ran(sb, args, extra) {
@@ -184,43 +184,118 @@ test('a file configure wrote comes out as it always did, set and added, list and
   assert.equal(textOf(sb.file), wrote({ language: 'en', disabledCanaries: [], updateMode: 'remind' }));
 });
 
-// A comment inside a list that is replaced.
+// A value with a comment in it is not changed by a run.
 const COMMENTED = '{\n  "disabledCanaries": [\n    "rot-canary" // too noisy here\n  ]\n}\n';
-const NEW_LIST = '{\n  "disabledCanaries": [\n    "drift-canary"\n  ]\n}\n';
-const told = (sb, standing) => `your comment inside disabledCanaries goes with the old list; your file as it was goes to ${sb.bak}${standing ? '; it replaces an earlier backup' : ''}`;
-test('the file as it was goes to .bak, and the sentence says so', (t) => {
+const BROKEN = '{ "language": "en", }\n';
+const refused = (file, names) => `Error: ${file} holds a comment inside the value of ${names}, so nothing was written. Change it by hand, or move the comment out of the value first.`;
+test('a list with a comment is not changed: nothing is written, and one line names the setting and the file', (t) => {
   const sb = sandbox(t);
   put(sb.file, COMMENTED);
-  const r = ran(sb, ['--disable', 'drift-canary']);
-  assert.equal(textOf(sb.bak), COMMENTED);
-  assert.equal(textOf(sb.file), NEW_LIST);
-  assert.ok(r.stderr.includes(told(sb, false)), said(r));
-  assert.ok(!r.stderr.includes('replaces an earlier backup'), said(r));
+  const r = run(sb, ['--disable', 'drift-canary']);
+  left(r, refused(sb.file, 'disabledCanaries'));
+  assert.equal(r.stderr.trim().split('\n').length, 1, said(r));
+  assert.equal(textOf(sb.file), COMMENTED);
+  assert.equal(textOf(sb.bak), null);
 });
-test('an earlier backup that reads as settings is replaced, and the sentence says so', (t) => {
+test('with a .bak made by hand, a changed value with a comment is refused and both files stay', (t) => {
   const sb = sandbox(t);
   put(sb.file, COMMENTED);
-  put(sb.bak, '{ "language": "th" }\n');
-  const r = ran(sb, ['--disable', 'drift-canary']);
-  assert.equal(textOf(sb.bak), COMMENTED);
-  assert.ok(r.stderr.includes(told(sb, true)), said(r));
+  const earlier = put(sb.bak, '{ "language": "th" }\n');
+  left(run(sb, ['--disable', 'drift-canary']), refused(sb.file, 'disabledCanaries'));
+  assert.equal(textOf(sb.bak), earlier);
+  assert.equal(textOf(sb.file), COMMENTED);
 });
-// Stopped at each step of the four, the file stands whole at its name.
-for (const [step, env, bak] of [
-  ['before the copy takes its name', { T_KILL_AT_RENAME: '1' }, null],
-  ['after the copy, while the new text is written beside', { T_KILL_AT_WRITE: '2' }, COMMENTED],
-  ['after the last look, before the rename', { T_KILL_AT_RENAME: '2' }, COMMENTED],
+test('a refused change of a list leaves a .bak that holds another list', (t) => {
+  const sb = sandbox(t);
+  put(sb.bak, COMMENTED);
+  const now = put(sb.file, '{\n  "disabledCanaries": [\n    "drift-canary" // a new note\n  ]\n}\n');
+  left(run(sb, ['--disable', 'scale-canary']), refused(sb.file, 'disabledCanaries'));
+  assert.equal(textOf(sb.bak), COMMENTED);
+  assert.equal(textOf(sb.file), now);
+});
+test('a refused change leaves an earlier .bak as it is', (t) => {
+  const sb = sandbox(t);
+  put(sb.file, COMMENTED);
+  const earlier = put(sb.bak, '{ "language": "th" }\n');
+  left(run(sb, ['--disable', 'drift-canary'], { T_FAIL_WRITE: '2' }), refused(sb.file, 'disabledCanaries'));
+  assert.equal(textOf(sb.bak), earlier);
+});
+test('a value that is no list and holds a comment is not changed', (t) => {
+  const sb = sandbox(t);
+  const before = put(sb.file, '{\n  "language": { "a": 1 /* mine */ }\n}\n');
+  left(run(sb, ['--language', 'th']), refused(sb.file, 'language'));
+  assert.equal(textOf(sb.file), before);
+  assert.equal(textOf(sb.bak), null);
+});
+test('of two settings asked for, one with a comment, none is written; two with comments are both named', (t) => {
+  const sb = sandbox(t);
+  const before = put(sb.file, COMMENTED);
+  left(run(sb, ['--language', 'th', '--disable', 'drift-canary']), refused(sb.file, 'disabledCanaries'));
+  assert.equal(textOf(sb.file), before);
+  const both = put(sb.file, '{\n  "language": { "a": 1 /* x */ },\n  "disabledCanaries": [\n    "rot-canary" // y\n  ]\n}\n');
+  left(run(sb, ['--language', 'th', '--disable', 'drift-canary']), refused(sb.file, 'language and of disabledCanaries'));
+  assert.equal(textOf(sb.file), both);
+});
+// Past the size the tool reads, nothing is written.
+const big = (file, bytes = 1048576 - 10) => {
+  const frame = (note) => `{\n  "note": "${note}",\n  "language": "en"\n}\n`;
+  const room = bytes - Buffer.byteLength(frame(''));
+  return put(file, frame(String.fromCharCode(0x0e01).repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3)));
+};
+test('a file of exactly the size the tool reads is changed', (t) => {
+  const sb = sandbox(t);
+  const before = big(sb.file, 1048576);
+  assert.equal(Buffer.byteLength(before), 1048576);
+  ran(sb, ['--language', 'th']);
+  assert.ok(textOf(sb.file) === before.replace('"en"', '"th"'), 'the file holds the new value and every other byte');
+});
+test('a change that would pass the size the tool reads writes nothing', (t) => {
+  const sb = sandbox(t);
+  const before = big(sb.file);
+  left(run(sb, ['--update-mode', 'remind']), `${sb.file} would be larger than 1048576 bytes; nothing was written.`);
+  assert.equal(textOf(sb.file), before);
+  assert.equal(textOf(sb.bak), null);
+});
+test('a move home that would pass the size the tool reads writes nothing', (t) => {
+  const sb = sandbox(t);
+  const legacy = path.join(sb.work, '.coalmine.json');
+  const before = big(legacy);
+  left(run(sb, ['--update-mode', 'remind']), `${sb.file} would be larger than 1048576 bytes; nothing was written.`);
+  assert.equal(textOf(legacy), before);
+  assert.equal(textOf(sb.file), null);
+  assert.equal(textOf(`${legacy}.bak`), null);
+});
+test('a move home with a comment in a changed list still goes to .bak whole', (t) => {
+  const sb = sandbox(t);
+  const legacy = path.join(sb.work, '.coalmine.json');
+  put(legacy, COMMENTED);
+  put(`${legacy}.bak`, '{ "language": "th" }\n');
+  const r = ran(sb, ['--disable', 'drift-canary']);
+  assert.equal(textOf(`${legacy}.bak`), COMMENTED);
+  assert.ok(r.stderr.includes(`your comment inside disabledCanaries goes with the old list; your file as it was goes to ${legacy}.bak; it replaces an earlier backup`), said(r));
+});
+// Stopped at each step, the file stands whole at its name.
+for (const [step, env] of [
+  ['while the new text is written beside', { T_KILL_AT_WRITE: '1' }],
+  ['after the last look, before the rename', { T_KILL_AT_RENAME: '1' }],
 ]) {
   test(`a run stopped ${step} leaves the file whole`, (t) => {
     const sb = sandbox(t);
-    put(sb.file, COMMENTED);
-    const r = run(sb, ['--disable', 'drift-canary'], env);
+    const before = put(sb.file, '{\n  "language": "en"\n}\n');
+    const r = run(sb, ['--language', 'th'], env);
     assert.notEqual(r.status, 0, said(r));
-    assert.equal(textOf(sb.file), COMMENTED);
-    assert.equal(textOf(sb.bak), bak);
-    assert.ok(r.stderr.includes('your comment inside disabledCanaries'), `told before the first write: ${said(r)}`);
+    assert.equal(textOf(sb.file), before);
+    assert.equal(textOf(sb.bak), null);
   });
 }
+test('a run stopped before the copy of a broken file takes its name leaves no half copy', (t) => {
+  const sb = sandbox(t);
+  put(sb.file, BROKEN);
+  const r = run(sb, ['--language', 'th'], { T_KILL_AT_RENAME: '1' });
+  assert.notEqual(r.status, 0, said(r));
+  assert.equal(textOf(sb.file), BROKEN);
+  assert.equal(textOf(sb.bak), null);
+});
 
 test('of two equal names the last is set and both stay', (t) => {
   const sb = sandbox(t);
@@ -265,12 +340,18 @@ test('a run that sets the setting gives both names the value asked for', (t) => 
   ran(sb, ['--enableConductor', 'true']);
   assert.equal(textOf(sb.file), '{\n  "conductor": true, // old\n  "enableConductor": true\n}\n');
 });
-test('a comment in the old list of an old name asks for the copy when that setting is set', (t) => {
+test('a comment in the old list of an old name refuses the change and names the old name', (t) => {
   const sb = sandbox(t);
   const before = put(sb.file, '{\n  "disable": [\n    "rot-canary" // mine\n  ],\n  "disabledCanaries": []\n}\n');
-  ran(sb, ['--disable', '']);
-  assert.equal(textOf(sb.bak), before);
-  assert.equal(textOf(sb.file), '{\n  "disable": [],\n  "disabledCanaries": []\n}\n');
+  left(run(sb, ['--disable', '']), refused(sb.file, 'disable'));
+  assert.equal(textOf(sb.bak), null);
+  assert.equal(textOf(sb.file), before);
+});
+test('a comment under an old name alone refuses a change of that setting and names the old name', (t) => {
+  const sb = sandbox(t);
+  const before = put(sb.file, '{\n  "disable": [\n    "rot-canary" // mine\n  ]\n}\n');
+  left(run(sb, ['--disable', 'drift-canary']), refused(sb.file, 'disable'));
+  assert.equal(textOf(sb.file), before);
 });
 test('the three names nobody reads are left where they stand', (t) => {
   const sb = sandbox(t);
@@ -313,44 +394,74 @@ test('a rename that is refused leaves the file, one sentence', (t) => {
   assert.equal(textOf(sb.file), before);
   assert.equal(r.stderr.trim().split('\n').length, 1, said(r));
 });
-test('refused after the copy, the sentence names the copy and does not say nothing was written', (t) => {
+test('refused after the copy of a broken file, the sentence names the copy and does not say nothing was written; the next run goes through', (t) => {
   const sb = sandbox(t);
-  put(sb.file, COMMENTED);
-  const r = run(sb, ['--disable', 'drift-canary'], { T_FAIL_RENAME: '2' });
+  put(sb.file, BROKEN);
+  const r = run(sb, ['--language', 'th'], { T_FAIL_RENAME: '2' });
   left(r, `${sb.bak} holds the same text`);
   assert.ok(!/nothing was written/i.test(r.stderr), said(r));
-  assert.equal(textOf(sb.file), COMMENTED);
-  assert.equal(textOf(sb.bak), COMMENTED);
+  assert.equal(textOf(sb.file), BROKEN);
+  assert.equal(textOf(sb.bak), BROKEN);
+  const next = run(sb, ['--language', 'th']);
+  assert.equal(textOf(sb.file), '{\n  "language": "th"\n}\n', said(next));
 });
 
-test('--global through a link, with a commented list: the file behind is changed, the link stays, .bak beside the link', (t) => {
+test('--global through a link: the file behind is changed, the link stays, no .bak', (t) => {
   const sb = sandbox(t);
   const real = path.join(sb.home, 'dotfiles.json');
   put(real, COMMENTED);
   fs.mkdirSync(path.dirname(sb.globalFile), { recursive: true });
   try { fs.symlinkSync(real, sb.globalFile, 'file'); } catch (e) { t.skip(`no file symlink on this volume (${e.code})`); return; }
-  ran(sb, ['--disable', 'drift-canary', '--global']);
+  ran(sb, ['--language', 'th', '--global']);
   assert.ok(fs.lstatSync(sb.globalFile).isSymbolicLink());
-  assert.equal(textOf(real), NEW_LIST);
-  assert.equal(textOf(`${sb.globalFile}.bak`), COMMENTED);
+  assert.equal(textOf(real), '{\n  "disabledCanaries": [\n    "rot-canary" // too noisy here\n  ],\n  "language": "th"\n}\n');
+  assert.equal(textOf(`${sb.globalFile}.bak`), null);
 });
 
-test('the new text and the copy take the mode of the file', (t) => {
+test('the new text and the copy of a broken file take the mode of the file', (t) => {
   const sb = sandbox(t);
-  put(sb.file, COMMENTED);
+  put(sb.file, BROKEN);
   fs.chmodSync(sb.file, 0o600);
   if ((fs.statSync(sb.file).mode & 0o777) !== 0o600) { t.skip('this volume keeps no owner-only mode'); return; }
-  ran(sb, ['--disable', 'drift-canary']);
+  run(sb, ['--language', 'th']);
   assert.equal(fs.statSync(sb.file).mode & 0o777, 0o600);
   assert.equal(fs.statSync(sb.bak).mode & 0o777, 0o600);
 });
+test('an edit keeps the mode of the settings file', (t) => {
+  const sb = sandbox(t);
+  put(sb.file, '{\n  "language": "en"\n}\n');
+  fs.chmodSync(sb.file, 0o600);
+  if ((fs.statSync(sb.file).mode & 0o777) !== 0o600) { t.skip('this volume keeps no owner-only mode'); return; }
+  ran(sb, ['--language', 'th']);
+  assert.equal(textOf(sb.file), '{\n  "language": "th"\n}\n');
+  assert.equal(fs.statSync(sb.file).mode & 0o777, 0o600);
+});
+test('a move home keeps the mode of the settings file', (t) => {
+  const sb = sandbox(t);
+  const legacy = path.join(sb.work, '.coalmine.json');
+  const before = put(legacy, '{\n  "language": "en"\n}\n');
+  fs.chmodSync(legacy, 0o600);
+  if ((fs.statSync(legacy).mode & 0o777) !== 0o600) { t.skip('this volume keeps no owner-only mode'); return; }
+  ran(sb, ['--language', 'th']);
+  assert.equal(textOf(sb.file), '{\n  "language": "th"\n}\n');
+  assert.equal(textOf(`${legacy}.bak`), before);
+  assert.equal(fs.statSync(sb.file).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(`${legacy}.bak`).mode & 0o777, 0o600);
+});
 
-test('a .bak that does not read as settings is not replaced by a list copy', (t) => {
+test('--global: a list with a comment is not changed, and the file and an earlier .bak stay', (t) => {
+  const sb = sandbox(t);
+  put(sb.globalFile, COMMENTED);
+  const earlier = put(`${sb.globalFile}.bak`, '{ "language": "th" }\n');
+  left(run(sb, ['--disable', 'drift-canary', '--global']), refused(sb.globalFile, 'disabledCanaries'));
+  assert.equal(textOf(sb.globalFile), COMMENTED);
+  assert.equal(textOf(`${sb.globalFile}.bak`), earlier);
+});
+test('a change refused for a comment leaves a broken .bak as it is', (t) => {
   const sb = sandbox(t);
   put(sb.file, COMMENTED);
   const broken = put(sb.bak, '{ "language": "th", \n');
-  const r = run(sb, ['--disable', 'drift-canary']);
-  left(r, `Error: ${sb.bak} does not read as settings, so it may be the only copy of a file you still need. The list disabledCanaries in ${sb.file} holds a comment, and changing it would put a new copy there. Nothing was written. Move ${sb.bak} away and run again.`);
+  left(run(sb, ['--disable', 'drift-canary']), refused(sb.file, 'disabledCanaries'));
   assert.equal(textOf(sb.file), COMMENTED);
   assert.equal(textOf(sb.bak), broken);
 });
@@ -408,14 +519,14 @@ test('a leftover beside the file behind a link is named', (t) => {
 });
 
 // The words where the tool leaves the file alone.
-test('the file saved by another after the copy is left as it is', (t) => {
+test('a broken file saved by another after the copy is left as it is', (t) => {
   const sb = sandbox(t);
-  put(sb.file, COMMENTED);
+  put(sb.file, BROKEN);
   const other = '{ "language": "ja" }\n';
-  const r = run(sb, ['--disable', 'drift-canary'], { T_SAVE_AT_WRITE: '2', T_SAVE_FILE: sb.file, T_SAVE_TEXT: other });
+  const r = run(sb, ['--language', 'th'], { T_SAVE_AT_WRITE: '2', T_SAVE_FILE: sb.file, T_SAVE_TEXT: other });
   left(r, `Error: ${sb.file} changed while this ran, so it was left as it is. Run it again. ${sb.bak} holds it as it was read.`);
   assert.equal(textOf(sb.file), other);
-  assert.equal(textOf(sb.bak), COMMENTED);
+  assert.equal(textOf(sb.bak), BROKEN);
 });
 test('the file saved by another between the read and the last look, with no copy', (t) => {
   const sb = sandbox(t);
@@ -435,10 +546,10 @@ test('a full disk says the file was left as it is, and names the copy only where
   assert.ok(!a.stderr.includes('holds the same text'), said(a));
   assert.equal(textOf(plain.file), before);
   const sb = sandbox(t);
-  put(sb.file, COMMENTED);
-  const b = run(sb, ['--disable', 'drift-canary'], { T_FAIL_WRITE: '2' });
+  put(sb.file, BROKEN);
+  const b = run(sb, ['--language', 'th'], { T_FAIL_WRITE: '2' });
   left(b, `${sb.file} could not be written (ENOSPC), so it was left as it is. ${sb.bak} holds the same text.`);
-  assert.equal(textOf(sb.file), COMMENTED);
+  assert.equal(textOf(sb.file), BROKEN);
 });
 test('two runs: a file changed right after this run wrote it is read back, and the run says the value is not in force', (t) => {
   for (const other of ['{ "language": "ja" }\n', '{ half a file']) {
@@ -460,54 +571,37 @@ test('a move home where a file appears at the new home says that file, and leave
   assert.equal(textOf(legacy), before);
 });
 
-test('a file saved by another before the first write is seen before an earlier backup is replaced', (t) => {
+test('a broken file saved by another before the first write is seen before it is copied', (t) => {
   const sb = sandbox(t);
-  put(sb.file, COMMENTED);
-  const earlier = put(sb.bak, '{ "language": "th" }\n');
+  put(sb.file, BROKEN);
   const other = '{ "language": "ja" }\n';
-  const r = run(sb, ['--disable', 'drift-canary'], { T_SAVE_AT_OPEN: '2', T_SAVE_FILE: sb.file, T_SAVE_TEXT: other });
+  const r = run(sb, ['--language', 'th'], { T_SAVE_AT_OPEN: '2', T_SAVE_FILE: sb.file, T_SAVE_TEXT: other });
   left(r, `Error: ${sb.file} changed while this ran; run it again. Nothing was written.`);
-  assert.equal(textOf(sb.bak), earlier);
+  assert.equal(textOf(sb.bak), null);
   assert.equal(textOf(sb.file), other);
-});
-test('a list copy that cannot be written stops the run, and the list keeps its comment', (t) => {
-  const sb = sandbox(t);
-  put(sb.file, COMMENTED);
-  left(run(sb, ['--disable', 'drift-canary'], { T_FAIL_WRITE: '1' }), `Error: ${sb.bak} could not be written`);
-  assert.equal(textOf(sb.file), COMMENTED);
 });
 test('a backup of a malformed file that cannot be written stops the run, and the file stays', (t) => {
   const sb = sandbox(t);
-  const before = put(sb.file, '{ "language": "en", }\n');
+  const before = put(sb.file, BROKEN);
   left(run(sb, ['--language', 'th'], { T_FAIL_WRITE: '1' }), `Error: ${sb.bak} could not be written`);
   assert.equal(textOf(sb.file), before);
 });
-test('a .bak that is not UTF-8 is not replaced by a list copy', (t) => {
-  const sb = sandbox(t);
-  put(sb.file, COMMENTED);
-  const bytes = Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]);
-  put(sb.bak, bytes);
-  left(run(sb, ['--disable', 'drift-canary']), `Error: ${sb.bak} does not read as settings`);
-  assert.deepEqual(fs.readFileSync(sb.bak), bytes);
-});
 test('a folder name with $& in it stands as it is in the sentence of a refused rename', (t) => {
   const sb = sandbox(t, 'a$&b');
-  put(sb.file, COMMENTED);
-  left(run(sb, ['--disable', 'drift-canary'], { T_FAIL_RENAME: '2' }), `${sb.bak} holds the same text`);
+  put(sb.file, BROKEN);
+  left(run(sb, ['--language', 'th'], { T_FAIL_RENAME: '2' }), `${sb.bak} holds the same text`);
 });
 
-test('of two copies of a list, only a comment in the one in force asks for the copy', (t) => {
+test('of two copies of a list, only a comment in the one in force refuses the change', (t) => {
   const sb = sandbox(t);
   const earlier = put(sb.bak, '{ "language": "th" }\n');
   put(sb.file, '{\n  "disabledCanaries": [\n    "rot-canary" // mine\n  ],\n  "disabledCanaries": []\n}\n');
-  const r = ran(sb, ['--disable', 'drift-canary']);
-  assert.equal(textOf(sb.bak), earlier);
+  ran(sb, ['--disable', 'drift-canary']);
   assert.equal(textOf(sb.file), '{\n  "disabledCanaries": [\n    "rot-canary" // mine\n  ],\n  "disabledCanaries": [\n    "drift-canary"\n  ]\n}\n');
-  assert.ok(!r.stderr.includes('your comment inside'), said(r));
   const before = put(sb.file, '{\n  "disabledCanaries": [],\n  "disabledCanaries": [\n    "rot-canary" // mine\n  ]\n}\n');
-  const twin = ran(sb, ['--disable', 'drift-canary']);
-  assert.equal(textOf(sb.bak), before);
-  assert.ok(twin.stderr.includes(told(sb, true)), said(twin));
+  left(run(sb, ['--disable', 'drift-canary']), refused(sb.file, 'disabledCanaries'));
+  assert.equal(textOf(sb.file), before);
+  assert.equal(textOf(sb.bak), earlier);
 });
 for (const value of ['1e999', '-0']) {
   test(`an old name alone that holds ${value}: a run that sets another setting keeps the value's bytes`, (t) => {

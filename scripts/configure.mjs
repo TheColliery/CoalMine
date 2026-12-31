@@ -81,20 +81,6 @@ function globalSweepDays() {
   return 7;
 }
 
-// Does the file at `p` read as settings? A broken one may be the only copy of what somebody wrote.
-function readsAsSettings(p, root) {
-  try {
-    const seed = seedOf(p, root, MAX_CONFIG_BYTES);
-    if (seed === null) return false;
-    const decoded = decodeText(seed.bytes, MAX_CONFIG_BYTES);
-    if (decoded.why !== null) return false;
-    parseSettings(decoded.text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function printHelp() {
   const lines = [
     'CoalMine Configurator Utility',
@@ -319,7 +305,8 @@ function main() {
   // renamed) stays. A file that is not there, or does not read, is written anew.
   const edited = rawConfig !== null && !malformed;
   const targets = new Map(updates);
-  const commented = []; // the settings whose old value holds a comment that the new value does not
+  const commented = []; // the settings whose value this run would change and whose text holds a comment
+  const oldNames = new Map(); // a setting renamed here: the name the file had
   let body;
   if (edited) {
     let text = rawConfig;
@@ -331,6 +318,7 @@ function main() {
         if (!Object.hasOwn(cfg, name)) {
           text = renameKeyInText(text, old, name);
           cfg = parseSettings(text);
+          oldNames.set(name, old);
           continue;
         }
         // Both stand: the old one is touched only by a run that sets this very setting, and then both get the value asked for, since
@@ -359,6 +347,20 @@ function main() {
     body = JSON.stringify(cfg, null, 2) + '\n';
   }
 
+  const migrating = isLegacyRead(readPath);
+  // A value that holds a comment is not changed. A move to the new home puts the whole old file at .bak, so it goes ahead.
+  if (commented.length && !migrating) {
+    const names = commented.map((name) => oldNames.get(name) || name).join(' and of ');
+    console.error(`Error: ${readPath} holds a comment inside the value of ${names}, so nothing was written. Change it by hand, or move the comment out of the value first.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (Buffer.byteLength(body) > MAX_CONFIG_BYTES) {
+    console.error(`${writePath} would be larger than ${MAX_CONFIG_BYTES} bytes; nothing was written.`);
+    process.exitCode = 1;
+    return;
+  }
+
   // The config is read again, the way it was read first, and its bytes compared with the ones held.
   const sameAsRead = () => {
     if (readSeed === null) return !lexists(readPath);
@@ -366,14 +368,13 @@ function main() {
     try { again = seedOf(readPath, isGlobal ? null : projectRoot, MAX_CONFIG_BYTES); } catch { again = null; }
     return again !== null && again.bytes.equals(readSeed.bytes);
   };
-  // The first look, before the first write: a file saved by somebody else is then seen before a backup is replaced.
+  // The first look, before the first write: a file saved by somebody else is then seen while nothing is written yet.
   if (!sameAsRead()) {
     console.error(`Error: ${readPath} changed while this ran; run it again. Nothing was written.`);
     process.exitCode = 1;
     return;
   }
 
-  const migrating = isLegacyRead(readPath);
   const unchanged = edited && !migrating && readSeed.bytes.equals(Buffer.from(body));
   // The new text and the copy take the file's mode, so a private file has no copy that others can read.
   const mode = readSeed?.mode;
@@ -382,29 +383,7 @@ function main() {
   let copied = false;
 
   if (commented.length) {
-    const standing = lexists(bak);
-    // A move home puts the whole old file at .bak by its own rename, so no copy is made for it.
-    if (!migrating && standing) {
-      const why = checkRepoWriteTarget(bak, bakRoot);
-      if (why) { refuse(bak, why); return; }
-      // A backup that does not read as settings may be the only copy of a file somebody broke: it is not replaced.
-      if (!readsAsSettings(bak, isGlobal ? null : projectRoot)) {
-        console.error(`Error: ${bak} does not read as settings, so it may be the only copy of a file you still need. The list ${commented[0]} in ${readPath} holds a comment, and changing it would put a new copy there. Nothing was written. Move ${bak} away and run again.`);
-        process.exitCode = 1;
-        return;
-      }
-    }
-    console.warn(`your comment inside ${commented.join(' and ')} goes with the old list; your file as it was goes to ${bak}${standing ? '; it replaces an earlier backup' : ''}`);
-    if (!migrating) {
-      try {
-        writeRepoFile(bak, readSeed.bytes, bakRoot, { mode });
-        copied = true;
-      } catch (bakErr) {
-        console.error(`Error: ${bak} could not be written (${bakErr.message}), so nothing was written.`);
-        process.exitCode = 1;
-        return;
-      }
-    }
+    console.warn(`your comment inside ${commented.join(' and ')} goes with the old list; your file as it was goes to ${bak}${lexists(bak) ? '; it replaces an earlier backup' : ''}`);
   }
 
   if (malformed && !migrating) {
@@ -483,13 +462,8 @@ function main() {
     }
     // No lock is taken, so a second run or another program can write over this one right after the rename. What was asked is read
     // back once: a value that is not in force there is said, never claimed as updated.
-    // Over the bound the file is not read by anything, so the read-back below cannot say who is at fault.
-    const over = Buffer.byteLength(body) > MAX_CONFIG_BYTES;
-    const gone = unchanged || over ? undefined : updates.find(([name]) => !inForce(writePath, isGlobal ? null : projectRoot, name, targets.get(name)));
-    if (over) {
-      console.error(`Error: ${writePath} was written, and it is now larger than ${MAX_CONFIG_BYTES} bytes, the most CoalMine reads: it is not read, and this tool refuses it. Make it smaller by hand.${copied ? ` ${bak} holds it as it was read.` : ''}`);
-      process.exitCode = 1;
-    } else if (gone) {
+    const gone = unchanged ? undefined : updates.find(([name]) => !inForce(writePath, isGlobal ? null : projectRoot, name, targets.get(name)));
+    if (gone) {
       console.error(`Error: ${writePath} was changed by another program right after this run wrote it, and ${gone[0]} is not in force there. Run it again.`);
       process.exitCode = 1;
     } else if (!migrationFailed) {
