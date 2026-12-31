@@ -58,14 +58,15 @@ for (const [what, args, globalText] of [
     assert.doesNotMatch(r.stderr, /counts only from/);
   });
 }
-test('a file made larger than CoalMine reads is said to be so, and no other program is blamed', (t) => {
+test('a change that would make the file larger than CoalMine reads is refused, and no other program is blamed', (t) => {
   const sb = sandbox(t);
   const [head, tail] = ['{\n  // ', '\n  "language": "en"\n}\n'];
-  fs.writeFileSync(sb.file, head + 'x'.repeat(MAX_CONFIG_BYTES - head.length - tail.length - 10) + tail);
+  const before = head + 'x'.repeat(MAX_CONFIG_BYTES - head.length - tail.length - 10) + tail;
+  fs.writeFileSync(sb.file, before);
   const r = sb.run('--disable', 'rot-canary');
   assert.equal(r.status, 1, said(r).slice(-600));
-  assert.ok(fs.statSync(sb.file).size > MAX_CONFIG_BYTES, 'the file is written, as before');
-  assert.ok(r.stderr.includes(`is now larger than ${MAX_CONFIG_BYTES} bytes`), r.stderr);
+  assert.equal(fs.readFileSync(sb.file, 'utf8'), before);
+  assert.ok(r.stderr.includes(`would be larger than ${MAX_CONFIG_BYTES} bytes; nothing was written.`), r.stderr);
   assert.doesNotMatch(r.stderr, /another program/);
   assert.doesNotMatch(r.stdout, /Successfully updated/);
 });
