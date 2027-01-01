@@ -17,7 +17,7 @@ permissions:
 # dist-sync. Two different questions, two different exempt sets; collapsing them into one
 # shared list would be wrong for whichever workflow lost.
 env:
-  DOCS_GLOBS: "*.md **/*.md LICENSE NOTICE"
+  DOCS_GLOBS: "*.md **/*.md"
 
 # cancel-in-progress: TRUE -- a superseded CodeQL run simply never uploads its SARIF, and the
 # previous analysis stands; nothing is left half-written. The newer push analyzes the newer tree,

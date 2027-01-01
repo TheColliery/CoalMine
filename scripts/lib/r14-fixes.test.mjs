@@ -158,6 +158,19 @@ test('ci.yml skips CI only for root files no gate reads: every file verify.mjs r
   for (const file of read) assert.ok(!skipped.includes(file), file + ' is read by verify.mjs, so a change to it must run the gate (it is in DOCS_GLOBS)');
 });
 
+test('every root file the build copies into plugin/ is outside both workflows\' DOCS_GLOBS, derived from the build, not listed', () => {
+  const build = fs.readFileSync(path.join(repo, 'scripts', 'build-plugin.mjs'), 'utf8');
+  const copied = new Set([...build.matchAll(/'([A-Za-z0-9_.-]+)'/g)].map((m) => m[1]).filter((n) => fs.existsSync(path.join(repo, n)) && fs.statSync(path.join(repo, n)).isFile()));
+  assert.ok(copied.has('LICENSE') && copied.has('NOTICE') && copied.has('icon.png'), 'the derived set is not vacuous: ' + [...copied].join(', '));
+  for (const wf of ['ci.yml', 'codeql.yml']) {
+    const text = fs.readFileSync(path.join(repo, '.github', 'workflows', wf), 'utf8');
+    const m = /DOCS_GLOBS: "([^"]*)"/.exec(text);
+    assert.ok(m, wf + ' has DOCS_GLOBS');
+    const skipped = m[1].split(/\s+/).filter(Boolean);
+    for (const file of copied) assert.ok(!skipped.includes(file), file + ' is copied into plugin/, so a change to it must run the gate (' + wf + ' DOCS_GLOBS lists it)');
+  }
+});
+
 test('configure --help: every flag its examples use is a registered flag, and updateCheckDays documents 1-365 (B-u2-18, B-u1-18)', (t) => {
   const dir = mkDir(t, 'cm-r14-help-');
   const r = runNode(CONFIGURE, ['--help'], '', dir, dir);

@@ -329,8 +329,23 @@ test('AG plugin: verify.mjs byte-checks plugin/icon.png and plugin/assets, both 
   fails('a plugin/icon.png with no source FAILS', /plugin\/icon\.png has no source/);
 });
 
+test('AG plugin: plugin/LICENSE is the LICENSE at the root byte for byte', () => {
+  assert.deepEqual(fs.readFileSync(path.join(PLUGIN, 'LICENSE')), fs.readFileSync(path.join(repo, 'LICENSE')));
+});
 test('AG plugin: plugin/NOTICE is the NOTICE at the root byte for byte', () => {
   assert.deepEqual(fs.readFileSync(path.join(PLUGIN, 'NOTICE')), fs.readFileSync(path.join(repo, 'NOTICE')));
+});
+
+test('AG plugin: the build refuses, exit 1 and a line naming the file, where the root lacks LICENSE or NOTICE', (t) => {
+  for (const name of ['LICENSE', 'NOTICE']) {
+    const { dir } = verifyCopy(t);
+    fs.rmSync(path.join(dir, name));
+    const r = spawnSync(process.execPath, [path.join(dir, 'scripts', 'build-plugin.mjs')], {
+      cwd: dir, encoding: 'utf8', timeout: 100000, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=2048', TEMP: dir, TMP: dir, TMPDIR: dir, HOME: dir, USERPROFILE: dir },
+    });
+    assert.equal(r.status, 1, name + ' missing: the build exits 1');
+    assert.match(r.stderr, new RegExp(name + ' is missing at the repository root'), name + ' missing: one line names the file');
+  }
 });
 
 test('AG plugin: verify.mjs fails on a changed byte in plugin/NOTICE or in NOTICE, and where plugin/NOTICE is missing', (t) => {
