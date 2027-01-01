@@ -806,7 +806,7 @@ if (!fs.existsSync(pluginDir)) {
         if (!['skills', 'hooks', '.claude-plugin', 'agents', 'commands', 'assets'].includes(e.name)) {
           fail(`plugin/${e.name} is an orphan directory — run: node scripts/build-plugin.mjs`);
         }
-      } else if (!['README.md', 'plugin.json', 'hooks.json', 'icon.png', 'NOTICE', 'LICENSE'].includes(e.name)) { // plugin.json + hooks.json: the Antigravity plugin files (CWK-202), authored at plugin-src/
+      } else if (!['README.md', 'plugin.json', 'hooks.json', 'icon.png', 'NOTICE', 'LICENSE', 'DRAWINGS.md'].includes(e.name)) { // plugin.json + hooks.json: the Antigravity plugin files (CWK-202), authored at plugin-src/
         fail(`plugin/${e.name} is an orphan file — run: node scripts/build-plugin.mjs`);
       }
     }
@@ -867,7 +867,7 @@ if (!fs.existsSync(pluginDir)) {
     }
   }
   // Two root files ship as they are, one of them binary: plugin/<name> is their bytes, both ways.
-  for (const name of ['icon.png', 'NOTICE', 'LICENSE']) {
+  for (const name of ['icon.png', 'NOTICE', 'LICENSE', 'DRAWINGS.md']) {
     try {
       const src = path.join(repo, name);
       const dist = path.join(pluginDir, name);

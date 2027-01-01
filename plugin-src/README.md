@@ -38,4 +38,4 @@ Some skills can look facts up on the web. `source-grounding` checks version-sens
 
 Open an issue at <https://github.com/TheColliery/CoalMine/issues>. For a security problem, follow `SECURITY.md` in the repository and use GitHub's private vulnerability reporting instead of a public issue.
 
-CoalMine's code and documentation are licensed under Apache-2.0. The drawings are not: see `assets/DRAWINGS.md`.
+CoalMine's code and documentation are licensed under Apache-2.0: see `LICENSE`. The drawings are not: see `DRAWINGS.md`, beside `NOTICE` in this folder.
