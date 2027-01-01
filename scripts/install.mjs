@@ -360,7 +360,7 @@ function removeOldGitHooksSteps({ uninstall }) {
 }
 
 // ─── Config Uninstallation ───────────────────────────────────────────────────
-// Returns true when a [kept] line was printed for the trigger file: it still holds something the last line must not call cleared.
+// Returns true when the trigger file is NOT cleared: kept, refused or failed. The last line of the run says so.
 function uninstallConfig(arg) {
   try {
     const cfg = Object.hasOwn(PLATFORM_CONFIGS, arg) ? PLATFORM_CONFIGS[arg] : undefined; // R14 B-u2-7: own-key only
@@ -380,13 +380,13 @@ function uninstallConfig(arg) {
     if (contentSeed === null) {
       console.warn(refuseMsg(path.relative(root, destFile), why || `unreadable or larger than ${MAX_DOC_BYTES} bytes`));
       process.exitCode = 1;
-      return false;
+      return true;
     }
     const decoded = decodeText(contentSeed.bytes, MAX_DOC_BYTES);
     if (decoded.why !== null) {
       console.warn(notPlainUtf8(path.relative(root, destFile), decoded.why));
       process.exitCode = 1;
-      return false;
+      return true;
     }
 
     const isHash = cfg.tpl.includes('clinerules');
@@ -407,7 +407,7 @@ function uninstallConfig(arg) {
         if (moved.refused) {
           console.warn(refuseMsg(rel, moved.refused));
           process.exitCode = 1;
-          return false;
+          return true;
         }
         if (!moved.moved) {
           console.warn(`  [kept] ${rel}: it could not be moved aside to ${bak} (${moved.code}), so the CoalMine block stays. ${sourceNote(moved.srcState, rel)}.`);
@@ -456,7 +456,7 @@ function uninstallConfig(arg) {
   } catch (e) {
     console.warn(`  [warn] failed to uninstall config: ${e.message}`);
     process.exitCode = 1; // CWK-142 round 2: a failed uninstall is not a success (the warning stays)
-    return false;
+    return true;
   }
 }
 
@@ -885,9 +885,9 @@ if (isUninstall) {
     try { fs.rmSync(path.join(dest, MANIFEST_NAME), { force: true }); }
     catch (e) { console.warn(`  [warn] could not remove the install manifest: ${e.message}`); process.exitCode = 1; }
   }
-  const held = uninstallConfig(targetKey);
+  const notCleared = uninstallConfig(targetKey);
   removeOldGitHooks({ uninstall: true });
-  console.log(`\nDone: Uninstalled ${removedCount} skill(s)${held ? '; the trigger file still holds something, see above.' : ' and cleared configs.'}`);
+  console.log(`\nDone: Uninstalled ${removedCount} skill(s)${notCleared ? '; the trigger file is not cleared, see above.' : ' and cleared configs.'}`);
   // CWK-096: this was an UNCONDITIONAL `process.exitCode = 0` -- it clobbered any
   // exitCode = 1 a step above (removeOldGitHooks's refusal of a folder included) with
   // a hardcoded success. `process.exitCode` defaults to 0 when nothing sets it, so
