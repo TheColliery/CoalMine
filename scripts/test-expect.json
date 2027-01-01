@@ -73,7 +73,7 @@
     "scripts/lib/unused-names.test.mjs": 5,
     "scripts/lib/trigger-block-texts.test.mjs": 13,
     "scripts/lib/trigger-file.test.mjs": 138,
-    "scripts/lib/trigger-marker-rule.test.mjs": 53,
+    "scripts/lib/trigger-marker-rule.test.mjs": 50,
     "scripts/lib/read-census.test.mjs": 7,
     "scripts/lib/manifest-alias.test.mjs": 3,
     "scripts/lib/render-bound.test.mjs": 4,
