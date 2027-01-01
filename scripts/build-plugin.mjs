@@ -31,6 +31,14 @@ const pluginDir = path.join(repo, 'plugin');
 // change, and reindenting the rest would make a mechanical, behaviour-preserving
 // refactor hard to audit against the original.
 function main() {
+// The licence files ship with the plugin: a root that lacks one is refused before anything is wiped.
+for (const name of ['LICENSE', 'NOTICE', 'DRAWINGS.md']) {
+  if (!fs.existsSync(path.join(repo, name))) {
+    console.error(`${name} is missing at the repository root, so the plugin cannot ship it: restore it and build again.`);
+    process.exitCode = 1;
+    return;
+  }
+}
 let shared;
 try {
   shared = loadShared(path.join(skillsSrc, '_shared'));
@@ -120,9 +128,12 @@ for (const extra of ['agents', 'commands', 'assets']) {
 fs.copyFileSync(path.join(repo, 'icon.png'), path.join(pluginDir, 'icon.png'));
 console.log('  copied icon.png');
 
-// CoalMine's own divergence until the organisation says what every room's plugin/ carries; assets/DRAWINGS.md names the file.
-fs.copyFileSync(path.join(repo, 'NOTICE'), path.join(pluginDir, 'NOTICE'));
-console.log('  copied NOTICE');
+// The licence files are copied into plugin/ from the root, one copy each, byte for byte. NOTICE names DRAWINGS.md as the one
+// exception to Apache-2.0.
+for (const name of ['LICENSE', 'NOTICE', 'DRAWINGS.md']) {
+  fs.copyFileSync(path.join(repo, name), path.join(pluginDir, name));
+  console.log(`  copied ${name}`);
+}
 
 // Plugin manifest — authored once at .claude-plugin/plugin.json, copied in.
 fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });

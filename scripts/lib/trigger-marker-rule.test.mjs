@@ -235,10 +235,17 @@ for (const [name, bytes] of [['LF', own], ['CRLF', own.replace(/\n/g, '\r\n')], 
     assert.equal(read(p), bytes);
   });
 }
-test('row 8 the last line says the trigger file still holds something where a [kept] line was printed', (t) => {
+test('row 8 the last line says the trigger file is not cleared where a [kept] line was printed', (t) => {
   const p = project(t, 'cline', 'head\n' + foreign + '\n');
   const r = run(p, 'uninstall');
-  has(r, 'the trigger file still holds something, see above.');
+  has(r, 'the trigger file is not cleared, see above.');
+  assert.ok(!out(r).includes('cleared configs'));
+});
+test('row 8 the last line says the trigger file is not cleared where the run refused it (an oversized file is refused, exit 1, the refusal line stands)', (t) => {
+  const p = project(t, 'cline', 'head\n' + 'x'.repeat(4 * 1024 * 1024 + 16) + '\n');
+  const r = run(p, 'uninstall');
+  assert.equal(r.status, 1, out(r));
+  has(r, 'the trigger file is not cleared, see above.');
   assert.ok(!out(r).includes('cleared configs'));
 });
 test('row 8 the last line says cleared configs where nothing was kept', (t) => {
@@ -268,4 +275,21 @@ test('the lines A, C and D, word for word with their numbers', (t) => {
   has(run(pair, 'uninstall'), 'lines 1 to 3, from one CoalMine marker to the other, are not a text CoalMine wrote, so they were left. Copy your own lines from between the two markers to below line 3, then delete lines 1 to 3.');
   const lone = project(t, 'cline', 'mine\n' + S + '\n');
   has(run(lone, 'uninstall'), 'line 2 is a CoalMine marker without its other half, so nothing beside it was touched. Delete that line, and the lines CoalMine wrote right beside it, up to the next marker or the first line that you wrote; what you wrote stays.');
+});
+
+// Answers with no test of their own: a trigger file that is not UTF-8, and a folder where its .bak would go. Each says the file is not cleared and exits 1.
+test('row 8 the last line says the trigger file is not cleared where the file is not UTF-8', (t) => {
+  const p = project(t, 'cline', Buffer.concat([Buffer.from([0xff, 0xfe, 0x0a]), Buffer.from(B + '\n')]));
+  const r = run(p, 'uninstall');
+  assert.equal(r.status, 1, out(r));
+  has(r, 'the trigger file is not cleared, see above.');
+  assert.ok(!out(r).includes('cleared configs'), out(r));
+});
+test('row 8 the last line says the trigger file is not cleared where a folder stands at its .bak', (t) => {
+  const p = project(t, 'cline', B + '\n');
+  fs.mkdirSync(p.file + '.bak');
+  const r = run(p, 'uninstall');
+  assert.equal(r.status, 1, out(r));
+  has(r, 'the trigger file is not cleared, see above.');
+  assert.ok(!out(r).includes('cleared configs'), out(r));
 });

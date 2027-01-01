@@ -17,7 +17,7 @@ permissions:
 # PRIVACY.md (the pointer gate's DEFAULT_SURFACE_PLAN rows) and CHANGELOG.md (dist-changelog.mjs), and it
 # declares LICENSE and NOTICE out. A test (r14-fixes.test.mjs, B-u1-16) derives that set and fails if one is listed here.
 env:
-  DOCS_GLOBS: "LICENSE NOTICE"
+  DOCS_GLOBS: ""
 
 # cancel-in-progress: TRUE -- ci.yml only reads, tests and compares; it publishes nothing and
 # touches no external state, so a superseded run has nothing to leave half-done.

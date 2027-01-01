@@ -27,6 +27,10 @@ function copyTree(dir) {
     const from = path.join(repo, d);
     if (fs.existsSync(from)) fs.cpSync(from, path.join(dir, d), { recursive: true });
   }
+  // the build refuses a root without its licence files, so the copy carries the ones the root has
+  for (const f of ['LICENSE', 'NOTICE', 'DRAWINGS.md']) {
+    if (fs.existsSync(path.join(repo, f))) fs.copyFileSync(path.join(repo, f), path.join(dir, f));
+  }
   const hook = path.join(dir, HOOK);
   const lines = fs.readFileSync(hook, 'utf8').split('\n');
   const open = lines.findIndex((l) => l.includes('<coalmine-shared: markers>'));

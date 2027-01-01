@@ -90,7 +90,7 @@ function loneCrFixture(t) {
     const src = path.join(repo, d);
     if (fs.existsSync(src)) fs.cpSync(src, path.join(tmp, d), { recursive: true });
   }
-  for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md', 'DRAWINGS.md', 'icon.png', 'NOTICE']) {
+  for (const d of ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md', 'DRAWINGS.md', 'icon.png', 'LICENSE', 'NOTICE']) {
     fs.copyFileSync(path.join(repo, d), path.join(tmp, d));
   }
   // A real pattern (`dist/`) so a genuine ignore still exists to control against,

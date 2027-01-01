@@ -2,14 +2,20 @@
 
 All notable changes to CoalMine are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [3.29.5] - 2027-01-01
+
+Security fix in the settings tool, update now
+
+The tool, `configure.mjs`, is in the repository and not in the plugin: pull or download this version for it. `claude plugin update coalmine@coalmine` brings the licence files.
 
 ### Security
 - **An edit by `configure.mjs` does not change a value that holds a comment.** Where an edit would change one, it writes none of the settings asked for, names the file and the settings, and exits 1. Change the value by hand, or move the comment out of it first.
-- **An edit of a file that reads as settings makes no `.bak` and leaves one that stands there as it is.** A run that moves a file to its new home does change such a value; the old file still goes to `<file>.bak` whole, replacing an earlier one, and the run says so.
+- **An edit of a file that reads as settings makes no `.bak` and leaves one that stands there as it is.** A run that moves a file to its new home does change a value that holds a comment; the old file still goes to `<file>.bak` whole, replacing an earlier one, and the run says so.
 
 ### Changed
 - **`configure.mjs` asks the size before it writes.** A change that would make a settings file larger than 1 MiB writes nothing and exits 1.
+- **The plugin folder carries `LICENSE` and `DRAWINGS.md` beside `NOTICE`,** and `NOTICE` names the drawings as the one exception to Apache-2.0.
+- **The uninstaller's last line says when the trigger file is not cleared.**
 
 ## [3.29.4] - 2026-12-31
 

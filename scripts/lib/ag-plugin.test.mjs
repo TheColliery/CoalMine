@@ -329,8 +329,103 @@ test('AG plugin: verify.mjs byte-checks plugin/icon.png and plugin/assets, both 
   fails('a plugin/icon.png with no source FAILS', /plugin\/icon\.png has no source/);
 });
 
+// The witness of the notice: the built plugin folder names its drawings file beside NOTICE, every drawing the page names stands in the folder, and exactly one DRAWINGS.md lies under plugin/.
+function drawingsProblems(pluginDir) {
+  const problems = [];
+  const notice = fs.readFileSync(path.join(pluginDir, 'NOTICE'), 'utf8');
+  const named = /named in (\S+)\./.exec(notice);
+  if (!named) problems.push('NOTICE names no drawings file');
+  else if (!fs.existsSync(path.join(pluginDir, named[1]))) problems.push('NOTICE names ' + named[1] + ', which does not stand beside it');
+  const pagePath = path.join(pluginDir, 'DRAWINGS.md');
+  const page = fs.existsSync(pagePath) ? fs.readFileSync(pagePath, 'utf8') : '';
+  for (const [, name] of page.matchAll(/`([^`\s]+\.(?:png|svg))`/g)) {
+    const bare = name.replace(/^plugin\//, '');
+    if (!fs.existsSync(path.join(pluginDir, name)) && !fs.existsSync(path.join(pluginDir, bare))) problems.push('the page names ' + name + ', which stands in no plugin folder');
+  }
+  let copies = 0;
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name === 'DRAWINGS.md') copies++;
+    }
+  };
+  walk(pluginDir);
+  if (copies !== 1) problems.push('DRAWINGS.md lies ' + copies + ' times under the plugin folder; exactly one');
+  return problems;
+}
+function builtCopy(t) {
+  const { dir } = verifyCopy(t);
+  const r = spawnSync(process.execPath, [path.join(dir, 'scripts', 'build-plugin.mjs')], {
+    cwd: dir, encoding: 'utf8', timeout: 100000, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=2048', TEMP: dir, TMP: dir, TMPDIR: dir, HOME: dir, USERPROFILE: dir },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return path.join(dir, 'plugin');
+}
+test('the witness: the built plugin names its drawings file beside NOTICE, every drawing the page names stands in it, and one DRAWINGS.md lies under it', () => {
+  assert.deepEqual(drawingsProblems(PLUGIN), []);
+});
+test('the witness FAILS on a second DRAWINGS.md planted under plugin/', (t) => {
+  const plugin = builtCopy(t);
+  fs.mkdirSync(path.join(plugin, 'assets'), { recursive: true });
+  fs.copyFileSync(path.join(plugin, 'DRAWINGS.md'), path.join(plugin, 'assets', 'DRAWINGS.md'));
+  assert.ok(drawingsProblems(plugin).some((p) => /lies 2 times/.test(p)), drawingsProblems(plugin).join('; '));
+});
+test('the witness FAILS on a drawing the page names that is missing from plugin/', (t) => {
+  const plugin = builtCopy(t);
+  fs.rmSync(path.join(plugin, 'assets', 'logo.svg'));
+  assert.ok(drawingsProblems(plugin).some((p) => /logo\.svg/.test(p)), drawingsProblems(plugin).join('; '));
+});
+
+test('AG plugin: a build in a copy puts LICENSE, NOTICE and DRAWINGS.md into plugin/ from the root, byte for byte', (t) => {
+  const { dir, run } = verifyCopy(t);
+  void run;
+  const r = spawnSync(process.execPath, [path.join(dir, 'scripts', 'build-plugin.mjs')], {
+    cwd: dir, encoding: 'utf8', timeout: 100000, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=2048', TEMP: dir, TMP: dir, TMPDIR: dir, HOME: dir, USERPROFILE: dir },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  for (const name of ['LICENSE', 'NOTICE', 'DRAWINGS.md']) {
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'plugin', name)), fs.readFileSync(path.join(dir, name)), name + ' copied byte for byte');
+  }
+});
+
+test('AG plugin: plugin/LICENSE is the LICENSE at the root byte for byte', () => {
+  assert.deepEqual(fs.readFileSync(path.join(PLUGIN, 'LICENSE')), fs.readFileSync(path.join(repo, 'LICENSE')));
+});
 test('AG plugin: plugin/NOTICE is the NOTICE at the root byte for byte', () => {
   assert.deepEqual(fs.readFileSync(path.join(PLUGIN, 'NOTICE')), fs.readFileSync(path.join(repo, 'NOTICE')));
+});
+
+test('AG plugin: the build refuses, exit 1 and a line naming the file, where the root lacks LICENSE or NOTICE', (t) => {
+  for (const name of ['LICENSE', 'NOTICE', 'DRAWINGS.md']) {
+    const { dir } = verifyCopy(t);
+    fs.rmSync(path.join(dir, name));
+    const r = spawnSync(process.execPath, [path.join(dir, 'scripts', 'build-plugin.mjs')], {
+      cwd: dir, encoding: 'utf8', timeout: 100000, env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=2048', TEMP: dir, TMP: dir, TMPDIR: dir, HOME: dir, USERPROFILE: dir },
+    });
+    assert.equal(r.status, 1, name + ' missing: the build exits 1');
+    assert.match(r.stderr, new RegExp(name + ' is missing at the repository root'), name + ' missing: one line names the file');
+  }
+});
+
+test('AG plugin: plugin/DRAWINGS.md is the DRAWINGS.md at the root byte for byte, beside NOTICE, and no second copy ships under plugin/assets', () => {
+  assert.deepEqual(fs.readFileSync(path.join(PLUGIN, 'DRAWINGS.md')), fs.readFileSync(path.join(repo, 'DRAWINGS.md')));
+  assert.equal(fs.existsSync(path.join(PLUGIN, 'assets', 'DRAWINGS.md')), false, 'plugin/assets/DRAWINGS.md must not exist');
+  assert.equal(fs.existsSync(path.join(repo, 'assets', 'DRAWINGS.md')), false, 'assets/DRAWINGS.md in the source must not exist');
+});
+
+test('AG plugin: the last line of NOTICE names the drawings as the one exception to Apache-2.0', () => {
+  const lines = fs.readFileSync(path.join(repo, 'NOTICE'), 'utf8').split(/\r?\n/).filter((l) => l !== '');
+  assert.equal(lines[lines.length - 1], 'and is licensed under Apache-2.0, except the drawings named in DRAWINGS.md.');
+});
+
+test('AG plugin: verify.mjs fails on a changed byte in plugin/DRAWINGS.md', (t) => {
+  const { dir, run } = verifyCopy(t);
+  assert.equal(run().status, 0, 'control: the copied tree verifies clean');
+  fs.appendFileSync(path.join(dir, 'plugin', 'DRAWINGS.md'), 'x\n');
+  const r = run();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /plugin\/DRAWINGS\.md STALE vs source/);
 });
 
 test('AG plugin: verify.mjs fails on a changed byte in plugin/NOTICE or in NOTICE, and where plugin/NOTICE is missing', (t) => {
